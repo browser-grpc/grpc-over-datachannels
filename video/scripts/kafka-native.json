@@ -51,7 +51,7 @@
     {
       "kind": "demo",
       "heading": "Live: the native test matrix",
-      "say": "Here it is live. The same native roundtrip runs in fourteen languages against a real broker: create a topic, produce three records, consume them back, and check the offsets. All green.",
+      "say": "Here is the same native roundtrip running against a real Apache Kafka broker: create a topic, produce three records, consume them back, and verify the offsets. The identical test exists for every generated language, and every one of them passes.",
       "demo": "kafka-roundtrip"
     },
     {
