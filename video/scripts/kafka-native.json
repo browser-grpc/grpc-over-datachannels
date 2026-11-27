@@ -51,7 +51,7 @@
     {
       "kind": "demo",
       "heading": "Live: the native test matrix",
-      "say": "Here it is live: the same native roundtrip \u2014 create a topic, produce three records, consume them back, check the offsets \u2014 running in fourteen languages against a real broker. All green.",
+      "say": "Here it is live. The same native roundtrip runs in fourteen languages against a real broker: create a topic, produce three records, consume them back, and check the offsets. All green.",
       "demo": "kafka-roundtrip"
     },
     {
