@@ -71,6 +71,51 @@ Posted:
   underlying 'client streaming in the browser' need.
   https://github.com/browser-grpc/grpc-over-datachannels"
 
+Drafted batch 3 (not posted — awaiting approval):
+
+- 2026-11-27 improbable-eng/grpc-web issue #996 "Server -
+  Client Bidirectional streaming" (OP explicitly asks for
+  "any other ideas" for browser bidi vs a Python server)
+  https://github.com/improbable-eng/grpc-web/issues/996
+  Draft: "The blocker here is the browser transport, not
+  gRPC: grpc-web cannot carry client/bidi streams over
+  fetch/XHR, and grpcwebproxy's WebSocket path is the
+  usual workaround. Disclosure: I maintain
+  grpc-over-datachannels, which takes the other route —
+  a generated JS/TS browser client carries full
+  bidirectional streaming over one WebRTC data channel,
+  and the server side is a generated grpc-dc server from
+  the same .proto (Python included), so your service
+  implementation moves over rather than sitting behind a
+  translating proxy. Trade-off, plainly: peers connect
+  over WebRTC (a small signaling/rendezvous step, STUN/
+  TURN as needed), so it is not a drop-in front for an
+  HTTP/2-only server — you'd run the generated endpoint
+  instead of the proxy. If you want to see the shape,
+  the echo example runs the same bidi method from the
+  browser and from native clients:
+  https://github.com/browser-grpc/grpc-over-datachannels"
+
+- 2026-11-27 grpc/grpc-web issue #1563 "truncated response
+  frame ends a streaming call silently" (fresh 2026-11-21,
+  0 comments; a behavior question, kept pitch-light)
+  https://github.com/grpc/grpc-web/issues/1563
+  Draft: "A data point from a neighboring runtime that may
+  help pin the intended semantics: on the unary path this
+  same runtime already treats a truncated body as an
+  error ('Incomplete response', code 2), so mirroring that
+  on the streaming path would preserve the distinction
+  callers need — empty-but-valid ends cleanly, cut
+  mid-frame errors. For comparison (disclosure: I maintain
+  grpc-over-datachannels, a different transport entirely):
+  messages ride framed over a data channel, and a close
+  mid-call surfaces as UNAVAILABLE ('data channel
+  closed') rather than a silent end, while a truncated
+  protobuf body fails decode as INVALID_ARGUMENT. Silent
+  `end` for truncation loses information no caller can
+  recover; hope the asymmetry gets fixed on the streaming
+  parser too."
+
 Considered and rejected (do not revisit):
 
 - grpc/grpc-web issues #24, #13, #95 — closed 2016-2023,

@@ -35,7 +35,7 @@ before engaging (never comment twice on the same thread).
 | [[feature]: gRPC-Web support — hoppscotch/hoppscotch#402](https://github.com/hoppscotch/hoppscotch/issues/402) | — | 118 reactions | Tooling, not runtime — low priority | new |
 | [Add new transport: gRPC-Web — socketio/socket.io#5068](https://github.com/socketio/socket.io/issues/5068) | 2024-02-02 | transport-pluggability interest | Weak fit; watch only | new |
 | [What can the Pion team do to make WebRTC easier — pion/webrtc#1981](https://github.com/pion/webrtc/issues/1981) | 2021-10-10 | 23 comments | "RPC over data channels" is a named ergonomics gap | new |
-| [RFC: Evaluation of network remote call protocols for Wechaty 2.0 — wechaty/wechaty#3058](https://github.com/wechaty/wechaty/issues/3058) | 2026-11-23 | fresh protocol evaluation | Offer only with a concrete comparison, no drive-by | new |
+| [RFC: Evaluation of network remote call protocols for Wechaty 2.0 — wechaty/wechaty#3058](https://github.com/wechaty/wechaty/issues/3058) | 2026-11-23 | closed COMPLETED 2026-11-27 | Offer only with a concrete comparison, no drive-by | not-a-fit |
 
 ## Checked, weak/no fit (kept so we don't re-triage)
 
