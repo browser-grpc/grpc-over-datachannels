@@ -32,6 +32,47 @@ Posted:
   ("not grpc-web, possibly out of scope" framing; Java
   data-channel alternative for browser access)
 
+Drafted (not posted — awaiting approval):
+
+- 2026-11-27 grpc/grpc-web issue #1104 "Multiple server-side
+  streaming calls hangs the browser"
+  https://github.com/grpc/grpc-web/issues/1104
+  Draft: "This is the browser's per-host connection limit
+  biting grpc-web: each server-streaming call holds an
+  HTTP/1.1 connection (or an HTTP/2 stream through the
+  proxy), and with 8–10 pending streams everything else
+  queues behind them — the UI freeze is head-of-line
+  blocking, not anything your server does. Short of
+  reducing concurrent streams, the workarounds are a
+  proxy-side HTTP/2 setup or a different browser
+  transport. Disclosure: I maintain grpc-over-datachannels,
+  which sidesteps this class of problem by running gRPC
+  over a WebRTC data channel instead of HTTP — one
+  peer connection, SCTP-multiplexed streams, no per-host
+  connection cap and no grpc-web proxy. If that's too big
+  a hammer for this issue, the HTTP/2-through-Envoy route
+  is the smaller step; happy to be told this is out of
+  scope here. https://browser-grpc.github.io/grpc-over-datachannels/"
+
+- 2026-11-27 connectrpc/connect-es issue #669 "Support
+  Client Streaming for fetch API"
+  https://github.com/connectrpc/connect-es/issues/669
+  Draft: "Worth noting for anyone hitting this today: the
+  fetch-API limitation is a browser-transport problem,
+  not a Connect protocol problem — fetch request bodies
+  still can't stream portably, which is why client
+  streaming on the web stays stuck. The workaround that
+  exists today is a non-HTTP transport: grpc-over-
+  datachannels (I maintain it) carries full bidirectional
+  streaming from the browser over a WebRTC data channel,
+  with generated JS/TS clients from the same .proto, so
+  client-streaming works without waiting on fetch. It's
+  a different wire transport than Connect's, so it won't
+  help if you need Connect protocol compliance
+  specifically — flagging it only as an option for the
+  underlying 'client streaming in the browser' need.
+  https://github.com/browser-grpc/grpc-over-datachannels"
+
 Considered and rejected (do not revisit):
 
 - grpc/grpc-web issues #24, #13, #95 — closed 2016-2023,
