@@ -1,0 +1,39 @@
+{
+  "id": "shorts-kafka-native",
+  "orientation": "vertical",
+  "direction": "[sultry cinematic actress, warm expressive female voice, confident film-trailer delivery, smooth and unhurried]",
+  "voice": {
+    "name": "sultry-narrator",
+    "refAudio": "video/assets/narrator-ref.wav",
+    "refText": "Here it is live. The server prints its multiaddr; the client dials it directly and the echo comes back over the data channel. Every other language does the same thing, natively or through the generated sidecar transport."
+  },
+  "source": "docs/outreach/v049-release-post.md",
+  "youtube": {
+    "title": "Your browser can't talk to Kafka. Here's why (and the fix) #shorts",
+    "description": "Browsers can't open TCP, so Kafka needs a gateway: kafka-grpc over a WebRTC data channel into kafka-proxy, backed by one Rust Kafka implementation. Native apps embed kafka-native directly — now in 14 languages. https://github.com/browser-grpc/grpc-over-datachannels",
+    "tags": [
+      "kafka",
+      "shorts",
+      "rust",
+      "webrtc"
+    ]
+  },
+  "scenes": [
+    {
+      "kind": "title",
+      "heading": "Your browser can't talk to Kafka",
+      "sub": "No TCP. No exceptions.",
+      "say": "Your browser cannot talk to Kafka. Not with a library, not with WebAssembly. Browsers cannot open raw T C P connections, and Kafka only speaks T C P."
+    },
+    {
+      "kind": "bullets",
+      "heading": "The fix",
+      "bullets": [
+        "Browser: kafka-grpc over a WebRTC data channel",
+        "kafka-proxy speaks real Kafka to your broker",
+        "Native apps: embed kafka-native, one Rust core, 14 languages"
+      ],
+      "say": "So the browser sends generated g R P C over a WebRTC data channel to kafka-proxy, which speaks the real Kafka protocol to your broker. And native applications skip the middleman: kafka-native, one Rust implementation, wrapped in fourteen languages."
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "id": "kafka-native",
+  "direction": "[sultry cinematic actress, warm expressive female voice, confident film-trailer delivery, smooth and unhurried]",
+  "voice": {
+    "name": "sultry-narrator",
+    "refAudio": "video/assets/narrator-ref.wav",
+    "refText": "Here it is live. The server prints its multiaddr; the client dials it directly and the echo comes back over the data channel. Every other language does the same thing, natively or through the generated sidecar transport."
+  },
+  "source": "docs/outreach/v049-release-post.md",
+  "youtube": {
+    "title": "Kafka Without the Confusion: One Rust Implementation, Three Artifacts",
+    "description": "kafka-native, kafka-grpc, kafka-proxy — three names that confused even us. 0.49 of grpc-over-datachannels cleans it up: one Rust Kafka implementation (kafka-native + kafka-service), generated clients everywhere, and a native wrapper for every language. Browsers use kafka-grpc through kafka-proxy; native apps embed kafka-native directly.\n\nCode: https://github.com/browser-grpc/grpc-over-datachannels\nKafka guide: https://github.com/browser-grpc/grpc-over-datachannels/blob/main/KAFKA.md\nBlog: https://dev.to/unicomp21/kafka-without-the-confusion-one-rust-implementation-three-artifacts-grpc-over-datachannels-049-1cc1\n\nBuilt with Fish Audio",
+    "tags": [
+      "kafka",
+      "rust",
+      "grpc",
+      "apache kafka",
+      "redpanda",
+      "webrtc",
+      "browser",
+      "ffi"
+    ]
+  },
+  "scenes": [
+    {
+      "kind": "title",
+      "heading": "Kafka, without the confusion",
+      "sub": "One Rust implementation. Three artifacts.",
+      "say": "We ship three things with Kafka in the name, and even we had to stop and think about which one you need. This is the cleanup: one Rust Kafka implementation, three artifacts with sharp edges, and a native client for every language we generate."
+    },
+    {
+      "kind": "bullets",
+      "heading": "The model",
+      "bullets": [
+        "kafka-native: embed the protocol in your process",
+        "kafka-grpc: generated clients, browser included",
+        "kafka-proxy: the gateway between them and your broker"
+      ],
+      "say": "The rule is simple. If Kafka lives inside your process, that is kafka-native, the direct protocol library. If your application or browser calls Kafka as a service, those are the generated kafka-grpc clients, through kafka-proxy, the gateway that speaks the real Kafka protocol to your broker."
+    },
+    {
+      "kind": "bullets",
+      "heading": "One implementation",
+      "bullets": [
+        "Kafka wire protocol exists only in Rust (kafka-native)",
+        "Service semantics and the C ABI live in kafka-service",
+        "Every language wrapper is generated FFI marshalling"
+      ],
+      "say": "Underneath, there is exactly one Kafka implementation, written in Rust. The service layer and the C A B I sit on top of it in kafka-service. Every language wrapper — Python, Node, Java, Kotlin, Scala, Dart, Ruby, PHP, Zig, Lua — is a thin generated shim that passes method names and protobuf bytes into that one library. No language reimplements Kafka."
+    },
+    {
+      "kind": "demo",
+      "heading": "Live: the native test matrix",
+      "say": "Here it is live: the same native roundtrip — create a topic, produce three records, consume them back, check the offsets — running in fourteen languages against a real broker. All green."
+    },
+    {
+      "kind": "bullets",
+      "heading": "And in the browser",
+      "bullets": [
+        "Browsers cannot open TCP to a broker — ever",
+        "kafka-grpc over a WebRTC data channel is the browser path",
+        "npm: @browser-grpc/kafka-native for Node, kafka-grpc for browsers"
+      ],
+      "say": "And the browser? A browser cannot open a raw T C P connection, so kafka-native can never run there. Browser Kafka is kafka-grpc over a WebRTC data channel, through the proxy. Node, on the other hand, gets the real native library: at browser-grpc kafka-native on npm, prebuilt for your platform."
+    },
+    {
+      "kind": "outro",
+      "heading": "One core. Every language.",
+      "say": "One Rust core, generated surfaces everywhere, and names that finally tell you what you are holding: a library, a client, or a gateway. Links below — the Kafka guide in the repo opens with the decision tree. Subscribe for the next one."
+    }
+  ]
+}
