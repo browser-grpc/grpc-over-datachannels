@@ -16,6 +16,7 @@ Links:
 - crates.io: https://crates.io/crates/kafka-native (kafka-service, kafka-grpc, grpc-dc)
 - Kafka decision guide: https://github.com/browser-grpc/grpc-over-datachannels/blob/main/KAFKA.md
 - Videos: https://www.youtube.com/@JohnDavis-jf3on
+- Published 2026-11-27 (verified): dev.to https://dev.to/unicomp21/kafka-without-the-confusion-one-rust-implementation-three-artifacts-grpc-over-datachannels-049-1cc1 · Blogger https://c100k.blogspot.com/2026/11/kafka-without-confusion-grpc-over.html (full body + video links in feed) · YouTube long https://youtu.be/yrfaeziuNIw (2:01, custom thumbnail, Public) · YouTube Short https://youtube.com/shorts/IupQMzoW49c (related-video → long, Public)
 
 ---
 
