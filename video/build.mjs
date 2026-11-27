@@ -201,9 +201,9 @@ async function captureKafkaRoundtrip() {
     await run('/opt/kafka/bin/kafka-storage.sh', ['format', '-t', cid.trim(), '-c', props, '--ignore-formatted']);
     procs.push(spawn('/opt/kafka/bin/kafka-server-start.sh', [props], { cwd: ROOT, detached: true }));
     await waitPort(19092, 'kafka');
-    await run('cargo', ['build', '--features', 'kafka-tls', '--example', 'kafka_proxy'], { cwd: path.join(ROOT, 'rust') });
+    await run('cargo', ['build', '--features', 'kafka-tls'], { cwd: path.join(ROOT, 'apps/kafka-proxy') });
     procs.push(
-      spawn(path.join(ROOT, 'rust/target/debug/examples/kafka_proxy'), ['--tcp', '127.0.0.1:50201', '--broker', '127.0.0.1:19092'], {
+      spawn(path.join(ROOT, 'apps/kafka-proxy/target/debug/kafka_proxy'), ['--tcp', '127.0.0.1:50201', '--broker', '127.0.0.1:19092'], {
         cwd: ROOT,
         detached: true,
       }),
