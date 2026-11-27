@@ -62,7 +62,7 @@
         "kafka-grpc over a WebRTC data channel is the browser path",
         "npm: @browser-grpc/kafka-native for Node, kafka-grpc for browsers"
       ],
-      "say": "And the browser? A browser cannot open a raw T C P connection, so kafka-native can never run there. Browser Kafka is kafka-grpc over a WebRTC data channel, through the proxy. Node, on the other hand, gets the real native library: at browser-grpc kafka-native on npm, prebuilt for your platform."
+      "say": "The browser is the exception that proves the rule, because it cannot open a raw T C P connection, so kafka-native can never run there. Browser Kafka is kafka-grpc over a WebRTC data channel, through the proxy. Node, on the other hand, gets the real native library: at browser-grpc kafka-native on npm, prebuilt for your platform."
     },
     {
       "kind": "outro",
