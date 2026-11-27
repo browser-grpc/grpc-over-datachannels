@@ -116,8 +116,9 @@ Drafted batch 4 (discussions sweep 2026-11-27 — not posted;
 posting recommendation at the end):
 
 - #1520 "What is the best way to handle errors in gRPC-Web?"
-  https://github.com/grpc/grpc-web/discussions/1520
-  Draft: "Option 1 (native status) is the best practice, and
+  (posted 2026-11-27)
+  https://github.com/grpc/grpc-web/discussions/1520#discussioncomment-19962913
+  Text: "Option 1 (native status) is the best practice, and
   it's what the ecosystem tooling assumes. Concretely:
   keep the .proto clean; return a canonical code
   (INVALID_ARGUMENT, UNAUTHENTICATED, NOT_FOUND,
@@ -179,6 +180,8 @@ posting recommendation at the end):
   combinations can consume binary streams."
 
 - #1292 "Maintaining/Re-establishing a ClientReadableStream"
+  (scheduled: posts 2026-11-28 via cron f93bcc74, to keep
+  one-per-repo-per-day in grpc/grpc-web)
   https://github.com/grpc/grpc-web/discussions/1292
   Draft: "There is no resumable-stream primitive in gRPC
   itself (any transport), so resume has to be an
@@ -203,8 +206,9 @@ posting recommendation at the end):
   stream, not resume it."
 
 - #1193 "BiDi: Support Send/Receive for conversational APIs"
-  https://github.com/connectrpc/connect-es/discussions/1193
-  Draft: "The pattern that makes conversational bidi
+  (posted 2026-11-27)
+  https://github.com/connectrpc/connect-es/discussions/1193#discussioncomment-19962919
+  Text: "The pattern that makes conversational bidi
   ergonomic in async-iterable APIs is a push-queue behind
   the request iterable, with sending and receiving as two
   independent tasks: ```ts
@@ -271,8 +275,9 @@ posting recommendation at the end):
   the closer fit."
 
 - #2413 "How to determine WebRTC dataChannel.send is
-  delivered?" https://github.com/pion/webrtc/discussions/2413
-  Draft: "Depends which 'delivered' you need, and the
+  delivered?" (posted 2026-11-27)
+  https://github.com/pion/webrtc/discussions/2413#discussioncomment-19962916
+  Text: "Depends which 'delivered' you need, and the
   distinction saves a lot of machinery: (1) Delivered to
   the peer's SCTP stack: guaranteed by construction on a
   reliable, ordered channel — SCTP retransmits until acked
