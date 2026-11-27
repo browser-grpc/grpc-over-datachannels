@@ -32,12 +32,10 @@ Posted:
   ("not grpc-web, possibly out of scope" framing; Java
   data-channel alternative for browser access)
 
-Drafted (not posted — awaiting approval):
-
-- 2026-11-27 grpc/grpc-web issue #1104 "Multiple server-side
-  streaming calls hangs the browser"
-  https://github.com/grpc/grpc-web/issues/1104
-  Draft: "This is the browser's per-host connection limit
+- 2026-11-27 (posted 2026-11-27) grpc/grpc-web issue #1104
+  "Multiple server-side streaming calls hangs the browser"
+  https://github.com/grpc/grpc-web/issues/1104#issuecomment-7228790788
+  Text: "This is the browser's per-host connection limit
   biting grpc-web: each server-streaming call holds an
   HTTP/1.1 connection (or an HTTP/2 stream through the
   proxy), and with 8–10 pending streams everything else
@@ -54,10 +52,10 @@ Drafted (not posted — awaiting approval):
   is the smaller step; happy to be told this is out of
   scope here. https://browser-grpc.github.io/grpc-over-datachannels/"
 
-- 2026-11-27 connectrpc/connect-es issue #669 "Support
-  Client Streaming for fetch API"
-  https://github.com/connectrpc/connect-es/issues/669
-  Draft: "Worth noting for anyone hitting this today: the
+- 2026-11-27 (posted 2026-11-27) connectrpc/connect-es issue #669
+  "Support Client Streaming for fetch API"
+  https://github.com/connectrpc/connect-es/issues/669#issuecomment-7228791138
+  Text: "Worth noting for anyone hitting this today: the
   fetch-API limitation is a browser-transport problem,
   not a Connect protocol problem — fetch request bodies
   still can't stream portably, which is why client
