@@ -71,13 +71,10 @@ Posted:
   underlying 'client streaming in the browser' need.
   https://github.com/browser-grpc/grpc-over-datachannels"
 
-Drafted batch 3 (not posted — awaiting approval):
-
-- 2026-11-27 improbable-eng/grpc-web issue #996 "Server -
-  Client Bidirectional streaming" (OP explicitly asks for
-  "any other ideas" for browser bidi vs a Python server)
-  https://github.com/improbable-eng/grpc-web/issues/996
-  Draft: "The blocker here is the browser transport, not
+- 2026-11-27 (posted 2026-11-27) improbable-eng/grpc-web
+  issue #996 "Server - Client Bidirectional streaming"
+  https://github.com/improbable-eng/grpc-web/issues/996#issuecomment-7229009195
+  Text: "The blocker here is the browser transport, not
   gRPC: grpc-web cannot carry client/bidi streams over
   fetch/XHR, and grpcwebproxy's WebSocket path is the
   usual workaround. Disclosure: I maintain
@@ -96,11 +93,10 @@ Drafted batch 3 (not posted — awaiting approval):
   browser and from native clients:
   https://github.com/browser-grpc/grpc-over-datachannels"
 
-- 2026-11-27 grpc/grpc-web issue #1563 "truncated response
-  frame ends a streaming call silently" (fresh 2026-11-21,
-  0 comments; a behavior question, kept pitch-light)
-  https://github.com/grpc/grpc-web/issues/1563
-  Draft: "A data point from a neighboring runtime that may
+- 2026-11-27 (posted 2026-11-27) grpc/grpc-web issue #1563
+  "truncated response frame ends a streaming call silently"
+  https://github.com/grpc/grpc-web/issues/1563#issuecomment-7229009462
+  Text: "A data point from a neighboring runtime that may
   help pin the intended semantics: on the unary path this
   same runtime already treats a truncated body as an
   error ('Incomplete response', code 2), so mirroring that
