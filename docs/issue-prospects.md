@@ -37,6 +37,23 @@ before engaging (never comment twice on the same thread).
 | [What can the Pion team do to make WebRTC easier — pion/webrtc#1981](https://github.com/pion/webrtc/issues/1981) | 2021-10-10 | 23 comments | "RPC over data channels" is a named ergonomics gap | new |
 | [RFC: Evaluation of network remote call protocols for Wechaty 2.0 — wechaty/wechaty#3058](https://github.com/wechaty/wechaty/issues/3058) | 2026-11-23 | closed COMPLETED 2026-11-27 | Offer only with a concrete comparison, no drive-by | not-a-fit |
 
+## Discussions batch (found 2026-11-27, bodies read; help-first, pitch only where it answers)
+
+| Thread | Opened | Signal | How we can help | Status |
+|---|---|---|---|---|
+| [What is the best way to handle errors in gRPC-Web? — grpc/grpc-web#1520](https://github.com/grpc/grpc-web/discussions/1520) | 2026-01-16 | 0 comments, 3 explicit questions | Answer directly: native status + error details, why an envelope breaks streaming/interceptors, code→UI mapping; no pitch needed | new |
+| [Streaming support over HTTP3/QUIC — grpc/grpc-web#1513](https://github.com/grpc/grpc-web/discussions/1513) | 2025-10-01 | perf app, 30ms RTT; maintainer partial answer | Add the missing piece: what actually bounds streaming latency at 30ms RTT and which transports change it | new |
+| [Server-side streaming support clarification — grpc/grpc-web#1409](https://github.com/grpc/grpc-web/discussions/1409) | 2024-03-07 | Vert.x implementer, grpcwebtext vs binary framing | Concrete framing-mode answer from implementing the same modes (binary vs base64 text) | new |
+| [Maintaining/Re-establishing a ClientReadableStream — grpc/grpc-web#1292](https://github.com/grpc/grpc-web/discussions/1292) | 2022-10-20 | resume/reconnect question; maintainer: no built-in | Resume-by-sequence pattern (our event bus does per-subscriber sequence + resume); reconnect heuristics that work | new |
+| [BiDi: conversational APIs — connectrpc/connect-es#1193](https://github.com/connectrpc/connect-es/discussions/1193) | 2024-08-28 | conversational bidi ergonomics; maintainer gave AsyncIterable sketch | Working send/receive queue pattern for conversational bidi from our JS client | new |
+| [GRPC over HTTP3 via Connect — connectrpc/connect-es#1594](https://github.com/connectrpc/connect-es/discussions/1594) | 2025-10-03 | 0 comments, direct roadmap question | Straight answer: no browser HTTP/3 path today and why; what non-HTTP transports exist (pitch-light) | new |
+| [Can tonic-web act as standalone proxy for non-tonic backends? — grpc/grpc-rust#2787](https://github.com/grpc/grpc-rust/discussions/2787) | 2026-08-01 | C++ backend, Windows/Android embedding limits, one verified answer | Add proxy/gateway options analysis (Envoy vs grpcwebproxy vs forwarding layer) from running a Rust gateway | new |
+| [How to determine dataChannel.send is delivered? — pion/webrtc#2413](https://github.com/pion/webrtc/discussions/2413) | 2023-02-11 | pure WebRTC semantics question | Pure technical answer: reliable/ordered SCTP, bufferedAmount, when an app-level ACK is still needed. No pitch (per engagement rules) | new |
+| [All peer connections getting closed — ciphernom/midstate#14](https://github.com/ciphernom/midstate/discussions/14) | 2026-04-30 | unresolved follow-ups after a handshake-ban fix | WebRTC/QUIC connection-drop diagnostic checklist (consent freshness, NAT timeouts, ban logic) from operating our own stack | new |
+| [Developing with an Envoy Proxy in between — vitejs/vite#19301](https://github.com/vitejs/vite/discussions/19301) | 2025-01-27 | Vite base path through Envoy incl. gRPC routing | Worked Vite `base` + Envoy prefix/route config for the gRPC-web dev setup | new |
+| [WebTransport transport — connectrpc/connect-es#1106](https://github.com/connectrpc/connect-es/issues/1106) | 2024-06-13 | 16 comments, non-HTTP transport appetite (issue, not discussion) | Transport comparison from shipping one: WebTransport vs WebRTC data channel for bidi (browser support, datagrams vs streams) | new |
+| [Browser CPU increases over time when streaming — grpc/grpc-web#714](https://github.com/grpc/grpc-web/issues/714) | 2020-01-23 | open, 6 comments (issue) | Answer-first: per-message framing/base64 cost growth, binary mode + batching mitigations; alternative transport only as footnote | new |
+
 ## Checked, weak/no fit (kept so we don't re-triage)
 
 - Kafka browser searches return mostly unrelated client-maintenance
