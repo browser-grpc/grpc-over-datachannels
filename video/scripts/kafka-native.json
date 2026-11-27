@@ -9,7 +9,7 @@
   "source": "docs/outreach/v049-release-post.md",
   "youtube": {
     "title": "Kafka Without the Confusion: One Rust Implementation, Three Artifacts",
-    "description": "kafka-native, kafka-grpc, kafka-proxy — three names that confused even us. 0.49 of grpc-over-datachannels cleans it up: one Rust Kafka implementation (kafka-native + kafka-service), generated clients everywhere, and a native wrapper for every language. Browsers use kafka-grpc through kafka-proxy; native apps embed kafka-native directly.\n\nCode: https://github.com/browser-grpc/grpc-over-datachannels\nKafka guide: https://github.com/browser-grpc/grpc-over-datachannels/blob/main/KAFKA.md\nBlog: https://dev.to/unicomp21/kafka-without-the-confusion-one-rust-implementation-three-artifacts-grpc-over-datachannels-049-1cc1\n\nBuilt with Fish Audio",
+    "description": "kafka-native, kafka-grpc, kafka-proxy \u2014 three names that confused even us. 0.49 of grpc-over-datachannels cleans it up: one Rust Kafka implementation (kafka-native + kafka-service), generated clients everywhere, and a native wrapper for every language. Browsers use kafka-grpc through kafka-proxy; native apps embed kafka-native directly.\n\nCode: https://github.com/browser-grpc/grpc-over-datachannels\nKafka guide: https://github.com/browser-grpc/grpc-over-datachannels/blob/main/KAFKA.md\nBlog: https://dev.to/unicomp21/kafka-without-the-confusion-one-rust-implementation-three-artifacts-grpc-over-datachannels-049-1cc1\n\nBuilt with Fish Audio",
     "tags": [
       "kafka",
       "rust",
@@ -46,18 +46,19 @@
         "Service semantics and the C ABI live in kafka-service",
         "Every language wrapper is generated FFI marshalling"
       ],
-      "say": "Underneath, there is exactly one Kafka implementation, written in Rust. The service layer and the C A B I sit on top of it in kafka-service. Every language wrapper — Python, Node, Java, Kotlin, Scala, Dart, Ruby, PHP, Zig, Lua — is a thin generated shim that passes method names and protobuf bytes into that one library. No language reimplements Kafka."
+      "say": "Underneath, there is exactly one Kafka implementation, written in Rust. The service layer and the C A B I sit on top of it in kafka-service. Every language wrapper \u2014 Python, Node, Java, Kotlin, Scala, Dart, Ruby, PHP, Zig, Lua \u2014 is a thin generated shim that passes method names and protobuf bytes into that one library. No language reimplements Kafka."
     },
     {
       "kind": "demo",
       "heading": "Live: the native test matrix",
-      "say": "Here it is live: the same native roundtrip — create a topic, produce three records, consume them back, check the offsets — running in fourteen languages against a real broker. All green."
+      "say": "Here it is live: the same native roundtrip \u2014 create a topic, produce three records, consume them back, check the offsets \u2014 running in fourteen languages against a real broker. All green.",
+      "demo": "kafka-roundtrip"
     },
     {
       "kind": "bullets",
       "heading": "And in the browser",
       "bullets": [
-        "Browsers cannot open TCP to a broker — ever",
+        "Browsers cannot open TCP to a broker \u2014 ever",
         "kafka-grpc over a WebRTC data channel is the browser path",
         "npm: @browser-grpc/kafka-native for Node, kafka-grpc for browsers"
       ],
@@ -66,7 +67,7 @@
     {
       "kind": "outro",
       "heading": "One core. Every language.",
-      "say": "One Rust core, generated surfaces everywhere, and names that finally tell you what you are holding: a library, a client, or a gateway. Links below — the Kafka guide in the repo opens with the decision tree. Subscribe for the next one."
+      "say": "One Rust core, generated surfaces everywhere, and names that finally tell you what you are holding: a library, a client, or a gateway. Links below \u2014 the Kafka guide in the repo opens with the decision tree. Subscribe for the next one."
     }
   ]
 }
