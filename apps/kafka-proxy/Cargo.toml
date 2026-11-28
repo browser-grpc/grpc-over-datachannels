@@ -22,3 +22,6 @@ kafka-native = { path = "../../crates/kafka-native" }
 kafka-service = { path = "../../crates/kafka-service" }
 bytes = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
