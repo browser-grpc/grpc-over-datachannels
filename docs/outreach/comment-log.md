@@ -180,10 +180,9 @@ posting recommendation at the end):
   combinations can consume binary streams."
 
 - #1292 "Maintaining/Re-establishing a ClientReadableStream"
-  (scheduled: posts 2026-11-28 via cron f93bcc74, to keep
-  one-per-repo-per-day in grpc/grpc-web)
-  https://github.com/grpc/grpc-web/discussions/1292
-  Draft: "There is no resumable-stream primitive in gRPC
+  (posted 2026-11-28)
+  https://github.com/grpc/grpc-web/discussions/1292#discussioncomment-19980473
+  Text: "There is no resumable-stream primitive in gRPC
   itself (any transport), so resume has to be an
   application-level pattern — we've had to build exactly
   this, and the shape that works is: (1) the server stamps
