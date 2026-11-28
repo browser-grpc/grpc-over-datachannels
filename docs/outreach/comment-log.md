@@ -112,6 +112,33 @@ Posted:
   recover; hope the asymmetry gets fixed on the streaming
   parser too."
 
+Drafted reply (not posted — awaiting approval):
+
+- 2026-11-28 reply to @StevenACoffman on
+  connectrpc/connect-es issue #669 (his comment:
+  https://github.com/connectrpc/connect-es/issues/669#issuecomment-7245538857,
+  asking whether a WebRTC version of
+  sudorandom/connect-bidi-web would be possible)
+  Draft: "Yes, in principle — a data channel is a message
+  transport, so the Connect envelope framing that
+  connect-bidi-web carries over its WebSocket transport
+  could ride over an RTCDataChannel instead, with a
+  stream-ID prefix for multiplexing just like their
+  WebSocket variant. Two honest caveats: (1) what I ship
+  today is gRPC, not Connect-protocol — the envelope
+  wrapping/metadata/status mapping would need its own
+  client transport and Go/Node bridge (that project is
+  where I'd expect it to land, not in my repo); (2)
+  WebSocket trades WebRTC's peer-to-peer reach for
+  traversing whatever infrastructure already carries
+  HTTP, which for client–server Connect is often the
+  deciding factor — the WebRTC version earns its keep
+  when you want the browser peer-connected (NAT
+  traversal, no always-on relay, DTLS end to end) rather
+  than connected to a public endpoint. If someone builds
+  it, the wire piece is the easy half; signaling and
+  connection lifecycle are the real work."
+
 Drafted batch 4 (discussions sweep 2026-11-27 — not posted;
 posting recommendation at the end):
 
