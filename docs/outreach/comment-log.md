@@ -112,14 +112,14 @@ Posted:
   recover; hope the asymmetry gets fixed on the streaming
   parser too."
 
-Drafted reply (not posted — awaiting approval):
-
 - 2026-11-28 reply to @StevenACoffman on
-  connectrpc/connect-es issue #669 (his comment:
+  connectrpc/connect-es issue #669 (posted 2026-11-28;
+  his comment:
   https://github.com/connectrpc/connect-es/issues/669#issuecomment-7245538857,
   asking whether a WebRTC version of
   sudorandom/connect-bidi-web would be possible)
-  Draft: "Yes, in principle — a data channel is a message
+  https://github.com/connectrpc/connect-es/issues/669#issuecomment-7246242359
+  Text: "Yes, in principle — a data channel is a message
   transport, so the Connect envelope framing that
   connect-bidi-web carries over its WebSocket transport
   could ride over an RTCDataChannel instead, with a
