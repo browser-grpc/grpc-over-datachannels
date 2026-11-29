@@ -14,7 +14,7 @@
 ;;; objects with string maps, which is all the wire format has).
 
 (require "spec.rkt")
-(provide emit-java-runtime-files emit-java-jni-shim)
+(provide emit-java-runtime-files emit-java-jni-shim emit-java-connect-jni-shim)
 
 (define java-status-body
 #<<GRPC_RUNTIME_EOF
@@ -2185,6 +2185,344 @@ GRPC_RUNTIME_EOF
 (define (emit-java-jni-shim)
   (cons "kafka_native_jni.c" java-jni-shim-body))
 
+(define (emit-java-connect-jni-shim)
+  (cons "connect_jni.c" java-connect-jni-body))
+
+(define java-connectmux-body
+#<<GRPC_RUNTIME_EOF
+package grpcdc;
+
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Connect mux client for Java (JNI, native only):
+ * generated shim over the dc-connect Rust core (C ABI
+ * via java/jni/connect_jni.c), the same envelope/
+ * stream-mux/status implementation the Rust gateway,
+ * the JS connectmux runtime, and the other language
+ * shims speak. Frames are wire-identical across
+ * languages -- parity is asserted in tests.
+ *
+ * <p>The JNI library is loaded from
+ * GRPC_DC_CONNECT_JNI (full path) or the library search
+ * path (dc_connect_jni).
+ */
+public final class ConnectMux implements AutoCloseable {
+    static {
+        String jni = System.getenv("GRPC_DC_CONNECT_JNI");
+        try {
+            if (jni != null && !jni.isEmpty()) {
+                System.load(jni);
+            } else {
+                System.loadLibrary("dc_connect_jni");
+            }
+        } catch (UnsatisfiedLinkError e) {
+            throw new ConnectMuxException("libdc_connect_jni not loadable: " + e.getMessage());
+        }
+    }
+
+    public static final int EVENT_HEADERS = 1;
+    public static final int EVENT_DATA = 2;
+    public static final int EVENT_END = 3;
+    public static final int EVENT_RESET = 4;
+    public static final int EVENT_UNKNOWN = 5;
+
+    public static final class Event {
+        public final int kind;
+        public final int stream;
+        public final byte[] payload;
+
+        Event(int kind, int stream, byte[] payload) {
+            this.kind = kind;
+            this.stream = stream;
+            this.payload = payload;
+        }
+    }
+
+    public static final class ConnectMuxException extends RuntimeException {
+        public ConnectMuxException(String message) {
+            super(message);
+        }
+    }
+
+    private long handle;
+
+    public ConnectMux(boolean clientSide) {
+        handle = nativeNew(clientSide);
+        if (handle == 0) {
+            throw new ConnectMuxException("dc_connect_mux_new failed");
+        }
+    }
+
+    @Override
+    public void close() {
+        if (handle != 0) {
+            nativeFree(handle);
+            handle = 0;
+        }
+    }
+
+    /** Returns {streamId, headersFrameBytes-as-Object} via OpenResult. */
+    public OpenResult openStream(String headersJson) {
+        byte[] frame = nativeOpenStream(handle, headersJson);
+        if (frame == null) {
+            throw new ConnectMuxException("dc_connect_mux_open_stream failed");
+        }
+        int stream = ((frame[0] & 0xff) << 24) | ((frame[1] & 0xff) << 16)
+            | ((frame[2] & 0xff) << 8) | (frame[3] & 0xff);
+        return new OpenResult(stream, frame);
+    }
+
+    public static final class OpenResult {
+        public final int stream;
+        public final byte[] frame;
+
+        OpenResult(int stream, byte[] frame) {
+            this.stream = stream;
+            this.frame = frame;
+        }
+    }
+
+    public byte[] data(int stream, byte[] payload) {
+        byte[] frame = nativeData(handle, stream, payload);
+        if (frame == null) throw new ConnectMuxException("dc_connect_mux_data failed");
+        return frame;
+    }
+
+    public byte[] halfClose(int stream) {
+        byte[] frame = nativeHalfClose(handle, stream);
+        if (frame == null) throw new ConnectMuxException("dc_connect_mux_half_close failed");
+        return frame;
+    }
+
+    public byte[] end(int stream, String endJson) {
+        byte[] frame = nativeEnd(handle, stream, endJson);
+        if (frame == null) throw new ConnectMuxException("dc_connect_mux_end failed");
+        return frame;
+    }
+
+    public Event onMessage(byte[] frame) {
+        int[] streamKind = new int[2];
+        byte[] payload = nativeOnMessage(handle, frame, streamKind);
+        if (payload == null) throw new ConnectMuxException("dc_connect_mux_on_message failed");
+        return new Event(streamKind[1], streamKind[0], payload);
+    }
+
+    public static String codeString(int code) {
+        return nativeCodeString(code);
+    }
+
+    public static int codeFromString(String s) {
+        return nativeCodeFromString(s);
+    }
+
+    public static int codeHttpStatus(int code) {
+        return nativeCodeHttpStatus(code);
+    }
+
+    private static native long nativeNew(boolean clientSide);
+    private static native void nativeFree(long handle);
+    private static native byte[] nativeOpenStream(long handle, String headersJson);
+    private static native byte[] nativeData(long handle, int stream, byte[] payload);
+    private static native byte[] nativeHalfClose(long handle, int stream);
+    private static native byte[] nativeEnd(long handle, int stream, String endJson);
+    private static native byte[] nativeOnMessage(long handle, byte[] frame, int[] streamKind);
+    private static native String nativeCodeString(int code);
+    private static native int nativeCodeFromString(String s);
+    private static native int nativeCodeHttpStatus(int code);
+}
+GRPC_RUNTIME_EOF
+)
+
+(define java-connect-jni-body
+#<<GRPC_RUNTIME_EOF
+// @generated by grpc-dc codegen. DO NOT EDIT.
+// SPDX-License-Identifier: Apache-2.0
+/* JNI shim over libdc_connect for grpcdc.ConnectMux.
+ *
+ * Build (Linux):
+ *   cc -shared -fPIC \
+ *     -I$JAVA_HOME/include -I$JAVA_HOME/include/linux \
+ *     -Icrates/dc-connect-ffi/include \
+ *     java/jni/connect_jni.c \
+ *     -Lcrates/dc-connect-ffi/target/debug -ldc_connect \
+ *     -o libdc_connect_jni.so
+ */
+#include <jni.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "dc_connect.h"
+
+static jbyteArray write_result(JNIEnv *env, int64_t (*call)(uint8_t *, size_t),
+                               uint8_t *buf, size_t cap) {
+    int64_t rc = call(buf, cap);
+    if (rc == -2) {
+        free(buf);
+        cap = 16 * 1024 * 1024;
+        buf = malloc(cap);
+        rc = call(buf, cap);
+    }
+    if (rc < 0) {
+        free(buf);
+        return NULL;
+    }
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)rc);
+    if (rc > 0) {
+        (*env)->SetByteArrayRegion(env, out, 0, (jsize)rc, (const jbyte *)buf);
+    }
+    free(buf);
+    return out;
+}
+
+JNIEXPORT jlong JNICALL Java_grpcdc_ConnectMux_nativeNew(JNIEnv *env, jclass cls, jboolean clientSide) {
+    (void)env; (void)cls;
+    return (jlong)(intptr_t)dc_connect_mux_new(clientSide ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL Java_grpcdc_ConnectMux_nativeFree(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    dc_connect_mux_free((dc_connect_mux_t *)(intptr_t)handle);
+}
+
+static const char *get_cstr(JNIEnv *env, jstring s) {
+    return (*env)->GetStringUTFChars(env, s, NULL);
+}
+
+JNIEXPORT jbyteArray JNICALL Java_grpcdc_ConnectMux_nativeOpenStream(
+    JNIEnv *env, jclass cls, jlong handle, jstring headersJson) {
+    (void)cls;
+    const char *json = get_cstr(env, headersJson);
+    uint32_t stream = 0;
+    uint8_t *buf = malloc(64 * 1024);
+    int64_t rc = dc_connect_mux_open_stream(
+        (dc_connect_mux_t *)(intptr_t)handle, json, &stream, buf, 64 * 1024);
+    (*env)->ReleaseStringUTFChars(env, headersJson, json);
+    if (rc == -2) {
+        free(buf);
+        buf = malloc(16 * 1024 * 1024);
+        // Note: stream id was already allocated by the first
+        // call; the frame bytes are deterministic, and the
+        // Java side reads the id from the frame itself.
+        json = get_cstr(env, headersJson);
+        rc = dc_connect_mux_open_stream(
+            (dc_connect_mux_t *)(intptr_t)handle, json, &stream, buf, 16 * 1024 * 1024);
+        (*env)->ReleaseStringUTFChars(env, headersJson, json);
+    }
+    if (rc < 0) {
+        free(buf);
+        return NULL;
+    }
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)rc);
+    (*env)->SetByteArrayRegion(env, out, 0, (jsize)rc, (const jbyte *)buf);
+    free(buf);
+    return out;
+}
+
+JNIEXPORT jbyteArray JNICALL Java_grpcdc_ConnectMux_nativeData(
+    JNIEnv *env, jclass cls, jlong handle, jint stream, jbyteArray payload) {
+    (void)cls;
+    jsize len = (*env)->GetArrayLength(env, payload);
+    uint8_t *in = malloc(len > 0 ? (size_t)len : 1);
+    if (len > 0) {
+        (*env)->GetByteArrayRegion(env, payload, 0, len, (jbyte *)in);
+    }
+    uint8_t *buf = malloc(64 * 1024);
+    int64_t rc = dc_connect_mux_data(
+        (dc_connect_mux_t *)(intptr_t)handle, (uint32_t)stream, in, (size_t)len, buf, 64 * 1024);
+    free(in);
+    if (rc < 0) {
+        free(buf);
+        return NULL;
+    }
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)rc);
+    (*env)->SetByteArrayRegion(env, out, 0, (jsize)rc, (const jbyte *)buf);
+    free(buf);
+    return out;
+}
+
+JNIEXPORT jbyteArray JNICALL Java_grpcdc_ConnectMux_nativeHalfClose(
+    JNIEnv *env, jclass cls, jlong handle, jint stream) {
+    (void)cls;
+    uint8_t *buf = malloc(64 * 1024);
+    int64_t rc = dc_connect_mux_half_close(
+        (dc_connect_mux_t *)(intptr_t)handle, (uint32_t)stream, buf, 64 * 1024);
+    if (rc < 0) {
+        free(buf);
+        return NULL;
+    }
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)rc);
+    (*env)->SetByteArrayRegion(env, out, 0, (jsize)rc, (const jbyte *)buf);
+    free(buf);
+    return out;
+}
+
+JNIEXPORT jbyteArray JNICALL Java_grpcdc_ConnectMux_nativeEnd(
+    JNIEnv *env, jclass cls, jlong handle, jint stream, jstring endJson) {
+    (void)cls;
+    const char *json = get_cstr(env, endJson);
+    uint8_t *buf = malloc(64 * 1024);
+    int64_t rc = dc_connect_mux_end(
+        (dc_connect_mux_t *)(intptr_t)handle, (uint32_t)stream, json, buf, 64 * 1024);
+    (*env)->ReleaseStringUTFChars(env, endJson, json);
+    if (rc < 0) {
+        free(buf);
+        return NULL;
+    }
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)rc);
+    (*env)->SetByteArrayRegion(env, out, 0, (jsize)rc, (const jbyte *)buf);
+    free(buf);
+    return out;
+}
+
+JNIEXPORT jbyteArray JNICALL Java_grpcdc_ConnectMux_nativeOnMessage(
+    JNIEnv *env, jclass cls, jlong handle, jbyteArray frame, jintArray streamKind) {
+    (void)cls;
+    jsize len = (*env)->GetArrayLength(env, frame);
+    uint8_t *in = malloc(len > 0 ? (size_t)len : 1);
+    if (len > 0) {
+        (*env)->GetByteArrayRegion(env, frame, 0, len, (jbyte *)in);
+    }
+    uint32_t stream = 0;
+    uint8_t kind = 0;
+    uint8_t *buf = malloc(64 * 1024);
+    int64_t rc = dc_connect_mux_on_message(
+        (dc_connect_mux_t *)(intptr_t)handle, in, (size_t)len, &stream, &kind, buf, 64 * 1024);
+    free(in);
+    if (rc < 0) {
+        free(buf);
+        return NULL;
+    }
+    jint sk[2] = {(jint)stream, (jint)kind};
+    (*env)->SetIntArrayRegion(env, streamKind, 0, 2, sk);
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)rc);
+    if (rc > 0) {
+        (*env)->SetByteArrayRegion(env, out, 0, (jsize)rc, (const jbyte *)buf);
+    }
+    free(buf);
+    return out;
+}
+
+JNIEXPORT jstring JNICALL Java_grpcdc_ConnectMux_nativeCodeString(JNIEnv *env, jclass cls, jint code) {
+    (void)cls;
+    return (*env)->NewStringUTF(env, dc_connect_code_string((uint8_t)code));
+}
+
+JNIEXPORT jint JNICALL Java_grpcdc_ConnectMux_nativeCodeFromString(JNIEnv *env, jclass cls, jstring s) {
+    (void)cls;
+    const char *text = get_cstr(env, s);
+    int32_t rc = dc_connect_code_from_string(text);
+    (*env)->ReleaseStringUTFChars(env, s, text);
+    return (jint)rc;
+}
+
+JNIEXPORT jint JNICALL Java_grpcdc_ConnectMux_nativeCodeHttpStatus(JNIEnv *env, jclass cls, jint code) {
+    (void)env; (void)cls;
+    return (jint)dc_connect_code_http_status((uint8_t)code);
+}
+GRPC_RUNTIME_EOF
+)
+
 (define (emit-java-runtime-files)
   (list
    (cons "grpcdc/StatusException.java" java-status-body)
@@ -2200,6 +2538,7 @@ GRPC_RUNTIME_EOF
    (cons "grpcdc/MemoryTransport.java" java-loopback-body)
    (cons "grpcdc/SidecarTransport.java" java-sidecar-body)
    (cons "grpcdc/KafkaNative.java" java-kafka-native-body)
+   (cons "grpcdc/ConnectMux.java" java-connectmux-body)
    (cons "grpcdc/StructDc.java" java-structdc-body)
    (cons "grpcdc/Dynamic.java" java-dynamic-body)))
 
