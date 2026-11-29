@@ -130,11 +130,18 @@ program is underway:
   plus an in-process bridge feeding Connect-style
   handlers with no HTTP (3/3), the browser-to-browser
   shape.
-- **Step 4 — shims**: C ABI (`crates/dc-connect-ffi`) and
-  the first generated shim (Go, `go/connect`, cgo behind
-  the `dc_connect` tag) with an in-process mux parity
-  test (2/2). Remaining languages follow the same
-  template as needed.
+- **Step 4 — shims (complete)**: C ABI
+  (`crates/dc-connect-ffi`), a wasm32 build of the core
+  (`crates/dc-connect-wasm`, parity asserted from JS),
+  and generated shims for every remaining language —
+  Go (cgo), Python (ctypes), Ruby (Fiddle), C (direct
+  ABI), Swift (direct C ABI), Java (JNI), PHP (FFI),
+  Zig (@cImport), Dart (dart:ffi), C# (P/Invoke),
+  Kotlin + Scala (shared JVM JNI), Lua (C bridge) —
+  each running the same mux conversation parity test
+  against the Rust core, green locally or in the CI
+  image. All sixteen languages now have a Connect mux
+  shim over the one Rust implementation.
 
 Conformance-suite assessment: `connectrpc/conformance`
 exercises full client/server implementations over HTTP
