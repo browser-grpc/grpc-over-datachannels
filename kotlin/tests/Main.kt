@@ -25,6 +25,7 @@ fun main(args: Array<String>) {
             "TestSidecar" -> testSidecar()
             "TestKafkaE2E" -> testKafkaE2E()
             "TestKafkaNative" -> testKafkaNative()
+            "TestConnectMux" -> testConnectMux()
             "TestEventBus" -> testEventBus()
             "TestInteropOracle" -> testInteropOracle()
             "TestInteropServerOracle" -> testInteropServerOracle()
