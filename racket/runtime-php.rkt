@@ -1941,8 +1941,158 @@ GRPC_RUNTIME_EOF
    (cons "grpcdc/loopback.php" php-loopback-body)
    (cons "grpcdc/sidecar.php" php-sidecar-body)
    (cons "grpcdc/kafka_native.php" php-kafka-native-body)
+   (cons "grpcdc/connectmux.php" php-connectmux-body)
    (cons "grpcdc/dynamic.php" php-dynamic-body)
    (cons "grpcdc/structdc.php" php-structdc-body)))
+
+(define php-connectmux-body
+#<<GRPC_RUNTIME_EOF
+// Connect mux client for PHP (FFI, native only).
+//
+// Generated shim over the dc-connect Rust core (C ABI
+// via crates/dc-connect-ffi): the same envelope/stream-
+// mux/status implementation the Rust gateway, the JS
+// connectmux runtime, and the other language shims
+// speak. Frames are wire-identical across languages --
+// parity is asserted in tests, not assumed.
+//
+// The shared library is located via
+// GRPC_DC_CONNECT_LIB, else the platform search path.
+
+namespace Grpcdc;
+
+use FFI;
+
+final class ConnectMuxException extends \RuntimeException {}
+
+final class ConnectMuxEvent {
+    public function __construct(
+        public string $kind,
+        public int $stream,
+        public string $payload,
+    ) {}
+}
+
+final class ConnectMux {
+    private static ?FFI $ffi = null;
+
+    private mixed $handle;
+
+    private static function lib(): FFI {
+        if (self::$ffi === null) {
+            $path = getenv("GRPC_DC_CONNECT_LIB") ?: "libdc_connect.so";
+            self::$ffi = FFI::cdef(
+                <<<'CDEF'
+                typedef struct dc_connect_mux dc_connect_mux_t;
+                dc_connect_mux_t *dc_connect_mux_new(uint8_t client_side);
+                void dc_connect_mux_free(dc_connect_mux_t *h);
+                int64_t dc_connect_mux_open_stream(dc_connect_mux_t *h, const char *headers_json, uint32_t *out_stream, uint8_t *out, size_t cap);
+                int64_t dc_connect_mux_data(dc_connect_mux_t *h, uint32_t stream, const char *payload, size_t len, uint8_t *out, size_t cap);
+                int64_t dc_connect_mux_half_close(dc_connect_mux_t *h, uint32_t stream, uint8_t *out, size_t cap);
+                int64_t dc_connect_mux_end(dc_connect_mux_t *h, uint32_t stream, const char *end_json, uint8_t *out, size_t cap);
+                int64_t dc_connect_mux_on_message(dc_connect_mux_t *h, const char *bytes, size_t len, uint32_t *out_stream, uint8_t *out_kind, uint8_t *out, size_t cap);
+                const char *dc_connect_code_string(uint8_t code);
+                int32_t dc_connect_code_from_string(const char *s);
+                uint16_t dc_connect_code_http_status(uint8_t code);
+                CDEF,
+                $path
+            );
+        }
+        return self::$ffi;
+    }
+
+    public function __construct(bool $clientSide = true) {
+        $this->handle = self::lib()->dc_connect_mux_new($clientSide ? 1 : 0);
+        if ($this->handle === null) {
+            throw new ConnectMuxException("dc_connect_mux_new failed");
+        }
+    }
+
+    public function close(): void {
+        if ($this->handle !== null) {
+            self::lib()->dc_connect_mux_free($this->handle);
+            $this->handle = null;
+        }
+    }
+
+    private function writeCall(string $what, callable $fn): string {
+        $ffi = self::lib();
+        $size = 64 * 1024;
+        for ($i = 0; $i < 2; $i++) {
+            $buf = $ffi->new("uint8_t[$size]");
+            $rc = $fn($buf, $size);
+            if ($rc === -2) {
+                $size = 16 * 1024 * 1024;
+                continue;
+            }
+            if ($rc < 0) {
+                throw new ConnectMuxException("dc_connect $what failed: $rc");
+            }
+            return FFI::string($buf, $rc);
+        }
+        throw new ConnectMuxException("dc_connect $what: frame too large");
+    }
+
+    /** @return array{0:int,1:string} stream id and headers frame */
+    public function openStream(string $path, string $kind = "streaming", ?array $metadata = null): array {
+        $doc = ["path" => $path, "kind" => $kind];
+        if ($metadata !== null) {
+            $doc["metadata"] = $metadata;
+        }
+        $raw = json_encode($doc);
+        $stream = self::lib()->new("uint32_t");
+        $frame = $this->writeCall("open_stream", function ($buf, $cap) use ($raw, $stream) {
+            return self::lib()->dc_connect_mux_open_stream(
+                $this->handle, $raw, FFI::addr($stream), $buf, $cap);
+        });
+        return [$stream->cdata, $frame];
+    }
+
+    public function data(int $stream, string $payload): string {
+        return $this->writeCall("data", function ($buf, $cap) use ($stream, $payload) {
+            return self::lib()->dc_connect_mux_data(
+                $this->handle, $stream, $payload, strlen($payload), $buf, $cap);
+        });
+    }
+
+    public function halfClose(int $stream): string {
+        return $this->writeCall("half_close", function ($buf, $cap) use ($stream) {
+            return self::lib()->dc_connect_mux_half_close($this->handle, $stream, $buf, $cap);
+        });
+    }
+
+    public function end(int $stream, string $endJson = "{}"): string {
+        return $this->writeCall("end", function ($buf, $cap) use ($stream, $endJson) {
+            return self::lib()->dc_connect_mux_end($this->handle, $stream, $endJson, $buf, $cap);
+        });
+    }
+
+    public function onMessage(string $frame): ConnectMuxEvent {
+        $stream = self::lib()->new("uint32_t");
+        $kind = self::lib()->new("uint8_t");
+        $payload = $this->writeCall("on_message", function ($buf, $cap) use ($frame, $stream, $kind) {
+            return self::lib()->dc_connect_mux_on_message(
+                $this->handle, $frame, strlen($frame),
+                FFI::addr($stream), FFI::addr($kind), $buf, $cap);
+        });
+        $kinds = [1 => "headers", 2 => "data", 3 => "end", 4 => "reset", 5 => "unknown"];
+        return new ConnectMuxEvent($kinds[$kind->cdata] ?? "unknown", $stream->cdata, $payload);
+    }
+
+    public static function codeString(int $code): string {
+        return self::lib()->dc_connect_code_string($code);
+    }
+
+    public static function codeFromString(string $s): int {
+        return self::lib()->dc_connect_code_from_string($s);
+    }
+
+    public static function codeHttpStatus(int $code): int {
+        return self::lib()->dc_connect_code_http_status($code);
+    }
+}
+GRPC_RUNTIME_EOF
+)
 
 (define php-structdc-body
 #<<GRPC_RUNTIME_EOF
