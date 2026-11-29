@@ -21,6 +21,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`TestBdd.swift`](tests/TestBdd.swift) — BDD scenario suite (generated)
 - [`TestBddSchemas.swift`](tests/TestBddSchemas.swift) — BDD scenario suite (generated)
 - [`TestCodec.swift`](tests/TestCodec.swift) — Wire codec vectors
+- [`TestConnectMux.swift`](tests/TestConnectMux.swift) — Generated suite/example
 - [`TestDeadline.swift`](tests/TestDeadline.swift) — Deadline propagation and enforcement
 - [`TestDynamic.swift`](tests/TestDynamic.swift) — Generated suite/example
 - [`TestEcho.swift`](tests/TestEcho.swift) — Echo: all four call shapes
