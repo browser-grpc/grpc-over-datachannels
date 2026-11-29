@@ -19,6 +19,8 @@ import (
 	"strings"
 
 	"connectrpc.com/connect"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
 
 	elizav1 "github.com/browser-grpc/grpc-over-datachannels/oracle/connect-eliza/gen"
 	"github.com/browser-grpc/grpc-over-datachannels/oracle/connect-eliza/gen/elizav1connect"
@@ -78,5 +80,9 @@ func main() {
 	path, handler := elizav1connect.NewElizaServiceHandler(&elizaServer{})
 	mux.Handle(path, handler)
 	log.Printf("eliza oracle (connect-go) listening on %s%s", addr, path)
-	log.Fatal(http.ListenAndServe(addr, mux))
+	// h2c (HTTP/2 prior knowledge, cleartext) is required:
+	// Connect client/bidi streaming cannot run over
+	// HTTP/1.1. The handler remains the stock connect-go
+	// handler; only the server plumbing changes.
+	log.Fatal(http.ListenAndServe(addr, h2c.NewHandler(mux, &http2.Server{})))
 }
