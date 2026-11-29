@@ -4842,6 +4842,55 @@
    "  \"version\": \"" npm-version "\",\n"
    "  \"license\": \"Apache-2.0\",\n"
    "  \"exports\": \"./index.js\"\n}\n"))
+
+;; --- connect-dc (JS): the Connect transports + mux runtime ---
+;; Split package, kafka-js pattern: canonical unscoped npm
+;; name + scoped GitHub Packages variant + JSR. Contents:
+;; the two generated transport runtimes from js/src; the
+;; grpc-dc dependency carries Channel/Server/codec.
+(define connect-desc
+  "Connect over WebRTC DataChannels — Connect-ES transports and the dc-connect mux runtime (browser + Node), via the grpc-dc runtime")
+(define connect-position
+  (string-append
+   "What this is: generated Connect **client transports and mux shims** — "
+   "not a Connect handler implementation. To reach an existing Connect "
+   "backend from browsers/peers, run connect-gateway; for the protocol "
+   "implementation in-process, use dc-connect. Decision guide: "
+   "https://github.com/browser-grpc/grpc-over-datachannels/blob/main/CONNECT.md"
+   " (\"Which Connect package do I need?\")."))
+(copy-kafka-file "js/src/connectmux.js" "connect-js/connectmux.js")
+;; connectdc.js is copied with its one runtime import
+;; rewritten from the in-tree relative path to the
+;; published grpc-dc package (StatusError lives there).
+(emit-kafka-file "connect-js/connectdc.js"
+  (string-replace
+   (file->string (build-path out-dir "js/src/connectdc.js"))
+   "from \"./codec.js\""
+   "from \"grpc-dc\""))
+(emit-kafka-file "connect-js/index.js"
+  "export * from \"./connectdc.js\";\nexport * from \"./connectmux.js\";\n")
+(define (connect-npm-manifest name dep-name)
+  (string-append
+   "{\n  \"name\": \"" name "\",\n"
+   "  \"version\": \"" npm-version "\",\n"
+   "  \"description\": \"" connect-desc "\",\n"
+   "  \"type\": \"module\",\n  \"main\": \"index.js\",\n"
+   "  \"exports\": {\".\": \"./index.js\", \"./connectdc\": \"./connectdc.js\", \"./connectmux\": \"./connectmux.js\"},\n"
+   "  \"files\": [\"index.js\", \"connectdc.js\", \"connectmux.js\"],\n"
+   "  \"dependencies\": {\"" dep-name "\": \"^" npm-version "\"},\n"
+   "  \"license\": \"Apache-2.0\",\n"
+   "  \"repository\": {\"type\": \"git\", \"url\": \"git+https://github.com/browser-grpc/grpc-over-datachannels.git\"}\n}\n"))
+(emit-kafka-file "connect-js/package.json" (connect-npm-manifest "connect-dc" "grpc-dc"))
+(emit-kafka-file "connect-js/README.md"
+  (string-append "# connect-dc (JavaScript)\n\n" connect-desc ".\n\n" connect-position "\n\nInstall: `npm install connect-dc` (depends on `grpc-dc`).\n"))
+(emit-kafka-file "connect-js/package.github.json"
+  (connect-npm-manifest "@browser-grpc/connect-dc" "@browser-grpc/grpc-dc"))
+(emit-kafka-file "connect-js/jsr.json"
+  (string-append
+   "{\n  \"name\": \"@browser-grpc/connect-dc\",\n"
+   "  \"version\": \"" npm-version "\",\n"
+   "  \"license\": \"Apache-2.0\",\n"
+   "  \"exports\": \"./index.js\"\n}\n"))
 ;; --- npm kafka-native (Node, direct in-process client) ---
 ;; Scoped only: unscoped `kafka-native` on npm is an unrelated
 ;; package. Ships the generated JS wrapper + messages + addon
