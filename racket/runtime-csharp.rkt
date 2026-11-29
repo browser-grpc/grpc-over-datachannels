@@ -1902,8 +1902,221 @@ GRPC_RUNTIME_EOF
    (cons "grpcdc/MemoryTransport.cs" csharp-loopback-body)
    (cons "grpcdc/SidecarTransport.cs" csharp-sidecar-body)
    (cons "grpcdc/KafkaNative.cs" csharp-kafka-native-body)
+   (cons "grpcdc/ConnectMux.cs" csharp-connectmux-body)
    (cons "grpcdc/AsyncPump.cs" csharp-async-body)
    (cons "grpcdc/Dynamic.cs" csharp-dynamic-body)))
+
+(define csharp-connectmux-body
+#<<GRPC_RUNTIME_EOF
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+
+namespace Grpcdc;
+
+/// <summary>
+/// Connect mux client for C# (P/Invoke, native only):
+/// generated shim over the dc-connect Rust core (C ABI
+/// via crates/dc-connect-ffi), the same envelope/stream-
+/// mux/status implementation the Rust gateway, the JS
+/// connectmux runtime, and the other language shims
+/// speak. Frames are wire-identical across languages --
+/// parity is asserted in tests, not assumed.
+///
+/// Library location: GRPC_DC_CONNECT_LIB, else the
+/// platform loader path for "dc_connect".
+/// </summary>
+public sealed class ConnectMux : IDisposable
+{
+    private const string Lib = "dc_connect";
+
+    static ConnectMux()
+    {
+        NativeLibrary.SetDllImportResolver(
+            typeof(ConnectMux).Assembly,
+            (name, assembly, path) =>
+            {
+                if (name != Lib) return IntPtr.Zero;
+                var env = Environment.GetEnvironmentVariable("GRPC_DC_CONNECT_LIB");
+                if (!string.IsNullOrEmpty(env) &&
+                    NativeLibrary.TryLoad(env, out var handle))
+                {
+                    return handle;
+                }
+                return IntPtr.Zero; // default resolution
+            });
+    }
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr dc_connect_mux_new(byte clientSide);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void dc_connect_mux_free(IntPtr h);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern long dc_connect_mux_open_stream(
+        IntPtr h, byte[] headersJson, out uint stream, byte[] outBuf, UIntPtr cap);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern long dc_connect_mux_data(
+        IntPtr h, uint stream, byte[] payload, UIntPtr len, byte[] outBuf, UIntPtr cap);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern long dc_connect_mux_half_close(
+        IntPtr h, uint stream, byte[] outBuf, UIntPtr cap);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern long dc_connect_mux_end(
+        IntPtr h, uint stream, byte[] endJson, byte[] outBuf, UIntPtr cap);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern long dc_connect_mux_on_message(
+        IntPtr h, byte[] bytes, UIntPtr len, out uint stream, out byte kind,
+        byte[] outBuf, UIntPtr cap);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr dc_connect_code_string(byte code);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int dc_connect_code_from_string(byte[] s);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern ushort dc_connect_code_http_status(byte code);
+
+    private IntPtr _handle;
+
+    public ConnectMux(bool clientSide = true)
+    {
+        _handle = dc_connect_mux_new((byte)(clientSide ? 1 : 0));
+        if (_handle == IntPtr.Zero)
+        {
+            throw new ConnectMuxException("dc_connect_mux_new failed");
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_handle != IntPtr.Zero)
+        {
+            dc_connect_mux_free(_handle);
+            _handle = IntPtr.Zero;
+        }
+    }
+
+    private static byte[] WriteCall(string what, Func<byte[], UIntPtr, long> fn)
+    {
+        var size = 64 * 1024;
+        for (var i = 0; i < 2; i++)
+        {
+            var buf = new byte[size];
+            var rc = fn(buf, (UIntPtr)buf.Length);
+            if (rc == -2)
+            {
+                size = 16 * 1024 * 1024;
+                continue;
+            }
+            if (rc < 0)
+            {
+                throw new ConnectMuxException($"dc_connect {what} failed: {rc}");
+            }
+            return buf.AsSpan(0, (int)rc).ToArray();
+        }
+        throw new ConnectMuxException($"dc_connect {what}: frame too large");
+    }
+
+    private static byte[] Utf8Z(string s)
+    {
+        var bytes = Encoding.UTF8.GetBytes(s);
+        var outBuf = new byte[bytes.Length + 1];
+        bytes.CopyTo(outBuf, 0);
+        return outBuf;
+    }
+
+    public (uint Stream, byte[] Frame) OpenStream(
+        string path, string kind = "streaming",
+        Dictionary<string, List<string>> metadata = null)
+    {
+        var doc = new Dictionary<string, object> { ["path"] = path, ["kind"] = kind };
+        if (metadata != null) doc["metadata"] = metadata;
+        var raw = Utf8Z(JsonSerializer.Serialize(doc));
+        uint stream = 0;
+        var frame = WriteCall("open_stream", (buf, cap) =>
+            dc_connect_mux_open_stream(_handle, raw, out stream, buf, cap));
+        return (stream, frame);
+    }
+
+    public byte[] Data(uint stream, byte[] payload)
+    {
+        return WriteCall("data", (buf, cap) =>
+            dc_connect_mux_data(_handle, stream, payload, (UIntPtr)payload.Length, buf, cap));
+    }
+
+    public byte[] HalfClose(uint stream)
+    {
+        return WriteCall("half_close", (buf, cap) =>
+            dc_connect_mux_half_close(_handle, stream, buf, cap));
+    }
+
+    public byte[] End(uint stream, string endJson = "{}")
+    {
+        var raw = Utf8Z(endJson);
+        return WriteCall("end", (buf, cap) =>
+            dc_connect_mux_end(_handle, stream, raw, buf, cap));
+    }
+
+    public ConnectMuxEvent OnMessage(byte[] frame)
+    {
+        uint stream = 0;
+        byte kind = 0;
+        var payload = WriteCall("on_message", (buf, cap) =>
+            dc_connect_mux_on_message(
+                _handle, frame, (UIntPtr)frame.Length, out stream, out kind, buf, cap));
+        var kinds = new Dictionary<int, string>
+        {
+            [1] = "headers", [2] = "data", [3] = "end", [4] = "reset", [5] = "unknown",
+        };
+        return new ConnectMuxEvent(
+            kinds.TryGetValue(kind, out var name) ? name : "unknown", stream, payload);
+    }
+
+    public static string CodeString(int code)
+    {
+        var ptr = dc_connect_code_string((byte)code);
+        return Marshal.PtrToStringUTF8(ptr);
+    }
+
+    public static int CodeFromString(string s)
+    {
+        return dc_connect_code_from_string(Utf8Z(s));
+    }
+
+    public static int CodeHttpStatus(int code)
+    {
+        return dc_connect_code_http_status((byte)code);
+    }
+}
+
+public sealed class ConnectMuxEvent
+{
+    public string Kind { get; }
+    public uint Stream { get; }
+    public byte[] Payload { get; }
+
+    public ConnectMuxEvent(string kind, uint stream, byte[] payload)
+    {
+        Kind = kind;
+        Stream = stream;
+        Payload = payload;
+    }
+}
+
+public sealed class ConnectMuxException : Exception
+{
+    public ConnectMuxException(string message) : base(message) { }
+}
+GRPC_RUNTIME_EOF
+)
 
 (define csharp-async-body
 #<<GRPC_RUNTIME_EOF
