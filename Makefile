@@ -1386,7 +1386,7 @@ test-webrtc-matrix:
 test-stress-ports:
 	python3 scripts/stress_ports.py
 
-test: check-generated test-struct-corpus test-racket compat test-schema-shapes test-rust test-rust-nostd test-js test-go test-python test-java test-csharp test-cpp test-swift test-kotlin test-dart test-zig test-c test-c-cross test-lua test-ruby test-php test-scala test-webrtc-rust test-webrtc-nostd test-iot test-webrtc-js test-proxy test-webrtc-go test-grpc-webrtc test-browser test-wasm test-zig-wasm-browser test-zig-wasm-native-browser test-dart-browser test-dart-wasm-browser test-lua-wasm-browser test-cpp-wasm-browser test-cpp-wasm-native-browser test-swift-wasm-browser test-swift-wasm-native-browser test-kotlin-wasm-browser test-kotlin-wasm-native-browser test-scalajs-browser test-wasm-matrix test-browser-examples test-webapp test-interop-matrix test-webrtc-matrix test-live-stun-ci test-kafka soak-smoke stress-smoke test-direct-examples
+test: check-generated test-struct-corpus test-racket compat test-schema-shapes test-rust test-rust-nostd test-js test-go test-python test-java test-csharp test-cpp test-swift test-kotlin test-dart test-zig test-c test-c-cross test-lua test-ruby test-php test-scala test-webrtc-rust test-webrtc-nostd test-iot test-webrtc-js test-proxy test-webrtc-go test-grpc-webrtc test-browser test-wasm test-zig-wasm-browser test-zig-wasm-native-browser test-dart-browser test-dart-wasm-browser test-lua-wasm-browser test-cpp-wasm-browser test-cpp-wasm-native-browser test-swift-wasm-browser test-swift-wasm-native-browser test-kotlin-wasm-browser test-kotlin-wasm-native-browser test-scalajs-browser test-wasm-matrix test-browser-examples test-webapp test-interop-matrix test-webrtc-matrix test-live-stun-ci test-kafka test-connect soak-smoke stress-smoke test-direct-examples
 
 ## Kafka proxy end-to-end (rust/python/js/go clients through the
 ## Rust kafka_proxy against Apache Kafka + Redpanda fixtures;
@@ -1395,6 +1395,13 @@ test: check-generated test-struct-corpus test-racket compat test-schema-shapes t
 ## scripts/kafka-e2e.sh.
 test-kafka:
 	bash scripts/kafka-e2e.sh
+
+## Connect coverage gate (dc-connect core, gateway vs
+## connect-go/connect-es Eliza oracles, differential
+## harness, generated shim parity in every language).
+## See scripts/test-connect.sh.
+test-connect:
+	bash scripts/test-connect.sh
 
 test-schema-shapes:
 	python3 scripts/test-schema-shapes.py
