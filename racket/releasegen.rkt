@@ -4891,6 +4891,20 @@
    "  \"version\": \"" npm-version "\",\n"
    "  \"license\": \"Apache-2.0\",\n"
    "  \"exports\": \"./index.js\"\n}\n"))
+
+;; --- connect-dc (Python): the ctypes mux shim ---
+(copy-kafka-file "python/grpcdc/connectmux.py" "connect-python/grpcdc/connectmux.py")
+(emit-kafka-file "connect-python/grpcdc/__init__.py"
+  "\"\"\"connect-dc: Connect over WebRTC DataChannels (Python mux shim).\"\"\"\n")
+(emit-kafka-file "connect-python/README.md"
+  (string-append "# connect-dc (Python)\n\n" connect-desc " (Python).\n\n" connect-position "\n\nInstall: `pip install connect-dc`. The native core library (libdc_connect) ships with the dc-connect release binaries.\n"))
+(emit-kafka-file "connect-python/pyproject.toml"
+  (string-append
+   "[build-system]\nrequires = [\"setuptools>=61\"]\nbuild-backend = \"setuptools.build_meta\"\n\n"
+   "[project]\nname = \"connect-dc\"\nversion = \"" npm-version "\"\n"
+   "description = \"" connect-desc " (Python)\"\nreadme = \"README.md\"\nrequires-python = \">=3.9\"\n"
+   "license = {text = \"Apache-2.0\"}\ndependencies = []\n\n"
+   "[tool.setuptools.packages.find]\ninclude = [\"grpcdc*\"]\n"))
 ;; --- npm kafka-native (Node, direct in-process client) ---
 ;; Scoped only: unscoped `kafka-native` on npm is an unrelated
 ;; package. Ships the generated JS wrapper + messages + addon
