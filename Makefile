@@ -368,6 +368,7 @@ test-racket:
 
 test-rust:
 	cd rust && $(CARGO) test
+	cd crates/dc-connect && $(CARGO) test
 
 test-rust-nostd:
 	python3 scripts/test-rust-nostd.py
