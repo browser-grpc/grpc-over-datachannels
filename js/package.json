@@ -35,7 +35,8 @@
     "./rendezvous_server": "./src/rendezvous_server.js",
     "./http2": "./src/http2.js",
     "./eventbus_gitlog": "./src/eventbus_gitlog.js",
-    "./stdio": "./src/stdio.js"
+    "./stdio": "./src/stdio.js",
+    "./connect": "./src/connectdc.js"
   },
   "files": [
     "index.js",
@@ -45,6 +46,10 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "@bufbuild/protobuf": "^2.17.0",
+    "@connectrpc/connect": "^2.3.0"
   },
   "license": "Apache-2.0"
 }
