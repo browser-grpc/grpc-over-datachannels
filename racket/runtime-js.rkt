@@ -4397,6 +4397,14 @@ export class MuxClient {
     const flags = bytes[4];
     const len = view.getUint32(5, false);
     const payload = bytes.subarray(9, 9 + len);
+    if (flags === MuxFlag.Headers) {
+      let headers = {};
+      try {
+        headers = JSON.parse(textDecoder.decode(payload));
+      } catch { /* ignore malformed response headers */ }
+      this.#push(streamId, { kind: "headers", headers });
+      return;
+    }
     if (flags === MuxFlag.EndStream) {
       let end;
       try {
@@ -4607,6 +4615,13 @@ export class ConnectMuxServer {
           }
         },
       };
+      // Response headers frame (empty metadata unless a
+      // future dispatch sets it): clients surface this
+      // as the call's response headers.
+      this.#send(
+        streamId,
+        encodeEnvelope(MuxFlag.Headers, textEncoder.encode("{}")),
+      );
       (async () => {
         try {
           const outputs = await this.#dispatch({
@@ -4631,9 +4646,20 @@ export class ConnectMuxServer {
             err instanceof MuxConnectError
               ? err.rawMessage
               : (err?.rawMessage ?? err?.message ?? String(err));
+          const endError = { code: CodeName[code] ?? "unknown", message };
+          if (Array.isArray(err?.details) && err.details.length) {
+            endError.details = err.details.map((d) => ({
+              type: d.type,
+              value:
+                d.value instanceof Uint8Array
+                  ? Buffer.from(d.value).toString("base64")
+                  : d.value,
+              ...(d.debug !== undefined ? { debug: d.debug } : {}),
+            }));
+          }
           this.#sendEnd(streamId, {
             metadata: {},
-            error: { code: CodeName[code] ?? "unknown", message },
+            error: endError,
           });
         } finally {
           this.#streams.delete(streamId);
@@ -4734,20 +4760,28 @@ export function createConnectMuxTransport(frameChannel, codec) {
       mux.sendData(id, codec.serialize(method.input, input));
       mux.halfClose(id);
       let message;
+      const responseHeader = new Headers();
       let trailer = new Headers();
       for await (const ev of mux.events(id)) {
-        if (ev.kind === "data") {
+        if (ev.kind === "headers") {
+          for (const [k, vs] of Object.entries(ev.headers)) {
+            if (k === ":path" || k === "connect-kind") continue;
+            for (const v of Array.isArray(vs) ? vs : [vs]) responseHeader.append(k, v);
+          }
+        } else if (ev.kind === "data") {
           message = codec.deserialize(method.output, ev.payload);
         } else if (ev.kind === "end") {
           trailer = metadataToHeaders(
             Object.entries(ev.end.metadata).flatMap(([k, vs]) => vs.map((v) => [k, v])),
           );
           if (ev.end.error) {
-            throw new MuxConnectError(
+            const err = new MuxConnectError(
               ev.end.error.message ?? "",
               CodeFromName[ev.end.error.code] ?? 2,
               trailer,
             );
+            err.details = ev.end.error.details ?? [];
+            throw err;
           }
         } else if (ev.kind === "error") {
           throw ev.error;
@@ -4756,7 +4790,7 @@ export function createConnectMuxTransport(frameChannel, codec) {
       if (message === undefined) {
         throw new MuxConnectError("protocol error: missing response message", 13);
       }
-      return { stream: false, service: method.parent, method, header: new Headers(), message, trailer };
+      return { stream: false, service: method.parent, method, header: responseHeader, message, trailer };
     },
 
     async stream(method, signal, timeoutMs, header, input) {
@@ -4773,20 +4807,51 @@ export function createConnectMuxTransport(frameChannel, codec) {
         }
       })();
       const trailer = new Headers();
+      const responseHeader = new Headers();
+      const fillHeaders = (headers) => {
+        for (const [k, vs] of Object.entries(headers ?? {})) {
+          if (k === ":path" || k === "connect-kind") continue;
+          for (const v of Array.isArray(vs) ? vs : [vs]) responseHeader.append(k, v);
+        }
+      };
+      // Connect copies response headers the moment
+      // stream() returns, and the headers frame only
+      // arrives as the first event: pull events until
+      // headers (or the first data/end) and buffer any
+      // data for the message iterable.
+      const buffered = [];
+      {
+        const it = mux.events(id)[Symbol.asyncIterator]();
+        var streamIter = it;
+        let step = await it.next();
+        while (!step.done && step.value.kind === "headers") {
+          fillHeaders(step.value.headers);
+          step = await it.next();
+        }
+        if (!step.done) buffered.push(step.value);
+      }
       const message = (async function* () {
-        for await (const ev of mux.events(id)) {
-          if (ev.kind === "data") {
+        const all = (async function* () {
+          yield* buffered;
+          yield* { [Symbol.asyncIterator]: () => streamIter };
+        })();
+        for await (const ev of all) {
+          if (ev.kind === "headers") {
+            fillHeaders(ev.headers);
+          } else if (ev.kind === "data") {
             yield codec.deserialize(method.output, ev.payload);
           } else if (ev.kind === "end") {
             for (const [k, vs] of Object.entries(ev.end.metadata)) {
               for (const v of vs) trailer.append(k, v);
             }
             if (ev.end.error) {
-              throw new MuxConnectError(
+              const err = new MuxConnectError(
                 ev.end.error.message ?? "",
                 CodeFromName[ev.end.error.code] ?? 2,
                 trailer,
               );
+              err.details = ev.end.error.details ?? [];
+              throw err;
             }
             return;
           } else if (ev.kind === "error") {
@@ -4794,7 +4859,7 @@ export function createConnectMuxTransport(frameChannel, codec) {
           }
         }
       })();
-      return { stream: true, service: method.parent, method, header: new Headers(), trailer, message };
+      return { stream: true, service: method.parent, method, header: responseHeader, trailer, message };
     },
   };
 }
