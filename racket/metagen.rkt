@@ -1621,6 +1621,7 @@ BROWSER_SERVER_EOF
   (write-runtime-files "js/test" "kafka-streams-gen.rkt" (list (emit-js-kafka-streams)))
   (write-runtime-files "go" "kafka-streams-gen.rkt" (list (emit-go-kafka-streams)))
   (write-runtime-files "go/kafka" "runtime-go.rkt" (list (emit-go-kafka-native)))
+  (write-runtime-files "go/connect" "runtime-go.rkt" (list (emit-go-connect)))
   (write-runtime-files "java/jni" "runtime-java.rkt" (list (emit-java-jni-shim)))
   (write-runtime-files "lua/native" "runtime-lua.rkt" (list (emit-lua-kafka-bridge)))
   (write-runtime-files "java/tests" "kafka-streams-gen.rkt" (list (emit-java-kafka-streams)))

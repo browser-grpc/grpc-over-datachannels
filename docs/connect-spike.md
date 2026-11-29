@@ -105,6 +105,50 @@ Estimated V2 effort: Rust core + gateway 1–2 weeks;
 JS transport re-point days; per-language shims a
 template each after that.
 
+## Program progress (2026-11-28, post-spike)
+
+The go decision was taken and the shared-component
+program is underway:
+
+- **Step 1 — Rust core** (`crates/dc-connect`): envelope
+  codec + EndStreamResponse JSON, stream-ID mux,
+  Connect<->gRPC status mapping. 13 unit tests. The
+  gateway e2e immediately caught a real semantics bug
+  (client end-stream is a half-close, not termination);
+  fixed in the core with a regression test.
+- **Step 2 — Gateway** (`apps/connect-gateway`): mux
+  over TCP/DataChannel in, Connect HTTP out — unary
+  unframed over HTTP/1.1, streaming over h2c (Connect
+  bidi cannot run over HTTP/1.1). 3/3 e2e against the
+  connect-go Eliza oracle (`oracle/connect-eliza`),
+  including backend error mapping.
+- **Step 3 — JS envelope mode + bridge**
+  (`js/src/connectmux.js` from the Racket template):
+  differential harness green — the same connect-es
+  client over official HTTP/2 vs mux/gateway produces
+  identical Say/SayMany/Chat results and errors (4/4) —
+  plus an in-process bridge feeding Connect-style
+  handlers with no HTTP (3/3), the browser-to-browser
+  shape.
+- **Step 4 — shims**: C ABI (`crates/dc-connect-ffi`) and
+  the first generated shim (Go, `go/connect`, cgo behind
+  the `dc_connect` tag) with an in-process mux parity
+  test (2/2). Remaining languages follow the same
+  template as needed.
+
+Conformance-suite assessment: `connectrpc/conformance`
+exercises full client/server implementations over HTTP
+against its own test service; our transport, gateway,
+and bridge are not drop-in conformance implementations
+(the runner needs an HTTP-speaking implementation under
+test). The differential harness above is therefore the
+operative compatibility oracle for the transport layer;
+the conformance suite becomes applicable if/when the
+Rust core grows an HTTP-facing Connect server mode, and
+the envelope codec was written against the reference
+implementation's framing (flag/length, end-stream JSON)
+rather than invented.
+
 ## Verdict for the #669 thread
 
 What we can already say truthfully: full bidi from the

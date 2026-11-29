@@ -107,6 +107,7 @@ generated_images/
 /crates/kafka-native/target/
 /crates/kafka-service/target/
 /crates/dc-connect/target/
+/crates/dc-connect-ffi/target/
 /apps/kafka-proxy/target/
 /apps/connect-gateway/target/
 /crates/dc-sctp-ffi/target/
