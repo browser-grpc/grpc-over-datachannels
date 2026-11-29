@@ -41,7 +41,7 @@ browser / peer (connect-dc)      connect-gateway        Connect backend
 | Name | Kind | Repo / package home |
 |---|---|---|
 | `dc-connect` | Rust core library (+ C ABI, Wasm) | `crates/dc-connect*`, generated repo `browser-grpc/dc-connect` |
-| `connect-dc` | generated clients/shims per language | per-ecosystem `connect-dc` packages; JS today inside `grpc-dc` (`/connect`, `/connectmux`) |
+| `connect-dc` | generated clients/shims per language | split packages where the ecosystem splits: `connect-dc` on npm (+ GitHub Packages/JSR) and PyPI; the other languages' shims ship bundled inside their `grpc-dc` trees (same generated code) |
 | `connect-gateway` | runnable gateway binary | generated repo `browser-grpc/connect-gateway` |
 
 The wire contract is the dc-connect mux framing:
