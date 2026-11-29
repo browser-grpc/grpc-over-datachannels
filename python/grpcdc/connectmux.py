@@ -74,6 +74,15 @@ def _lib_once():
             ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p,
             ctypes.c_char_p, ctypes.c_size_t,
         ]
+        lib.dc_connect_mux_reset.restype = ctypes.c_int64
+        lib.dc_connect_mux_reset.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint8,
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        lib.dc_connect_mux_on_close.restype = ctypes.c_int64
+        lib.dc_connect_mux_on_close.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t,
+        ]
         lib.dc_connect_mux_on_message.restype = ctypes.c_int64
         lib.dc_connect_mux_on_message.argtypes = [
             ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t,
@@ -170,6 +179,22 @@ class ConnectMux:
                 self._handle, stream, raw, buf, cap)
 
         return _write_call("end", call)
+
+    def reset(self, stream, code, message):
+        raw = message.encode() if isinstance(message, str) else message
+
+        def call(buf, cap):
+            return self._lib.dc_connect_mux_reset(
+                self._handle, stream, code, raw, buf, cap)
+
+        return _write_call("reset", call)
+
+    def on_close(self):
+        ids = (ctypes.c_uint32 * 1024)()
+        n = self._lib.dc_connect_mux_on_close(self._handle, ids, 1024)
+        if n < 0:
+            raise RuntimeError(f"dc_connect on_close failed: {n}")
+        return list(ids[:n])
 
     def on_message(self, frame):
         stream = ctypes.c_uint32(0)

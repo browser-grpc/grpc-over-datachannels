@@ -24,7 +24,7 @@
 ;;; the way down.
 
 (require "spec.rkt" "pb.rkt" "desc.rkt" json racket/runtime-path "webrtc-gen.rkt"
-         "oracle-spec.rkt" "oracle-gen.rkt" "bdd-gen.rkt" "webgen.rkt" "mux-gen.rkt" "kafka-streams-gen.rkt"
+         "oracle-spec.rkt" "oracle-gen.rkt" "bdd-gen.rkt" "connect-gen.rkt" "webgen.rkt" "mux-gen.rkt" "kafka-streams-gen.rkt"
          "interop-gen.rkt" "sctp-gen.rkt"
          "proxy-gen.rkt" "http2-gen.rkt" "eventbus-gen.rkt" "interop-service-gen.rkt"
          "runtime-go.rkt" "runtime-js.rkt" "runtime-rust.rkt" "runtime-python.rkt" "runtime-java.rkt" "runtime-csharp.rkt" "runtime-cpp.rkt" "runtime-swift.rkt" "runtime-kotlin.rkt" "runtime-dart.rkt" "runtime-zig.rkt" "runtime-c.rkt" "runtime-lua.rkt" "runtime-ruby.rkt" "runtime-php.rkt" "runtime-scala.rkt")
@@ -1621,6 +1621,10 @@ BROWSER_SERVER_EOF
   (write-runtime-files "js/test" "kafka-streams-gen.rkt" (list (emit-js-kafka-streams)))
   (write-runtime-files "go" "kafka-streams-gen.rkt" (list (emit-go-kafka-streams)))
   (write-runtime-files "go/kafka" "runtime-go.rkt" (list (emit-go-kafka-native)))
+  (write-runtime-files "crates/dc-connect/tests" "connect-gen.rkt" (list (emit-connect-parity-rust)))
+  (write-runtime-files "go/connect" "connect-gen.rkt" (list (emit-connect-parity-go)))
+  (write-runtime-files "python/tests" "connect-gen.rkt" (list (emit-connect-parity-python)))
+  (write-runtime-files "js/test" "connect-gen.rkt" (list (emit-connect-parity-js)))
   (write-runtime-files "go/connect" "runtime-go.rkt" (list (emit-go-connect)))
   (write-runtime-files "java/jni" "runtime-java.rkt" (list (emit-java-jni-shim) (emit-java-connect-jni-shim)))
   (write-runtime-files "lua/native" "runtime-lua.rkt" (list (emit-lua-kafka-bridge) (emit-lua-connect-bridge)))

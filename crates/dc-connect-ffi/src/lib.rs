@@ -230,6 +230,27 @@ pub extern "C" fn dc_connect_mux_on_message(
 }
 
 #[no_mangle]
+pub extern "C" fn dc_connect_mux_on_close(
+    h: *mut dc_connect_mux,
+    out_ids: *mut u32,
+    cap_ids: usize,
+) -> i64 {
+    guard(|| {
+        let Some(mux) = (unsafe { handle(h) }) else { return -1 };
+        let live = mux.on_close();
+        if live.len() > cap_ids {
+            return -2;
+        }
+        if !out_ids.is_null() {
+            unsafe {
+                std::ptr::copy_nonoverlapping(live.as_ptr(), out_ids, live.len());
+            }
+        }
+        live.len() as i64
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn dc_connect_envelope_encode(
     flags: u8,
     payload: *const u8,

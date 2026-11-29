@@ -57,6 +57,12 @@ int64_t dc_connect_mux_on_message(dc_connect_mux_t *h,
                                   uint32_t *out_stream, uint8_t *out_kind,
                                   uint8_t *out, size_t cap);
 
+/* Close the mux: writes the still-live stream ids (u32
+ * each) to out; returns the stream count, or -2 if cap
+ * (in streams) is too small. */
+int64_t dc_connect_mux_on_close(dc_connect_mux_t *h,
+                                uint32_t *out_ids, size_t cap_ids);
+
 /* Standalone envelope helpers. */
 int64_t dc_connect_envelope_encode(uint8_t flags,
                                    const uint8_t *payload, size_t len,
