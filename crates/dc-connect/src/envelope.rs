@@ -145,6 +145,11 @@ pub struct EndError {
     /// Connect code number (see status::code).
     pub code: u8,
     pub message: String,
+    /// Error details (google.protobuf.Any in JSON form:
+    /// `{"type": "...", "value": "<base64>", ...}`),
+    /// preserved verbatim as JSON values so no shim ever
+    /// silently drops them.
+    pub details: Vec<serde_json::Value>,
 }
 
 impl EndStream {
@@ -154,7 +159,7 @@ impl EndStream {
     pub fn error(code_value: u8, message: impl Into<String>, metadata: Vec<(String, String)>) -> Self {
         EndStream {
             metadata,
-            error: Some(EndError { code: code_value, message: message.into() }),
+            error: Some(EndError { code: code_value, message: message.into(), details: Vec::new() }),
         }
     }
     pub fn to_json_bytes(&self) -> Result<Vec<u8>, EnvelopeError> {
@@ -167,10 +172,13 @@ impl EndStream {
             obj.insert("metadata".into(), json!(md));
         }
         if let Some(e) = &self.error {
-            obj.insert(
-                "error".into(),
-                json!({"code": status::code_to_string(e.code), "message": e.message}),
-            );
+            let mut err = Map::new();
+            err.insert("code".into(), json!(status::code_to_string(e.code)));
+            err.insert("message".into(), json!(e.message));
+            if !e.details.is_empty() {
+                err.insert("details".into(), Value::Array(e.details.clone()));
+            }
+            obj.insert("error".into(), Value::Object(err));
         }
         serde_json::to_vec(&Value::Object(obj)).map_err(|e| EnvelopeError::InvalidJson(e.to_string()))
     }
@@ -213,7 +221,12 @@ impl EndStream {
                     .and_then(|m| m.as_str())
                     .unwrap_or("")
                     .to_string();
-                Some(EndError { code, message })
+                let details = eobj
+                    .get("details")
+                    .and_then(|d| d.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                Some(EndError { code, message, details })
             }
         };
         Ok(EndStream { metadata, error })
@@ -330,6 +343,28 @@ mod tests {
         let ok = EndStream::from_json_bytes(b"{}").unwrap();
         assert_eq!(ok, EndStream::default());
         assert!(EndStream::from_json_bytes(b"not json").is_err());
+    }
+
+    #[test]
+    fn error_details_survive_round_trip() {
+        let mut es = EndStream::error(
+            status::code::INVALID_ARGUMENT,
+            "bad input",
+            vec![],
+        );
+        es.error.as_mut().unwrap().details = vec![
+            serde_json::json!({"type": "google.rpc.BadRequest", "value": "CgkxMg=="}),
+            serde_json::json!({"type": "example.v1.Detail", "value": "AAE="}),
+        ];
+        let bytes = es.to_json_bytes().unwrap();
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        assert!(text.contains("google.rpc.BadRequest"), "{text}");
+        let back = EndStream::from_json_bytes(&bytes).unwrap();
+        assert_eq!(back, es);
+        // And parse the reference shape with details.
+        let reference = br#"{"error":{"code":"invalid_argument","message":"x","details":[{"type":"t.v1.D","value":"AA=="}]}}"#;
+        let parsed = EndStream::from_json_bytes(reference).unwrap();
+        assert_eq!(parsed.error.unwrap().details.len(), 1);
     }
 
     #[test]

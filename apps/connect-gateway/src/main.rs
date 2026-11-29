@@ -137,6 +137,7 @@ async fn run_unary_h1(
     gw: Arc<Gateway>,
     stream: u32,
     path: String,
+    metadata: Vec<(String, String)>,
     mut env_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
 ) {
     let mut decoder = EnvelopeDecoder::new();
@@ -161,11 +162,18 @@ async fn run_unary_h1(
         Err(e) => return fail_stream(&gw, stream, code::UNAVAILABLE, format!("backend connect: {e}")).await,
     };
     let (mut brx, mut btx) = backend.into_split();
-    let head = format!(
-        "POST {path} HTTP/1.1\r\nhost: {}\r\ncontent-type: application/proto\r\nconnect-protocol-version: 1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+    let mut head = format!(
+        "POST {path} HTTP/1.1\r\nhost: {}\r\ncontent-type: application/proto\r\nconnect-protocol-version: 1\r\ncontent-length: {}\r\nconnection: close\r\n",
         gw.backend,
         request_body.len()
     );
+    for (k, v) in &metadata {
+        let lk = k.to_ascii_lowercase();
+        if is_forwardable(&lk) {
+            head.push_str(&format!("{lk}: {v}\r\n"));
+        }
+    }
+    head.push_str("\r\n");
     if btx.write_all(head.as_bytes()).await.is_err() || btx.write_all(&request_body).await.is_err() {
         return fail_stream(&gw, stream, code::UNAVAILABLE, "backend write failed".into()).await;
     }
@@ -177,6 +185,7 @@ async fn run_unary_h1(
     let http_status: u16 = status_line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
     let mut chunked = false;
     let mut content_length: Option<usize> = None;
+    let mut response_metadata: Vec<(String, String)> = Vec::new();
     loop {
         match read_line(&mut brx, &mut buf).await {
             Ok(l) if l.is_empty() => break,
@@ -188,8 +197,21 @@ async fn run_unary_h1(
                 if let Some(v) = lower.strip_prefix("content-length:") {
                     content_length = v.trim().parse().ok();
                 }
+                if let Some((k, v)) = l.split_once(':') {
+                    let lk = k.trim().to_ascii_lowercase();
+                    if is_forwardable(&lk) {
+                        response_metadata.push((lk, v.trim().to_string()));
+                    }
+                }
             }
             Err(_) => break,
+        }
+    }
+    if http_status == 200 {
+        let mut mux = gw.mux.lock().await;
+        if let Ok(frame) = mux.response_headers_frame(stream, &response_metadata) {
+            drop(mux);
+            gw.conn.send_frame(&frame).await;
         }
     }
     // Read the body to EOF (connection: close).
@@ -255,6 +277,38 @@ fn decode_chunked(raw: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Headers the gateway must not forward (hop-by-hop or
+/// Connect-protocol-owned). Everything else the client
+/// sent reaches the backend, and vice versa.
+fn is_forwardable(lower_key: &str) -> bool {
+    !matches!(
+        lower_key,
+        "host"
+            | "content-type"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "connect-protocol-version"
+            | "connect-content-encoding"
+            | "connect-accept-encoding"
+            | "te"
+    ) && !lower_key.starts_with(':')
+}
+
+fn md_pairs(headers: &http::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .filter_map(|(k, v)| {
+            let lk = k.as_str().to_ascii_lowercase();
+            if is_forwardable(&lk) {
+                v.to_str().ok().map(|s| (lk, s.to_string()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn extract_connect_error(body: &str) -> Option<(u8, String)> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
     let code_s = v.get("code")?.as_str()?;
@@ -271,6 +325,7 @@ async fn run_stream_h2(
     gw: Arc<Gateway>,
     stream: u32,
     path: String,
+    metadata: Vec<(String, String)>,
     mut env_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
 ) {
     let tcp = match TcpStream::connect(&gw.backend).await {
@@ -284,14 +339,19 @@ async fn run_stream_h2(
     tokio::spawn(async move {
         let _ = conn_task.await;
     });
-    let request = http::Request::builder()
+    let mut builder = http::Request::builder()
         .method(http::Method::POST)
         .uri(format!("http://{}{}", gw.backend, path))
         .header("content-type", "application/connect+proto")
         .header("connect-protocol-version", "1")
-        .header("te", "trailers")
-        .body(())
-        .unwrap();
+        .header("te", "trailers");
+    for (k, v) in &metadata {
+        let lk = k.to_ascii_lowercase();
+        if is_forwardable(&lk) {
+            builder = builder.header(lk, v);
+        }
+    }
+    let request = builder.body(()).unwrap();
     let (response_fut, mut send_stream) = match sender.send_request(request, false) {
         Ok(pair) => pair,
         Err(e) => return fail_stream(&gw, stream, code::UNAVAILABLE, format!("backend h2 request: {e}")).await,
@@ -317,9 +377,19 @@ async fn run_stream_h2(
         let status = response.status().as_u16();
         return fail_stream(&gw, stream, code_from_http_status(status), format!("backend HTTP {status}")).await;
     }
+    // Response headers go to the client first, as a mux
+    // response-headers frame.
+    {
+        let response_metadata = md_pairs(response.headers());
+        let mut mux = gw.mux.lock().await;
+        if let Ok(frame) = mux.response_headers_frame(stream, &response_metadata) {
+            drop(mux);
+            gw.conn.send_frame(&frame).await;
+        }
+    }
     let mut body = response.into_body();
     let mut decoder = EnvelopeDecoder::new();
-    let mut ended = false;
+    let mut pending_end: Option<EndStream> = None;
     while let Some(chunk) = body.data().await {
         let chunk = match chunk {
             Ok(c) => c,
@@ -331,16 +401,34 @@ async fn run_stream_h2(
             Err(_) => break,
         };
         for env in &envelopes {
-            if forward_envelope(&gw, stream, env).await {
-                ended = true;
+            if env.is_end_stream() {
+                pending_end = EndStream::from_json_bytes(&env.payload).ok();
+            } else if pending_end.is_none() {
+                let frame = {
+                    let mux = gw.mux.lock().await;
+                    Mux::frame(stream, env)
+                };
+                gw.conn.send_frame(&frame).await;
             }
         }
-        if ended {
-            break;
-        }
+        // Drain to None either way: trailers() only
+        // resolves once the body is fully consumed.
     }
-    if !ended {
-        fail_stream(&gw, stream, code::UNAVAILABLE, "backend closed without end-stream".into()).await;
+    match pending_end {
+        Some(mut end) => {
+            // HTTP trailers ride the end-stream metadata.
+            if let Ok(Some(trailers)) = body.trailers().await {
+                end.metadata.extend(md_pairs(&trailers));
+            }
+            let mut mux = gw.mux.lock().await;
+            if let Ok(frame) = mux.end_frame(stream, &end) {
+                drop(mux);
+                gw.conn.send_frame(&frame).await;
+            }
+        }
+        None => {
+            fail_stream(&gw, stream, code::UNAVAILABLE, "backend closed without end-stream".into()).await;
+        }
     }
     req_task.abort();
 }
@@ -369,13 +457,22 @@ async fn handle_message(gw: &Arc<Gateway>, bytes: &[u8]) {
                 .metadata
                 .iter()
                 .any(|(k, v)| k.eq_ignore_ascii_case("connect-kind") && v == "unary");
+            let fwd_metadata: Vec<(String, String)> = headers
+                .metadata
+                .iter()
+                .filter(|(k, _)| {
+                    let lk = k.to_ascii_lowercase();
+                    lk != "connect-kind" && !lk.starts_with(':')
+                })
+                .cloned()
+                .collect();
             let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
             let task_gw = gw.clone();
             let handle = tokio::spawn(async move {
                 if unary {
-                    run_unary_h1(task_gw, stream, path, rx).await;
+                    run_unary_h1(task_gw, stream, path, fwd_metadata, rx).await;
                 } else {
-                    run_stream_h2(task_gw, stream, path, rx).await;
+                    run_stream_h2(task_gw, stream, path, fwd_metadata, rx).await;
                 }
             });
             gw.streams.lock().await.insert(

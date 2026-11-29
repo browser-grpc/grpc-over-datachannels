@@ -111,6 +111,7 @@ impl MuxClient {
         loop {
             let (stream, ev) = self.recv_event();
             match ev {
+                MuxEvent::Headers { .. } => continue,
                 MuxEvent::Data { payload, .. } if stream == want_stream => {
                     out.push(parse_say_response(&payload));
                 }
@@ -194,8 +195,15 @@ fn gateway_bidi_chat() {
     let mut client = MuxClient::connect(gw);
     let id = client.open("/eliza.v1.ElizaService/Chat");
     client.say(id, "first");
-    // Read the reply before sending more (conversational).
-    let (stream, ev) = client.recv_event();
+    // Read the reply before sending more (conversational);
+    // a response-headers event may arrive first.
+    let (stream, ev) = loop {
+        let (st, ev) = client.recv_event();
+        if matches!(ev, MuxEvent::Headers { .. }) {
+            continue;
+        }
+        break (st, ev);
+    };
     assert_eq!(stream, id);
     match ev {
         MuxEvent::Data { payload, .. } => {

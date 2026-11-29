@@ -115,6 +115,19 @@ impl Mux {
         id
     }
 
+    /// Response headers frame (server -> client on an
+    /// already-open stream). Clients surface these as the
+    /// call's response headers.
+    pub fn response_headers_frame(
+        &self,
+        stream: u32,
+        metadata: &[(String, String)],
+    ) -> Result<Vec<u8>, MuxError> {
+        let headers = HeadersPayload { path: None, metadata: metadata.to_vec() };
+        let env = Envelope::headers(&headers).map_err(MuxError::Envelope)?;
+        Ok(Self::frame(stream, &env))
+    }
+
     pub fn data_frame(&self, stream: u32, payload: Vec<u8>, compressed: bool) -> Vec<u8> {
         let env = if compressed {
             Envelope::compressed(payload)
@@ -181,14 +194,23 @@ impl Mux {
 
         match flags {
             FLAG_HEADERS => {
-                match self.streams.get(&stream) {
-                    Some(StreamPhase::Live) | Some(StreamPhase::HalfClosedLocal) => {
+                // A headers frame on an already-open stream
+                // received by a client is the *response*
+                // headers (the server answering); received
+                // by a server on an open stream it is a
+                // protocol error. On a fresh stream it opens
+                // the stream (either side).
+                let existing = self.streams.get(&stream).copied();
+                match existing {
+                    Some(StreamPhase::Terminated) => return Err(MuxError::StreamClosed(stream)),
+                    Some(_) if !self.client_side => {
                         return Err(MuxError::DuplicateHeaders(stream))
                     }
-                    Some(StreamPhase::Terminated) => return Err(MuxError::StreamClosed(stream)),
-                    None => {}
+                    _ => {}
                 }
-                self.streams.insert(stream, StreamPhase::Live);
+                if existing.is_none() {
+                    self.streams.insert(stream, StreamPhase::Live);
+                }
                 let headers = HeadersPayload::from_json_bytes(&payload).map_err(MuxError::Envelope)?;
                 Ok(MuxEvent::Headers { stream, headers })
             }
