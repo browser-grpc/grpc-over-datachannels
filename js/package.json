@@ -1,7 +1,7 @@
 {
   "name": "grpc-dc",
   "version": "0.27.1",
-  "description": "gRPC in the browser over WebRTC DataChannels: dependency-free generated gRPC clients & servers for JavaScript \u2014 no grpc-web proxy, no external runtime",
+  "description": "gRPC in the browser over WebRTC DataChannels: dependency-free generated gRPC clients & servers for JavaScript — no grpc-web proxy, no external runtime",
   "keywords": [
     "grpc",
     "grpc-web",
@@ -36,7 +36,8 @@
     "./http2": "./src/http2.js",
     "./eventbus_gitlog": "./src/eventbus_gitlog.js",
     "./stdio": "./src/stdio.js",
-    "./connect": "./src/connectdc.js"
+    "./connect": "./src/connectdc.js",
+    "./connectmux": "./src/connectmux.js"
   },
   "files": [
     "index.js",
@@ -49,7 +50,11 @@
   },
   "devDependencies": {
     "@bufbuild/protobuf": "^2.17.0",
-    "@connectrpc/connect": "^2.3.0"
+    "@connectrpc/connect": "^2.3.0",
+    "@connectrpc/connect-node": "^2.3.0"
   },
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@connectrpc/connect-node": "^2.3.0"
+  }
 }
