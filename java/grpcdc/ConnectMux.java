@@ -111,6 +111,18 @@ public final class ConnectMux implements AutoCloseable {
         return frame;
     }
 
+    public byte[] reset(int stream, int code, String message) {
+        byte[] frame = nativeReset(handle, stream, code, message);
+        if (frame == null) throw new ConnectMuxException("dc_connect_mux_reset failed");
+        return frame;
+    }
+
+    public int[] onClose() {
+        int[] ids = nativeOnClose(handle);
+        if (ids == null) throw new ConnectMuxException("dc_connect_mux_on_close failed");
+        return ids;
+    }
+
     public Event onMessage(byte[] frame) {
         int[] streamKind = new int[2];
         byte[] payload = nativeOnMessage(handle, frame, streamKind);
@@ -136,6 +148,8 @@ public final class ConnectMux implements AutoCloseable {
     private static native byte[] nativeData(long handle, int stream, byte[] payload);
     private static native byte[] nativeHalfClose(long handle, int stream);
     private static native byte[] nativeEnd(long handle, int stream, String endJson);
+    private static native byte[] nativeReset(long handle, int stream, int code, String message);
+    private static native int[] nativeOnClose(long handle);
     private static native byte[] nativeOnMessage(long handle, byte[] frame, int[] streamKind);
     private static native String nativeCodeString(int code);
     private static native int nativeCodeFromString(String s);

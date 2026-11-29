@@ -20,6 +20,7 @@ import 'test_sidecar.dart';
 import 'test_kafka_e2e.dart';
 import 'test_kafka_native.dart';
 import 'test_connectmux.dart' as connectmux;
+import 'test_connectmux_parity.dart' as connectmux_parity;
 import 'test_kafka_share_e2e.dart';
 import 'test_kafka_differential.dart';
 
@@ -93,6 +94,9 @@ Future<void> main(List<String> args) async {
         break;
       case 'TestConnectMux':
         await connectmux.testConnectMux();
+        break;
+      case 'TestConnectMuxParity':
+        await connectmux_parity.testConnectMuxParity();
         break;
       case 'TestKafkaDifferential':
         await testKafkaDifferential();

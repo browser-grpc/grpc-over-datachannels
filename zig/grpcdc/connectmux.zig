@@ -103,6 +103,23 @@ pub const Mux = struct {
         }.call);
     }
 
+    pub fn reset(self: *Mux, stream: u32, code: u8, message: [:0]const u8) Error![]u8 {
+        return writeCall(self.alloc, .{ self.handle, stream, code, message.ptr }, struct {
+            fn call(ctx: anytype, buf: []u8) i64 {
+                return c.dc_connect_mux_reset(ctx[0], ctx[1], ctx[2], ctx[3], buf.ptr, buf.len);
+            }
+        }.call);
+    }
+
+    pub fn onClose(self: *Mux) Error![]u32 {
+        var ids: [1024]u32 = undefined;
+        const n = c.dc_connect_mux_on_close(self.handle, &ids, ids.len);
+        if (n < 0) return Error.DcConnect;
+        const out = self.alloc.alloc(u32, @intCast(n)) catch return Error.DcConnect;
+        @memcpy(out, ids[0..@intCast(n)]);
+        return out;
+    }
+
     pub fn onMessage(self: *Mux, frame: []const u8) Error!Event {
         var stream: u32 = 0;
         var kind: u8 = 0;

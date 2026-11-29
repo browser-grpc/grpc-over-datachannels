@@ -1971,6 +1971,14 @@ public sealed class ConnectMux : IDisposable
         IntPtr h, uint stream, byte[] endJson, byte[] outBuf, UIntPtr cap);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern long dc_connect_mux_reset(
+        IntPtr h, uint stream, byte code, byte[] message, byte[] outBuf, UIntPtr cap);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    private static extern long dc_connect_mux_on_close(
+        IntPtr h, uint[] outIds, UIntPtr capIds);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     private static extern long dc_connect_mux_on_message(
         IntPtr h, byte[] bytes, UIntPtr len, out uint stream, out byte kind,
         byte[] outBuf, UIntPtr cap);
@@ -2063,6 +2071,23 @@ public sealed class ConnectMux : IDisposable
         var raw = Utf8Z(endJson);
         return WriteCall("end", (buf, cap) =>
             dc_connect_mux_end(_handle, stream, raw, buf, cap));
+    }
+
+    public byte[] Reset(uint stream, int code, string message)
+    {
+        return WriteCall("reset", (buf, cap) =>
+            dc_connect_mux_reset(_handle, stream, (byte)code, Utf8Z(message), buf, cap));
+    }
+
+    public uint[] OnClose()
+    {
+        var ids = new uint[1024];
+        var n = dc_connect_mux_on_close(_handle, ids, (UIntPtr)ids.Length);
+        if (n < 0)
+        {
+            throw new ConnectMuxException($"dc_connect on_close failed: {n}");
+        }
+        return ids.AsSpan(0, (int)n).ToArray();
     }
 
     public ConnectMuxEvent OnMessage(byte[] frame)

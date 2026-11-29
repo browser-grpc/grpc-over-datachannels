@@ -44,6 +44,8 @@ final class ConnectMux {
                 int64_t dc_connect_mux_data(dc_connect_mux_t *h, uint32_t stream, const char *payload, size_t len, uint8_t *out, size_t cap);
                 int64_t dc_connect_mux_half_close(dc_connect_mux_t *h, uint32_t stream, uint8_t *out, size_t cap);
                 int64_t dc_connect_mux_end(dc_connect_mux_t *h, uint32_t stream, const char *end_json, uint8_t *out, size_t cap);
+                int64_t dc_connect_mux_reset(dc_connect_mux_t *h, uint32_t stream, uint8_t code, const char *message, uint8_t *out, size_t cap);
+                int64_t dc_connect_mux_on_close(dc_connect_mux_t *h, uint32_t *out_ids, size_t cap_ids);
                 int64_t dc_connect_mux_on_message(dc_connect_mux_t *h, const char *bytes, size_t len, uint32_t *out_stream, uint8_t *out_kind, uint8_t *out, size_t cap);
                 const char *dc_connect_code_string(uint8_t code);
                 int32_t dc_connect_code_from_string(const char *s);
@@ -119,6 +121,26 @@ final class ConnectMux {
         return $this->writeCall("end", function ($buf, $cap) use ($stream, $endJson) {
             return self::lib()->dc_connect_mux_end($this->handle, $stream, $endJson, $buf, $cap);
         });
+    }
+
+    public function reset(int $stream, int $code, string $message): string {
+        return $this->writeCall("reset", function ($buf, $cap) use ($stream, $code, $message) {
+            return self::lib()->dc_connect_mux_reset($this->handle, $stream, $code, $message, $buf, $cap);
+        });
+    }
+
+    /** @return int[] still-live stream ids at close */
+    public function onClose(): array {
+        $ids = self::lib()->new("uint32_t[1024]");
+        $n = self::lib()->dc_connect_mux_on_close($this->handle, $ids, 1024);
+        if ($n < 0) {
+            throw new ConnectMuxException("dc_connect on_close failed: $n");
+        }
+        $out = [];
+        for ($i = 0; $i < $n; $i++) {
+            $out[] = $ids[$i];
+        }
+        return $out;
     }
 
     public function onMessage(string $frame): ConnectMuxEvent {

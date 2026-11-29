@@ -22,6 +22,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`connectmux.test.js`](test/connectmux.test.js) — Generated suite/example
 - [`connectmux_parity.test.js`](test/connectmux_parity.test.js) — Generated suite/example
 - [`connectwasm.test.js`](test/connectwasm.test.js) — Generated suite/example
+- [`connectwasm_parity.test.js`](test/connectwasm_parity.test.js) — Generated suite/example
 - [`deadline.test.js`](test/deadline.test.js) — Deadline propagation and enforcement
 - [`dynamic.test.js`](test/dynamic.test.js) — Generated suite/example
 - [`echo.test.js`](test/echo.test.js) — Echo: all four call shapes

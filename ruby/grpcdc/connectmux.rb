@@ -63,6 +63,8 @@ module Grpcdc
           "dc_connect_mux_half_close" => fn.call("dc_connect_mux_half_close", [v, ui, c, ul], l),
           "dc_connect_mux_end" => fn.call("dc_connect_mux_end", [v, ui, c, c, ul], l),
           "dc_connect_mux_on_message" => fn.call("dc_connect_mux_on_message", [v, c, ul, v, v, c, ul], l),
+          "dc_connect_mux_reset" => fn.call("dc_connect_mux_reset", [v, ui, uc, c, c, ul], l),
+          "dc_connect_mux_on_close" => fn.call("dc_connect_mux_on_close", [v, v, ul], l),
           "dc_connect_code_string" => fn.call("dc_connect_code_string", [uc], v),
           "dc_connect_code_from_string" => fn.call("dc_connect_code_from_string", [c], Fiddle::TYPE_INT),
           "dc_connect_code_http_status" => fn.call("dc_connect_code_http_status", [uc], Fiddle::TYPE_USHORT)
@@ -126,6 +128,20 @@ module Grpcdc
         ConnectMux.write_call("end") do |buf, cap|
           @lib["dc_connect_mux_end"].call(@handle, stream, end_json, buf, cap)
         end
+      end
+
+      def reset(stream, code, message)
+        ConnectMux.write_call("reset") do |buf, cap|
+          @lib["dc_connect_mux_reset"].call(@handle, stream, code, message, buf, cap)
+        end
+      end
+
+      def on_close
+        ids = Fiddle::Pointer.malloc(4 * 1024)
+        n = @lib["dc_connect_mux_on_close"].call(@handle, ids, 1024)
+        raise "dc_connect on_close failed: #{n}" if n.negative?
+
+        ids[0, 4 * n].unpack("V*")
       end
 
       def on_message(frame)

@@ -91,9 +91,17 @@ JNIEXPORT jbyteArray JNICALL Java_grpcdc_ConnectMux_nativeData(
     if (len > 0) {
         (*env)->GetByteArrayRegion(env, payload, 0, len, (jbyte *)in);
     }
-    uint8_t *buf = malloc(64 * 1024);
+    size_t cap = 64 * 1024;
+    uint8_t *buf = malloc(cap);
     int64_t rc = dc_connect_mux_data(
-        (dc_connect_mux_t *)(intptr_t)handle, (uint32_t)stream, in, (size_t)len, buf, 64 * 1024);
+        (dc_connect_mux_t *)(intptr_t)handle, (uint32_t)stream, in, (size_t)len, buf, cap);
+    if (rc == -2) {
+        free(buf);
+        cap = 16 * 1024 * 1024;
+        buf = malloc(cap);
+        rc = dc_connect_mux_data(
+            (dc_connect_mux_t *)(intptr_t)handle, (uint32_t)stream, in, (size_t)len, buf, cap);
+    }
     free(in);
     if (rc < 0) {
         free(buf);
@@ -139,6 +147,40 @@ JNIEXPORT jbyteArray JNICALL Java_grpcdc_ConnectMux_nativeEnd(
     return out;
 }
 
+JNIEXPORT jbyteArray JNICALL Java_grpcdc_ConnectMux_nativeReset(
+    JNIEnv *env, jclass cls, jlong handle, jint stream, jint code, jstring message) {
+    (void)cls;
+    const char *msg = get_cstr(env, message);
+    uint8_t *buf = malloc(64 * 1024);
+    int64_t rc = dc_connect_mux_reset(
+        (dc_connect_mux_t *)(intptr_t)handle, (uint32_t)stream, (uint8_t)code, msg, buf, 64 * 1024);
+    (*env)->ReleaseStringUTFChars(env, message, msg);
+    if (rc < 0) {
+        free(buf);
+        return NULL;
+    }
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)rc);
+    (*env)->SetByteArrayRegion(env, out, 0, (jsize)rc, (const jbyte *)buf);
+    free(buf);
+    return out;
+}
+
+JNIEXPORT jintArray JNICALL Java_grpcdc_ConnectMux_nativeOnClose(
+    JNIEnv *env, jclass cls, jlong handle) {
+    (void)cls;
+    uint32_t ids[1024];
+    int64_t n = dc_connect_mux_on_close(
+        (dc_connect_mux_t *)(intptr_t)handle, ids, 1024);
+    if (n < 0) {
+        return NULL;
+    }
+    jintArray out = (*env)->NewIntArray(env, (jsize)n);
+    if (n > 0) {
+        (*env)->SetIntArrayRegion(env, out, 0, (jsize)n, (const jint *)ids);
+    }
+    return out;
+}
+
 JNIEXPORT jbyteArray JNICALL Java_grpcdc_ConnectMux_nativeOnMessage(
     JNIEnv *env, jclass cls, jlong handle, jbyteArray frame, jintArray streamKind) {
     (void)cls;
@@ -149,9 +191,17 @@ JNIEXPORT jbyteArray JNICALL Java_grpcdc_ConnectMux_nativeOnMessage(
     }
     uint32_t stream = 0;
     uint8_t kind = 0;
-    uint8_t *buf = malloc(64 * 1024);
+    size_t bufcap = 64 * 1024;
+    uint8_t *buf = malloc(bufcap);
     int64_t rc = dc_connect_mux_on_message(
-        (dc_connect_mux_t *)(intptr_t)handle, in, (size_t)len, &stream, &kind, buf, 64 * 1024);
+        (dc_connect_mux_t *)(intptr_t)handle, in, (size_t)len, &stream, &kind, buf, bufcap);
+    if (rc == -2) {
+        free(buf);
+        bufcap = 16 * 1024 * 1024;
+        buf = malloc(bufcap);
+        rc = dc_connect_mux_on_message(
+            (dc_connect_mux_t *)(intptr_t)handle, in, (size_t)len, &stream, &kind, buf, bufcap);
+    }
     free(in);
     if (rc < 0) {
         free(buf);

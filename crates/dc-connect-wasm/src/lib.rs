@@ -102,6 +102,11 @@ impl ConnectMux {
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    #[wasm_bindgen(js_name = resetFrame)]
+    pub fn reset_frame(&mut self, stream: u32, code: u8, message: &str) -> js_sys::Uint8Array {
+        out(&self.inner.reset_frame(stream, code, message))
+    }
+
     #[wasm_bindgen(js_name = onMessage)]
     pub fn on_message(&mut self, frame: &JsValue) -> Result<JsValue, JsValue> {
         let ev = self

@@ -84,6 +84,14 @@ function ConnectMux:end_stream(stream, end_json)
     return self._handle["end"](self._handle, stream, end_json or "{}")
 end
 
+function ConnectMux:reset(stream, code, message)
+    return self._handle:reset(stream, code, message)
+end
+
+function ConnectMux:on_close()
+    return self._handle:on_close()
+end
+
 --- Consume one peer frame. Returns kind (string),
 --- stream id, payload (string).
 function ConnectMux:on_message(frame)

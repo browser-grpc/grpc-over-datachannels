@@ -34,6 +34,7 @@ public static class Program
                 case "TestKafkaShareE2E": TestKafkaShareE2E.Run(); break;
                 case "TestKafkaNative": TestKafkaNative.Run(); break;
                 case "TestConnectMux": TestConnectMux.Run(); break;
+                case "TestConnectMuxParity": TestConnectMuxParity.Run(); break;
                 case "TestKafkaDifferential": TestKafkaDifferential.Run(); break;
                 default:
                     Console.Error.WriteLine($"unknown test: {args[0]}");

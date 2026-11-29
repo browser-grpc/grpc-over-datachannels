@@ -37,6 +37,12 @@ typedef _EndC = Int64 Function(Pointer<Void>, Uint32, Pointer<Uint8>,
     Pointer<Uint8>, IntPtr);
 typedef _EndD = int Function(
     Pointer<Void>, int, Pointer<Uint8>, Pointer<Uint8>, int);
+typedef _ResetC = Int64 Function(Pointer<Void>, Uint32, Uint8,
+    Pointer<Uint8>, Pointer<Uint8>, IntPtr);
+typedef _ResetD = int Function(
+    Pointer<Void>, int, int, Pointer<Uint8>, Pointer<Uint8>, int);
+typedef _OnCloseC = Int64 Function(Pointer<Void>, Pointer<Uint32>, IntPtr);
+typedef _OnCloseD = int Function(Pointer<Void>, Pointer<Uint32>, int);
 typedef _OnMessageC = Int64 Function(Pointer<Void>, Pointer<Uint8>, IntPtr,
     Pointer<Uint32>, Pointer<Uint8>, Pointer<Uint8>, IntPtr);
 typedef _OnMessageD = int Function(Pointer<Void>, Pointer<Uint8>, int,
@@ -98,6 +104,9 @@ class _Lib {
   late final muxHalfClose =
       d.lookupFunction<_HalfCloseC, _HalfCloseD>('dc_connect_mux_half_close');
   late final muxEnd = d.lookupFunction<_EndC, _EndD>('dc_connect_mux_end');
+  late final muxReset = d.lookupFunction<_ResetC, _ResetD>('dc_connect_mux_reset');
+  late final muxOnClose =
+      d.lookupFunction<_OnCloseC, _OnCloseD>('dc_connect_mux_on_close');
   late final muxOnMessage =
       d.lookupFunction<_OnMessageC, _OnMessageD>('dc_connect_mux_on_message');
   late final codeStr = d.lookupFunction<_CodeStringC, _CodeStringD>('dc_connect_code_string');
@@ -210,6 +219,31 @@ class ConnectMux {
           'end', (buf, cap) => _lib.muxEnd(_handle, stream, raw, buf, cap));
     } finally {
       _libcFree(raw.cast<Void>());
+    }
+  }
+
+  Uint8List reset(int stream, int code, String message) {
+    final raw = _utf8(message);
+    try {
+      return _writeCall(
+          'reset',
+          (buf, cap) =>
+              _lib.muxReset(_handle, stream, code, raw, buf, cap));
+    } finally {
+      _libcFree(raw.cast<Void>());
+    }
+  }
+
+  List<int> onClose() {
+    final idsPtr = _allocBytes(4 * 1024).cast<Uint32>();
+    try {
+      final n = _lib.muxOnClose(_handle, idsPtr, 1024);
+      if (n < 0) {
+        throw ConnectMuxException('dc_connect on_close failed: $n');
+      }
+      return idsPtr.asTypedList(n).toList();
+    } finally {
+      _libcFree(idsPtr.cast<Void>());
     }
   }
 

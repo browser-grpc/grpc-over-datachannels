@@ -22,6 +22,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`TestBddSchemas.java`](tests/TestBddSchemas.java) — BDD scenario suite (generated)
 - [`TestCodec.java`](tests/TestCodec.java) — Wire codec vectors
 - [`TestConnectMux.java`](tests/TestConnectMux.java) — Generated suite/example
+- [`TestConnectMuxParity.java`](tests/TestConnectMuxParity.java) — Generated suite/example
 - [`TestDeadline.java`](tests/TestDeadline.java) — Deadline propagation and enforcement
 - [`TestDynamic.java`](tests/TestDynamic.java) — Generated suite/example
 - [`TestEcho.java`](tests/TestEcho.java) — Echo: all four call shapes

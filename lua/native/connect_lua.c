@@ -38,6 +38,11 @@ extern int64_t dc_connect_mux_end(dc_connect_mux_t *h, uint32_t stream,
 extern int64_t dc_connect_mux_reset(dc_connect_mux_t *h, uint32_t stream,
                                     uint8_t code, const char *message,
                                     uint8_t *out, size_t cap);
+extern int64_t dc_connect_mux_reset(dc_connect_mux_t *h, uint32_t stream,
+                                    uint8_t code, const char *message,
+                                    uint8_t *out, size_t cap);
+extern int64_t dc_connect_mux_on_close(dc_connect_mux_t *h,
+                                       uint32_t *out_ids, size_t cap_ids);
 extern int64_t dc_connect_mux_on_message(dc_connect_mux_t *h, const uint8_t *bytes,
                                          size_t len, uint32_t *out_stream,
                                          uint8_t *out_kind, uint8_t *out, size_t cap);
@@ -59,7 +64,7 @@ static int push_frame(lua_State *L, int64_t rc, uint8_t *buf) {
     }
     if (rc < 0) {
         free(buf);
-        return luaL_error(L, "dc_connect call failed: %lld", (long long)rc);
+        return luaL_error(L, "dc_connect call failed: %d", (int)rc);
     }
     lua_pushlstring(L, (const char *)buf, (size_t)rc);
     free(buf);
@@ -68,14 +73,16 @@ static int push_frame(lua_State *L, int64_t rc, uint8_t *buf) {
 
 /* Every frame call follows: alloc 64K, call, grow once. */
 #define FRAME_CALL(expr) do { \
-    uint8_t *buf = malloc(64 * 1024); \
+    size_t cap = 64 * 1024; \
+    uint8_t *buf = malloc(cap); \
     int64_t rc = (expr); \
     if (rc == -2) { \
         free(buf); \
-        buf = malloc(16 * 1024 * 1024); \
+        cap = 16 * 1024 * 1024; \
+        buf = malloc(cap); \
         rc = (expr); \
     } \
-    if (rc < 0) { free(buf); return luaL_error(L, "dc_connect call failed: %lld", (long long)rc); } \
+    if (rc < 0) { free(buf); return luaL_error(L, "dc_connect call failed: %d", (int)rc); } \
     lua_pushlstring(L, (const char *)buf, (size_t)rc); \
     free(buf); \
     return 1; \
@@ -111,7 +118,7 @@ static int l_open_stream(lua_State *L) {
         buf = malloc(16 * 1024 * 1024);
         rc = dc_connect_mux_open_stream(*ud, json, &stream, buf, 16 * 1024 * 1024);
     }
-    if (rc < 0) { free(buf); return luaL_error(L, "dc_connect open_stream failed: %lld", (long long)rc); }
+    if (rc < 0) { free(buf); return luaL_error(L, "dc_connect open_stream failed: %d", (int)rc); }
     lua_pushinteger(L, (lua_Integer)stream);
     lua_pushlstring(L, (const char *)buf, (size_t)rc);
     free(buf);
@@ -123,14 +130,14 @@ static int l_data(lua_State *L) {
     uint32_t stream = (uint32_t)luaL_checkinteger(L, 2);
     size_t len = 0;
     const char *payload = luaL_checklstring(L, 3, &len);
-    FRAME_CALL(dc_connect_mux_data(*ud, stream, (const uint8_t *)payload, len, buf, 64 * 1024));
+    FRAME_CALL(dc_connect_mux_data(*ud, stream, (const uint8_t *)payload, len, buf, cap));
     return 1;
 }
 
 static int l_half_close(lua_State *L) {
     dc_connect_mux_t **ud = check_mux(L, 1);
     uint32_t stream = (uint32_t)luaL_checkinteger(L, 2);
-    FRAME_CALL(dc_connect_mux_half_close(*ud, stream, buf, 64 * 1024));
+    FRAME_CALL(dc_connect_mux_half_close(*ud, stream, buf, cap));
     return 1;
 }
 
@@ -138,7 +145,29 @@ static int l_end(lua_State *L) {
     dc_connect_mux_t **ud = check_mux(L, 1);
     uint32_t stream = (uint32_t)luaL_checkinteger(L, 2);
     const char *json = luaL_checkstring(L, 3);
-    FRAME_CALL(dc_connect_mux_end(*ud, stream, json, buf, 64 * 1024));
+    FRAME_CALL(dc_connect_mux_end(*ud, stream, json, buf, cap));
+    return 1;
+}
+
+static int l_reset(lua_State *L) {
+    dc_connect_mux_t **ud = check_mux(L, 1);
+    uint32_t stream = (uint32_t)luaL_checkinteger(L, 2);
+    uint8_t code = (uint8_t)luaL_checkinteger(L, 3);
+    const char *message = luaL_checkstring(L, 4);
+    FRAME_CALL(dc_connect_mux_reset(*ud, stream, code, message, buf, cap));
+    return 1;
+}
+
+static int l_on_close(lua_State *L) {
+    dc_connect_mux_t **ud = check_mux(L, 1);
+    uint32_t ids[1024];
+    int64_t n = dc_connect_mux_on_close(*ud, ids, 1024);
+    if (n < 0) return luaL_error(L, "dc_connect on_close failed: %d", (int)n);
+    lua_createtable(L, (int)n, 0);
+    for (int64_t i = 0; i < n; i++) {
+        lua_pushinteger(L, (lua_Integer)ids[i]);
+        lua_rawseti(L, -2, (int)(i + 1));
+    }
     return 1;
 }
 
@@ -155,7 +184,7 @@ static int l_on_message(lua_State *L) {
         buf = malloc(16 * 1024 * 1024);
         rc = dc_connect_mux_on_message(*ud, (const uint8_t *)frame, len, &stream, &kind, buf, 16 * 1024 * 1024);
     }
-    if (rc < 0) { free(buf); return luaL_error(L, "dc_connect on_message failed: %lld", (long long)rc); }
+    if (rc < 0) { free(buf); return luaL_error(L, "dc_connect on_message failed: %d", (int)rc); }
     lua_pushinteger(L, (lua_Integer)kind);
     lua_pushinteger(L, (lua_Integer)stream);
     lua_pushlstring(L, (const char *)buf, (size_t)rc);
@@ -186,6 +215,8 @@ static const luaL_Reg mux_methods[] = {
     {"data", l_data},
     {"half_close", l_half_close},
     {"end", l_end},
+    {"reset", l_reset},
+    {"on_close", l_on_close},
     {"on_message", l_on_message},
     {"close", l_mux_free},
     {NULL, NULL}
