@@ -1,0 +1,24 @@
+// Eliza service: the canonical Connect bidi example
+// (connectrpc/examples-go), vendored as this project's
+// Connect compatibility oracle. Same method shapes as the
+// upstream demo: Say (unary), SayMany (server-streaming),
+// Chat (bidi).
+syntax = "proto3";
+
+package eliza.v1;
+
+option go_package = "github.com/browser-grpc/grpc-over-datachannels/oracle/connect-eliza/gen;elizav1";
+
+service ElizaService {
+  rpc Say(SayRequest) returns (SayResponse) {}
+  rpc SayMany(SayRequest) returns (stream SayResponse) {}
+  rpc Chat(stream SayRequest) returns (stream SayResponse) {}
+}
+
+message SayRequest {
+  string sentence = 1;
+}
+
+message SayResponse {
+  string sentence = 1;
+}
