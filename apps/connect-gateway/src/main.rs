@@ -207,9 +207,21 @@ async fn run_unary_h1(
             Err(_) => break,
         }
     }
+    // Connect unary encodes trailers as `trailer-*`
+    // headers on HTTP/1.1; those belong in the mux
+    // end-stream metadata, not the response headers.
+    let (trailer_metadata, header_metadata): (Vec<(String, String)>, Vec<(String, String)>) =
+        response_metadata
+            .iter()
+            .cloned()
+            .partition(|(k, _)| k.starts_with("trailer-"));
+    let trailer_metadata: Vec<(String, String)> = trailer_metadata
+        .iter()
+        .map(|(k, v)| (k.trim_start_matches("trailer-").to_string(), v.clone()))
+        .collect();
     if http_status == 200 {
         let mut mux = gw.mux.lock().await;
-        if let Ok(frame) = mux.response_headers_frame(stream, &response_metadata) {
+        if let Ok(frame) = mux.response_headers_frame(stream, &header_metadata) {
             drop(mux);
             gw.conn.send_frame(&frame).await;
         }
@@ -245,7 +257,13 @@ async fn run_unary_h1(
         drop(mux);
         gw.conn.send_frame(&frame).await;
     }
-    fail_free_end(&gw, stream).await;
+    {
+        let mut mux = gw.mux.lock().await;
+        if let Ok(frame) = mux.end_frame(stream, &EndStream::ok(trailer_metadata)) {
+            drop(mux);
+            gw.conn.send_frame(&frame).await;
+        }
+    }
 }
 
 async fn fail_free_end(gw: &Arc<Gateway>, stream: u32) {
@@ -469,8 +487,15 @@ async fn handle_message(gw: &Arc<Gateway>, bytes: &[u8]) {
             let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
             let task_gw = gw.clone();
             let handle = tokio::spawn(async move {
+                // Unary and streaming both ride HTTP/2
+                // (h2c): unary unframed, streaming
+                // enveloped. HTTP/1.1 unary forwarding
+                // (run_unary_h1) remains for backends
+                // without h2c; connect-kind picks the
+                // method shape, "unary-h1" forces the
+                // HTTP/1.1 path explicitly.
                 if unary {
-                    run_unary_h1(task_gw, stream, path, fwd_metadata, rx).await;
+                    run_unary_h2(task_gw, stream, path, fwd_metadata, rx).await;
                 } else {
                     run_stream_h2(task_gw, stream, path, fwd_metadata, rx).await;
                 }
@@ -573,6 +598,143 @@ async fn main() {
                 tokio::spawn(async move { handle_conn(b, socket).await });
             }
             Err(_) => break,
+        }
+    }
+}
+
+/// Unary exchange over HTTP/2: Connect unary is an
+/// unframed protobuf body (application/proto) on any
+/// HTTP version. Collect the request message until
+/// half-close (exactly one is expected), POST over h2c,
+/// and wrap the raw response body as one mux data frame
+/// plus the end-stream (trailers from HTTP trailers;
+/// Connect unary trailers may also arrive as trailer-*
+/// headers, normalized in md_pairs callers).
+async fn run_unary_h2(
+    gw: Arc<Gateway>,
+    stream: u32,
+    path: String,
+    metadata: Vec<(String, String)>,
+    mut env_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+) {
+    let mut decoder = EnvelopeDecoder::new();
+    let mut request_body: Vec<u8> = Vec::new();
+    let mut messages = 0usize;
+    while let Some(env_bytes) = env_rx.recv().await {
+        match decoder.push(&env_bytes) {
+            Ok(envs) => {
+                for env in envs {
+                    messages += 1;
+                    request_body.extend_from_slice(&env.payload);
+                }
+            }
+            Err(_) => {
+                return fail_stream(&gw, stream, code::INVALID_ARGUMENT, "bad request envelope".into()).await
+            }
+        }
+    }
+    if messages != 1 {
+        return fail_stream(
+            &gw,
+            stream,
+            code::INVALID_ARGUMENT,
+            format!("unary call carried {messages} messages"),
+        )
+        .await;
+    }
+    let tcp = match TcpStream::connect(&gw.backend).await {
+        Ok(s) => s,
+        Err(e) => return fail_stream(&gw, stream, code::UNAVAILABLE, format!("backend connect: {e}")).await,
+    };
+    let (mut sender, conn_task) = match h2::client::handshake(tcp).await {
+        Ok(pair) => pair,
+        Err(e) => return fail_stream(&gw, stream, code::UNAVAILABLE, format!("backend h2 handshake: {e}")).await,
+    };
+    tokio::spawn(async move {
+        let _ = conn_task.await;
+    });
+    let mut builder = http::Request::builder()
+        .method(http::Method::POST)
+        .uri(format!("http://{}{}", gw.backend, path))
+        .header("content-type", "application/proto")
+        .header("connect-protocol-version", "1")
+        .header("te", "trailers");
+    for (k, v) in &metadata {
+        let lk = k.to_ascii_lowercase();
+        if is_forwardable(&lk) {
+            builder = builder.header(lk, v);
+        }
+    }
+    let request = builder.body(()).unwrap();
+    let (response_fut, mut send_stream) = match sender.send_request(request, false) {
+        Ok(pair) => pair,
+        Err(e) => return fail_stream(&gw, stream, code::UNAVAILABLE, format!("backend h2 request: {e}")).await,
+    };
+    if send_stream.send_data(bytes::Bytes::from(request_body), true).is_err() {
+        return fail_stream(&gw, stream, code::UNAVAILABLE, "backend h2 write failed".into()).await;
+    }
+    let response = match response_fut.await {
+        Ok(r) => r,
+        Err(e) => return fail_stream(&gw, stream, code::UNAVAILABLE, format!("backend h2 response: {e}")).await,
+    };
+    let status = response.status();
+    // Connect unary encodes trailers as `trailer-*`
+    // header fields (any HTTP version); normalize them
+    // into end-stream metadata like real trailers.
+    let (mut trailer_metadata, response_metadata): (
+        Vec<(String, String)>,
+        Vec<(String, String)>,
+    ) = md_pairs(response.headers())
+        .into_iter()
+        .partition(|(k, _)| k.starts_with("trailer-"));
+    for (k, _) in trailer_metadata.iter_mut() {
+        *k = k.trim_start_matches("trailer-").to_string();
+    }
+    let mut body = response.into_body();
+    let mut raw: Vec<u8> = Vec::new();
+    while let Some(chunk) = body.data().await {
+        match chunk {
+            Ok(c) => {
+                let _ = body.flow_control().release_capacity(c.len());
+                raw.extend_from_slice(&c);
+            }
+            Err(_) => break,
+        }
+    }
+    if let Ok(Some(trailers)) = body.trailers().await {
+        trailer_metadata.extend(md_pairs(&trailers));
+    }
+    if status != http::StatusCode::OK {
+        let text = String::from_utf8_lossy(&raw);
+        if let Some((c, m)) = extract_connect_error(&text) {
+            return fail_stream(&gw, stream, c, m).await;
+        }
+        return fail_stream(
+            &gw,
+            stream,
+            code_from_http_status(status.as_u16()),
+            format!("backend HTTP {}", status.as_u16()),
+        )
+        .await;
+    }
+    {
+        let mut mux = gw.mux.lock().await;
+        if let Ok(frame) = mux.response_headers_frame(stream, &response_metadata) {
+            drop(mux);
+            gw.conn.send_frame(&frame).await;
+        }
+    }
+    {
+        let mut mux = gw.mux.lock().await;
+        let frame = mux.data_frame(stream, raw, false);
+        drop(mux);
+        gw.conn.send_frame(&frame).await;
+    }
+    {
+        let mut mux = gw.mux.lock().await;
+        if let Ok(frame) = mux.end_frame(stream, &EndStream::ok(trailer_metadata)) {
+            drop(mux);
+            gw.conn.send_frame(&frame).await;
         }
     }
 }

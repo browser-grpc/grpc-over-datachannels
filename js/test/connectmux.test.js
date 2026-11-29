@@ -36,6 +36,7 @@ import { createConnectMuxTransport } from "../src/connectmux.js";
 
 const ORACLE = process.env.ELIZA_ORACLE_BIN;
 const GATEWAY = process.env.CONNECT_GATEWAY_BIN;
+const ES_ORACLE = process.env.ELIZA_ES_ORACLE; // path to server.mjs (optional second backend)
 const skip = !ORACLE || !GATEWAY;
 
 const set = fromBinary(
@@ -123,35 +124,57 @@ let oracleProc;
 let gatewayProc;
 let httpClient;
 let muxClient;
+let esOracleProc;
+let esGatewayProc;
+let httpEsClient;
+let muxEsClient;
 
-before(async () => {
-  if (skip) return;
-  const oraclePort = await freePort();
+async function spawnPair(backendCmd, backendWait) {
+  const backendPort = await freePort();
   const gatewayPort = await freePort();
-  oracleProc = spawn(ORACLE, [`127.0.0.1:${oraclePort}`], { stdio: "ignore" });
-  await waitPort(oraclePort, "eliza oracle");
-  gatewayProc = spawn(
+  const backend = spawn(backendCmd[0], backendCmd.slice(1).map((a) => a.replace("{port}", String(backendPort)).replace("{addr}", `127.0.0.1:${backendPort}`)), { stdio: "ignore" });
+  await waitPort(backendPort, backendWait);
+  const gateway = spawn(
     GATEWAY,
-    ["--tcp", `127.0.0.1:${gatewayPort}`, "--backend", `http://127.0.0.1:${oraclePort}`],
+    ["--tcp", `127.0.0.1:${gatewayPort}`, "--backend", `http://127.0.0.1:${backendPort}`],
     { stdio: "ignore" },
   );
   await waitPort(gatewayPort, "connect gateway");
-  httpClient = createClient(
+  const http = createClient(
     ElizaService,
     createConnectTransport({
-      baseUrl: `http://127.0.0.1:${oraclePort}`,
+      baseUrl: `http://127.0.0.1:${backendPort}`,
       httpVersion: "2",
     }),
   );
-  muxClient = createClient(
+  const mux = createClient(
     ElizaService,
     createConnectMuxTransport(tcpFrameChannel(gatewayPort), codec),
   );
+  return { backend, gateway, http, mux };
+}
+
+before(async () => {
+  if (skip) return;
+  const go = await spawnPair([ORACLE, "{addr}"], "eliza oracle (go)");
+  oracleProc = go.backend;
+  gatewayProc = go.gateway;
+  httpClient = go.http;
+  muxClient = go.mux;
+  if (ES_ORACLE) {
+    const es = await spawnPair(["node", ES_ORACLE, "{port}"], "eliza oracle (es)");
+    esOracleProc = es.backend;
+    esGatewayProc = es.gateway;
+    httpEsClient = es.http;
+    muxEsClient = es.mux;
+  }
 });
 
 after(() => {
   oracleProc?.kill();
   gatewayProc?.kill();
+  esOracleProc?.kill();
+  esGatewayProc?.kill();
 });
 
 async function collect(iterable) {
@@ -239,4 +262,56 @@ test("differential: Chat conversational identical", { skip }, async () => {
   const viaMux = await conversational(muxClient)(["first", "second"]);
   assert.deepEqual(viaMux, viaHttp);
   assert.deepEqual(viaMux, ['Eliza: you said "first"', 'Eliza: you said "second"']);
+});
+
+test("differential: headers + trailers + forwarded metadata identical", { skip }, async () => {
+  const grab = async (client) => {
+    const seen = { header: {}, trailer: {} };
+    const res = await client.say(
+      { sentence: "meta check" },
+      {
+        headers: { "x-echo": "diff-1" },
+        onHeader: (h) => h.forEach((v, k) => (seen.header[k] = v)),
+        onTrailer: (t) => t.forEach((v, k) => (seen.trailer[k] = v)),
+      },
+    );
+    return {
+      sentence: res.sentence,
+      echoBack: seen.header["x-echo-back"],
+      trailer: seen.trailer["x-eliza-trailer"],
+    };
+  };
+  const viaHttp = await grab(httpClient);
+  const viaMux = await grab(muxClient);
+  assert.deepEqual(viaMux, viaHttp);
+  assert.deepEqual(viaMux, {
+    sentence: "You said: meta check",
+    echoBack: "diff-1",
+    trailer: "done",
+  });
+});
+
+test("differential (connect-es backend): Say + SayMany identical", { skip: skip || !ES_ORACLE }, async () => {
+  const viaHttp = await httpEsClient.say({ sentence: "hello es backend" });
+  const viaMux = await muxEsClient.say({ sentence: "hello es backend" });
+  assert.deepEqual(viaMux, viaHttp);
+  const httpMany = await collect(httpEsClient.sayMany({ sentence: "one two three" }));
+  const muxMany = await collect(muxEsClient.sayMany({ sentence: "one two three" }));
+  assert.deepEqual(muxMany, httpMany);
+  assert.deepEqual(muxMany, ["one", "two", "three"]);
+});
+
+test("differential (connect-es backend): Chat + error identical", { skip: skip || !ES_ORACLE }, async () => {
+  const viaHttp = await conversational(httpEsClient)(["first", "second"]);
+  const viaMux = await conversational(muxEsClient)(["first", "second"]);
+  assert.deepEqual(viaMux, viaHttp);
+  const grab = async (client) => {
+    try {
+      await client.say({ sentence: "" });
+    } catch (err) {
+      return { code: err.code, message: err.rawMessage ?? err.message };
+    }
+    throw new Error("expected error");
+  };
+  assert.deepEqual(await grab(muxEsClient), await grab(httpEsClient));
 });

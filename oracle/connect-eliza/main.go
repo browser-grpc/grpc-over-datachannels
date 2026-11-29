@@ -35,9 +35,19 @@ func (s *elizaServer) Say(
 	if req.Msg.Sentence == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("sentence is required"))
 	}
-	return connect.NewResponse(&elizav1.SayResponse{
+	resp := connect.NewResponse(&elizav1.SayResponse{
 		Sentence: fmt.Sprintf("You said: %s", req.Msg.Sentence),
-	}), nil
+	})
+	// Differential surface: echo the client's x-echo
+	// request header into a response header, and always
+	// stamp a response trailer, so transport tests can
+	// assert headers/trailers/metadata forwarding
+	// identically over HTTP and over the gateway.
+	if v := req.Header().Get("x-echo"); v != "" {
+		resp.Header().Set("x-echo-back", v)
+	}
+	resp.Trailer().Set("x-eliza-trailer", "done")
+	return resp, nil
 }
 
 func (s *elizaServer) SayMany(
