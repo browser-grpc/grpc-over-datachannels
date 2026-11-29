@@ -60,10 +60,13 @@ impl std::error::Error for MuxError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamPhase {
-    /// Opened locally, headers not yet sent is impossible
-    /// (open_stream sends headers immediately); this phase
-    /// means live in either direction.
+    /// Live in both directions.
     Live,
+    /// We sent our end-stream (half-close): we will send
+    /// no more data, but the peer may still send. This is
+    /// the normal client end-of-request state — it must
+    /// NOT reject the peer's replies.
+    HalfClosedLocal,
     Terminated,
 }
 
@@ -127,20 +130,34 @@ impl Mux {
         Ok(Self::frame(stream, &env))
     }
 
+    /// Half-close: send our end-stream marker as the end
+    /// of *input* only. The stream stays readable: the
+    /// peer's data/end frames still route. Use this for
+    /// client end-of-request; `end_frame` is for the
+    /// responding side's terminal end-stream.
+    pub fn half_close_frame(&mut self, stream: u32) -> Result<Vec<u8>, MuxError> {
+        self.streams.insert(stream, StreamPhase::HalfClosedLocal);
+        let env = Envelope::end_stream(&EndStream::default()).map_err(MuxError::Envelope)?;
+        Ok(Self::frame(stream, &env))
+    }
+
     pub fn reset_frame(&mut self, stream: u32, code: u8, message: &str) -> Vec<u8> {
         self.streams.insert(stream, StreamPhase::Terminated);
         Self::frame(stream, &Envelope::reset(code, message))
     }
 
     pub fn is_live(&self, stream: u32) -> bool {
-        self.streams.get(&stream) == Some(&StreamPhase::Live)
+        matches!(
+            self.streams.get(&stream),
+            Some(StreamPhase::Live) | Some(StreamPhase::HalfClosedLocal)
+        )
     }
 
     pub fn live_streams(&self) -> Vec<u32> {
         let mut ids: Vec<u32> = self
             .streams
             .iter()
-            .filter(|(_, p)| **p == StreamPhase::Live)
+            .filter(|(_, p)| **p != StreamPhase::Terminated)
             .map(|(id, _)| *id)
             .collect();
         ids.sort_unstable();
@@ -165,7 +182,9 @@ impl Mux {
         match flags {
             FLAG_HEADERS => {
                 match self.streams.get(&stream) {
-                    Some(StreamPhase::Live) => return Err(MuxError::DuplicateHeaders(stream)),
+                    Some(StreamPhase::Live) | Some(StreamPhase::HalfClosedLocal) => {
+                        return Err(MuxError::DuplicateHeaders(stream))
+                    }
                     Some(StreamPhase::Terminated) => return Err(MuxError::StreamClosed(stream)),
                     None => {}
                 }
@@ -174,7 +193,13 @@ impl Mux {
                 Ok(MuxEvent::Headers { stream, headers })
             }
             FLAG_END_STREAM => {
-                self.terminate(stream)?;
+                // An end-stream from a client (received by a
+                // server-side mux) is a half-close: end of
+                // input, replies still flow. From a server
+                // (received client-side) it is terminal.
+                if self.client_side {
+                    self.terminate(stream)?;
+                }
                 let end = EndStream::from_json_bytes(&payload).map_err(MuxError::Envelope)?;
                 Ok(MuxEvent::End { stream, end })
             }
@@ -187,11 +212,13 @@ impl Mux {
                 match self.streams.get(&stream) {
                     None => Ok(MuxEvent::UnknownStream { stream }),
                     Some(StreamPhase::Terminated) => Err(MuxError::StreamClosed(stream)),
-                    Some(StreamPhase::Live) => Ok(MuxEvent::Data {
-                        stream,
-                        payload,
-                        compressed: env.is_compressed(),
-                    }),
+                    Some(StreamPhase::Live) | Some(StreamPhase::HalfClosedLocal) => {
+                        Ok(MuxEvent::Data {
+                            stream,
+                            payload,
+                            compressed: env.is_compressed(),
+                        })
+                    }
                 }
             }
         }
@@ -303,6 +330,31 @@ mod tests {
         let (id, _) = mux.open_stream(&headers("/live")).unwrap();
         assert_eq!(mux.on_close(), vec![id]);
         assert!(mux.on_close().is_empty());
+    }
+
+    #[test]
+    fn half_close_still_receives_replies() {
+        let mut client = Mux::new(true);
+        let mut server = Mux::new(false);
+        let (id, frame) = client.open_stream(&headers("/echo.Echo/Bidi")).unwrap();
+        server.on_message(&frame).unwrap();
+        // Client ends its input; server sees End but the
+        // stream is not terminated server-side either.
+        let hc = client.half_close_frame(id).unwrap();
+        match server.on_message(&hc).unwrap() {
+            MuxEvent::End { stream, .. } => assert_eq!(stream, id),
+            other => panic!("expected End, got {other:?}"),
+        }
+        assert!(client.is_live(id));
+        // Replies still route to the half-closed client.
+        let reply = server.data_frame(id, b"still here".to_vec(), false);
+        match client.on_message(&reply).unwrap() {
+            MuxEvent::Data { payload, .. } => assert_eq!(payload, b"still here"),
+            other => panic!("expected Data, got {other:?}"),
+        }
+        let end = server.end_frame(id, &EndStream::ok(vec![])).unwrap();
+        assert!(matches!(client.on_message(&end).unwrap(), MuxEvent::End { .. }));
+        assert!(!client.is_live(id));
     }
 
     #[test]
