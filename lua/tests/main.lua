@@ -41,6 +41,8 @@ local ok, err = pcall(function()
     require("test_sidecar")()
   elseif name == "TestKafkaNative" then
     require("test_kafka_native")()
+  elseif name == "TestConnectMux" then
+    require("test_connectmux")()
   elseif name == "TestKafkaE2E" then
     require("test_kafka_e2e")()
   elseif name == "TestBddSchemas" then

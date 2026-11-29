@@ -1623,7 +1623,7 @@ BROWSER_SERVER_EOF
   (write-runtime-files "go/kafka" "runtime-go.rkt" (list (emit-go-kafka-native)))
   (write-runtime-files "go/connect" "runtime-go.rkt" (list (emit-go-connect)))
   (write-runtime-files "java/jni" "runtime-java.rkt" (list (emit-java-jni-shim) (emit-java-connect-jni-shim)))
-  (write-runtime-files "lua/native" "runtime-lua.rkt" (list (emit-lua-kafka-bridge)))
+  (write-runtime-files "lua/native" "runtime-lua.rkt" (list (emit-lua-kafka-bridge) (emit-lua-connect-bridge)))
   (write-runtime-files "java/tests" "kafka-streams-gen.rkt" (list (emit-java-kafka-streams)))
   (write-runtime-files "browser-test" "bdd-gen.rkt" (list (emit-browser-bdd-scenarios) (emit-browser-bdd-manifest)))
   (write-runtime-files "go" "oracle-gen.rkt" (list (emit-go-oracle-driver)))
