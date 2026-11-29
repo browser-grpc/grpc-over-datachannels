@@ -42,6 +42,8 @@
 (define eventbus-php-out (arg-value "--eventbus-php-out" ""))
 (define eventbus-out (arg-value "--eventbus-out" ""))
 (define examples-out (arg-value "--examples-out" ""))
+(define connect-gateway-out (arg-value "--connect-gateway-out" ""))
+(define dc-connect-out (arg-value "--dc-connect-out" ""))
 (define source-commit (sh "git rev-parse HEAD"))
 
 ;; ---------------------------------------------------------------------------
@@ -2190,6 +2192,178 @@
       (exit 1))
     (printf "releasegen: kafka-proxy boundary gate OK\n")))
 
+(define connect-bare-version
+  (if (string-prefix? version "v") (substring version 1) version))
+
+;; ---------------------------------------------------------------------------
+;; Dedicated connect-gateway repo export (browser-grpc/connect-gateway):
+;; the gateway binary only + its tests + the Eliza oracle
+;; fixture its e2e needs. Dependencies resolve from
+;; crates.io. Same leak rule: no Racket source ever crosses.
+;; ---------------------------------------------------------------------------
+
+(define (emit-cg-file rel text [mode #f])
+  (define dest (build-path connect-gateway-out rel))
+  (make-directory* (path-only dest))
+  (call-with-output-file dest
+    (lambda (out) (display text out)) #:exists 'replace)
+  (when mode (file-or-directory-permissions dest mode)))
+
+(when (non-empty-string? connect-gateway-out)
+  (when (directory-exists? connect-gateway-out)
+    (delete-directory/files connect-gateway-out))
+  (make-directory* connect-gateway-out)
+  (make-directory* (build-path connect-gateway-out "src"))
+  (copy-file "apps/connect-gateway/src/main.rs"
+             (build-path connect-gateway-out "src/main.rs") #t)
+  (make-directory* (build-path connect-gateway-out "tests"))
+  (copy-file "apps/connect-gateway/tests/gateway_e2e.rs"
+             (build-path connect-gateway-out "tests/gateway_e2e.rs") #t)
+  ;; Eliza oracle fixture (test-only): built inside the CI
+  ;; image, never shipped in the gateway binary.
+  (for ([f (in-list (string-split
+                     (sh "git ls-files oracle/connect-eliza")
+                     "\n"))])
+    (define dest (build-path connect-gateway-out f))
+    (make-directory* (path-only dest))
+    (copy-file f dest #t))
+  (let* ([cargo "apps/connect-gateway/Cargo.toml"]
+         [text (file->string cargo)]
+         [text (string-replace text "dc-connect = { path = \"../../crates/dc-connect\" }"
+                               (string-append "dc-connect = { version = \"" connect-bare-version "\" }"))]
+         [text (string-replace text "version = \"0.1.0\""
+                               (string-append "version = \"" connect-bare-version "\""))])
+    (call-with-output-file (build-path connect-gateway-out "Cargo.toml")
+      (lambda (out) (display text out)) #:exists 'replace))
+  (copy-file "CONNECT.md" (build-path connect-gateway-out "CONNECT.md") #t)
+  (for ([f (in-list '("LICENSE" "CONTRIBUTING.md" "SECURITY.md"))])
+    (copy-file (build-path out-dir f) (build-path connect-gateway-out f) #t))
+  (emit-cg-file
+   "RELEASE.json"
+   (string-append "{\n  \"version\": \"" version "\",\n"
+                  "  \"sourceCommit\": \"" source-commit "\",\n"
+                  "  \"generated\": true\n}\n"))
+  (emit-cg-file "AGENTS.md"
+    (agents-md "run the Connect-over-DataChannel gateway in front of a Connect HTTP backend."
+               "see the repo CI workflow; the gateway crate is at the repo root (src/main.rs), dependencies from crates.io."))
+  (emit-cg-file
+   "README.md"
+   (string-append
+    "# Connect over DataChannels — gateway\n"
+    "\n"
+    "What this is: the runnable **gateway** between Connect\n"
+    "clients on WebRTC DataChannels and an existing Connect\n"
+    "HTTP backend (connect-go/connect-es). It is not a client\n"
+    "library — applications use the generated `connect-dc`\n"
+    "transports/shims to talk through it, or `dc-connect` for\n"
+    "the protocol implementation in-process. Decision guide:\n"
+    "[CONNECT.md](CONNECT.md) (\"Which Connect package do I need?\").\n"
+    "\n"
+    "This repository is a generated export (version " version ");\n"
+    "the gateway sources live in `apps/connect-gateway/` in the\n"
+    "source repo; this export carries the gateway crate at its root.\n"
+    "\n"
+    "## Run\n"
+    "\n"
+    "```sh\n"
+    "docker build -f docker/connect-gateway.Dockerfile -t connect-gateway .\n"
+    "docker run --rm connect-gateway --tcp 0.0.0.0:50211 --backend http://backend:8080\n"
+    "```\n"
+    "\n"
+    "## Tests\n"
+    "\n"
+    "```sh\n"
+    "docker build -f docker/connect-gateway-ci.Dockerfile -t connect-gateway-ci .\n"
+    "docker run --rm connect-gateway-ci\n"
+    "```\n"
+    "\n"
+    "That builds the connect-go Eliza oracle fixture in-image\n"
+    "and runs the binary e2e (unary + error mapping, server-\n"
+    "streaming, conversational bidi) against it. GitHub Actions\n"
+    "runs the same image on every push.\n"))
+  (emit-cg-file
+   "docker/connect-gateway.Dockerfile"
+   (string-append
+    "# Connect gateway — generated. DO NOT EDIT.\n"
+    "#   docker build -f docker/connect-gateway.Dockerfile -t connect-gateway .\n"
+    "#   docker run --rm connect-gateway --tcp 0.0.0.0:50211 --backend http://backend:8080\n"
+    "FROM rust:1-bookworm AS build\n"
+    "WORKDIR /src\n"
+    "COPY Cargo.toml ./Cargo.toml\n"
+    "COPY src ./src\n"
+    "RUN cargo build --release\n"
+    "FROM debian:bookworm-slim\n"
+    "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*\n"
+    "COPY --from=build /src/target/release/connect_gateway /usr/local/bin/connect_gateway\n"
+    "ENTRYPOINT [\"connect_gateway\"]\n"
+    "CMD [\"--help\"]\n"))
+  (emit-cg-file
+   "docker/connect-gateway-ci.Dockerfile"
+   (string-append
+    "# Connect gateway CI — generated. DO NOT EDIT.\n"
+    "# Builds the connect-go Eliza oracle and runs the\n"
+    "# gateway binary e2e against it, all inside the image.\n"
+    "#   docker build -f docker/connect-gateway-ci.Dockerfile -t connect-gateway-ci .\n"
+    "#   docker run --rm connect-gateway-ci\n"
+    "FROM rust:1-bookworm\n"
+    "RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates procps && rm -rf /var/lib/apt/lists/*\n"
+    "RUN curl -fsSL https://go.dev/dl/go1.24.5.linux-$(dpkg --print-architecture | sed 's/amd64/amd64/;s/arm64/arm64/').tar.gz -o /tmp/go.tgz && tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz\n"
+    "ENV PATH=$PATH:/usr/local/go/bin\n"
+    "WORKDIR /src\n"
+    "COPY Cargo.toml ./Cargo.toml\n"
+    "COPY src ./src\n"
+    "COPY tests ./tests\n"
+    "COPY oracle ./oracle\n"
+    "COPY scripts/run-e2e.sh ./scripts/run-e2e.sh\n"
+    "CMD [\"bash\", \"scripts/run-e2e.sh\"]\n"))
+  (emit-cg-file
+   "scripts/run-e2e.sh"
+   (string-append
+    "#!/usr/bin/env bash\n"
+    "# Build the Eliza oracle, then run the gateway binary\n"
+    "# e2e against it (ELIZA_ORACLE_BIN points at the build).\n"
+    "set -euo pipefail\n"
+    "ROOT=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")/..\" && pwd)\"\n"
+    "cd \"$ROOT/oracle/connect-eliza\" && go build -o /tmp/eliza-oracle .\n"
+    "cd \"$ROOT\" && ELIZA_ORACLE_BIN=/tmp/eliza-oracle cargo test --test gateway_e2e\n")
+   #o755)
+  ;; The oracle builds with the release version's module
+  ;; pins; its go.mod is copied verbatim (no version stamp).
+  (emit-cg-file
+   ".github/workflows/ci.yml"
+   (string-append
+    "name: CI\n"
+    "on:\n"
+    "  push:\n"
+    "    branches: [main]\n"
+    "  pull_request:\n"
+    "jobs:\n"
+    "  e2e:\n"
+    "    runs-on: ubuntu-latest\n"
+    "    steps:\n"
+    "      - uses: actions/checkout@v4\n"
+    "      - name: Build CI image (oracle + toolchain)\n"
+    "        run: docker build -f docker/connect-gateway-ci.Dockerfile -t connect-gateway-ci .\n"
+    "      - name: Run e2e suite (connect-go Eliza oracle)\n"
+    "        run: docker run --rm connect-gateway-ci\n"
+    "      - name: Build runtime image\n"
+    "        run: docker build -f docker/connect-gateway.Dockerfile -t connect-gateway . \n"))
+  ;; Boundary gate: no dc-connect sources, no Racket, no
+  ;; wasm crates in the gateway repo.
+  (let* ([cg-files (find-files file-exists? connect-gateway-out)]
+         [cg-bad (filter (lambda (p)
+                           (let ([t (path->string p)])
+                             (or (string-suffix? t ".rkt")
+                                 (string-contains? t "crates/dc-connect")
+                                 (string-contains? t "dc-connect-wasm"))))
+                         cg-files)])
+    (unless (null? cg-bad)
+      (eprintf "releasegen: CONNECT-GATEWAY BOUNDARY GATE FAILED:\n")
+      (for ([p (in-list cg-bad)]) (eprintf "  ~a\n" p))
+      (exit 1))
+    (printf "releasegen: connect-gateway export: ~a files, boundary gate OK\n"
+            (length cg-files))))
+
 (define kn-bare-version
   (if (string-prefix? version "v") (substring version 1) version))
 
@@ -2966,6 +3140,122 @@
       (for ([p (in-list kn-bad)]) (eprintf "  ~a\n" p))
       (exit 1))
     (printf "releasegen: kafka-native boundary gate OK\n")))
+
+;; ---------------------------------------------------------------------------
+;; Dedicated dc-connect repo export (browser-grpc/dc-connect):
+;; the Connect protocol core — Rust crate, C ABI, Wasm —
+;; as a standalone subset (tracked files only) plus its
+;; own README and CI workflow. Same leak/boundary rules.
+;; ---------------------------------------------------------------------------
+
+(define (emit-dc-file rel text [mode #f])
+  (define dest (build-path dc-connect-out rel))
+  (make-directory* (path-only dest))
+  (call-with-output-file dest
+    (lambda (out) (display text out)) #:exists 'replace)
+  (when mode (file-or-directory-permissions dest mode)))
+
+(when (non-empty-string? dc-connect-out)
+  (when (directory-exists? dc-connect-out)
+    (delete-directory/files dc-connect-out))
+  (make-directory* dc-connect-out)
+  (for ([rel (in-list (string-split
+                       (sh "git ls-files crates/dc-connect crates/dc-connect-ffi crates/dc-connect-wasm")
+                       "\n"))])
+    (define dest (build-path dc-connect-out rel))
+    (make-directory* (path-only dest))
+    (copy-file rel dest #t))
+  (copy-file "CONNECT.md" (build-path dc-connect-out "CONNECT.md") #t)
+  (for ([f (in-list '("LICENSE" "CONTRIBUTING.md" "SECURITY.md"))])
+    (copy-file (build-path out-dir f) (build-path dc-connect-out f) #t))
+  ;; Stamp crate versions + internal deps to the release.
+  (for ([crate (in-list '("dc-connect" "dc-connect-ffi" "dc-connect-wasm"))])
+    (let* ([cargo (build-path dc-connect-out "crates" crate "Cargo.toml")]
+           [text (file->string cargo)]
+           [text (string-replace text "version = \"0.1.0\""
+                                 (string-append "version = \"" connect-bare-version "\""))]
+           [text (string-replace text "dc-connect = { path = \"../dc-connect\" }"
+                                 (string-append "dc-connect = { version = \"" connect-bare-version "\" }"))])
+      (call-with-output-file cargo
+        (lambda (out) (display text out)) #:exists 'replace))
+    (let ([lock (build-path dc-connect-out "crates" crate "Cargo.lock")])
+      (when (file-exists? lock)
+        (let* ([text (file->string lock)]
+               [text (string-replace text
+                                     (string-append "name = \"" crate "\"\nversion = \"0.1.0\"")
+                                     (string-append "name = \"" crate "\"\nversion = \"" connect-bare-version "\""))]
+               [text (string-replace text
+                                     "name = \"dc-connect\"\nversion = \"0.1.0\""
+                                     (string-append "name = \"dc-connect\"\nversion = \"" connect-bare-version "\""))])
+          (call-with-output-file lock
+            (lambda (out) (display text out)) #:exists 'replace)))))
+  (emit-dc-file
+   "RELEASE.json"
+   (string-append "{\n  \"version\": \"" version "\",\n"
+                  "  \"sourceCommit\": \"" source-commit "\",\n"
+                  "  \"generated\": true\n}\n"))
+  (emit-dc-file "AGENTS.md"
+    (agents-md "embed the Connect protocol core (Rust crate, C ABI, Wasm)."
+               "cargo test in crates/dc-connect; FFI smoke via crates/dc-connect-ffi."))
+  (emit-dc-file
+   "README.md"
+   (string-append
+    "# Connect protocol core (dc-connect)\n"
+    "\n"
+    "What this is: the **direct** Connect protocol\n"
+    "implementation — envelope codec, stream multiplexer,\n"
+    "and status mapping — embedded in your process (Rust,\n"
+    "C ABI, Wasm). What it is not: a Connect client for a\n"
+    "specific service, a gateway, or generated stubs.\n"
+    "Decision guide: [CONNECT.md](CONNECT.md) (\"Which Connect\n"
+    "package do I need?\").\n"
+    "\n"
+    "This repository is a generated export (version " version ").\n"
+    "\n"
+    "## Tests\n"
+    "\n"
+    "```sh\n"
+    "cargo test --manifest-path crates/dc-connect/Cargo.toml\n"
+    "```\n"
+    "\n"
+    "GitHub Actions runs the same on every push.\n"))
+  (emit-dc-file
+   ".github/workflows/ci.yml"
+   (string-append
+    "name: CI\n"
+    "on:\n"
+    "  push:\n"
+    "    branches: [main]\n"
+    "  pull_request:\n"
+    "jobs:\n"
+    "  test:\n"
+    "    runs-on: ubuntu-latest\n"
+    "    steps:\n"
+    "      - uses: actions/checkout@v4\n"
+    "      - name: Run dc-connect unit tests\n"
+    "        run: cargo test --manifest-path crates/dc-connect/Cargo.toml\n"
+    "      - name: Build FFI + Wasm crates\n"
+    "        run: |\n"
+    "          perl -i -pe 's|^dc-connect = .*|dc-connect = { path = \"../dc-connect\" }|' crates/dc-connect-ffi/Cargo.toml crates/dc-connect-wasm/Cargo.toml\n"
+    "          rm -f crates/dc-connect-ffi/Cargo.lock crates/dc-connect-wasm/Cargo.lock\n"
+    "          cargo build --manifest-path crates/dc-connect-ffi/Cargo.toml\n"
+    "          rustup target add wasm32-unknown-unknown\n"
+    "          cargo build --manifest-path crates/dc-connect-wasm/Cargo.toml --target wasm32-unknown-unknown\n"))
+  ;; Leak + boundary gates.
+  (let* ([dc-files (find-files file-exists? dc-connect-out)]
+         [dc-bad (filter (lambda (p)
+                           (let ([t (path->string p)])
+                             (or (string-suffix? t ".rkt")
+                                 (string-contains? t "connect-gateway")
+                                 (string-contains? t "apps/")
+                                 (string-contains? t "oracle"))))
+                         dc-files)])
+    (unless (null? dc-bad)
+      (eprintf "releasegen: DC-CONNECT BOUNDARY GATE FAILED:\n")
+      (for ([p (in-list dc-bad)]) (eprintf "  ~a\n" p))
+      (exit 1))
+    (printf "releasegen: dc-connect export: ~a files, boundary gate OK\n"
+            (length dc-files))))
 
 ;; ---------------------------------------------------------------------------
 ;; Dedicated eventbus repo export (browser-grpc/eventbus):
