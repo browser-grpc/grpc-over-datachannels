@@ -108,6 +108,7 @@ generated_images/
 /crates/kafka-service/target/
 /crates/dc-connect/target/
 /apps/kafka-proxy/target/
+/apps/connect-gateway/target/
 /crates/dc-sctp-ffi/target/
 /crates/dc-bridge-wasm/target/
 /crates/dc-bridge-wasm/pkg/
