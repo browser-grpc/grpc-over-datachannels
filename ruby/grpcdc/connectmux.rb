@@ -48,10 +48,10 @@ module Grpcdc
         handle = load_lib
         v = Fiddle::TYPE_VOIDP
         c = Fiddle::TYPE_VOIDP # char* params (Fiddle passes String/Pointer)
-        uc = Fiddle::TYPE_UCHAR
-        ui = Fiddle::TYPE_UINT
-        l = Fiddle::TYPE_LONG
-        ul = Fiddle::TYPE_ULONG
+        uc = Fiddle.const_defined?(:TYPE_UINT8_T) ? Fiddle::TYPE_UINT8_T : Fiddle::TYPE_CHAR
+        ui = Fiddle.const_defined?(:TYPE_UINT32_T) ? Fiddle::TYPE_UINT32_T : Fiddle::TYPE_INT
+        l = Fiddle.const_defined?(:TYPE_INT64_T) ? Fiddle::TYPE_INT64_T : Fiddle::TYPE_LONG
+        ul = Fiddle.const_defined?(:TYPE_SIZE_T) ? Fiddle::TYPE_SIZE_T : Fiddle::TYPE_LONG
         fn = lambda do |name, args, ret|
           Fiddle::Function.new(handle.sym(name), args, ret)
         end
@@ -67,7 +67,7 @@ module Grpcdc
           "dc_connect_mux_on_close" => fn.call("dc_connect_mux_on_close", [v, v, ul], l),
           "dc_connect_code_string" => fn.call("dc_connect_code_string", [uc], v),
           "dc_connect_code_from_string" => fn.call("dc_connect_code_from_string", [c], Fiddle::TYPE_INT),
-          "dc_connect_code_http_status" => fn.call("dc_connect_code_http_status", [uc], Fiddle::TYPE_USHORT)
+          "dc_connect_code_http_status" => fn.call("dc_connect_code_http_status", [uc], Fiddle.const_defined?(:TYPE_UINT16_T) ? Fiddle::TYPE_UINT16_T : Fiddle::TYPE_SHORT)
         }
       end
     end
