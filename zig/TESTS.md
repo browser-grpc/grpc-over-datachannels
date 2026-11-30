@@ -24,6 +24,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`test_codec.zig`](tests/test_codec.zig) — Wire codec vectors
 - [`test_connectmux.zig`](tests/test_connectmux.zig) — Generated suite/example
 - [`test_connectmux_parity.zig`](tests/test_connectmux_parity.zig) — Generated suite/example
+- [`test_connectserver.zig`](tests/test_connectserver.zig) — Generated suite/example
 - [`test_deadline.zig`](tests/test_deadline.zig) — Deadline propagation and enforcement
 - [`test_dynamic.zig`](tests/test_dynamic.zig) — Generated suite/example
 - [`test_echo.zig`](tests/test_echo.zig) — Echo: all four call shapes
