@@ -1698,12 +1698,18 @@ pub const RequestStream = struct {
     }
 };
 
-/// Sends response payloads of one inbound call.
+/// Sends response payloads of one inbound call. Either
+/// an endpoint ResponseSink (gRPC-DC serving) or a
+/// caller-supplied send function (generated non-gRPC
+/// servers such as Connect mux).
 pub const Sink = struct {
-    sink: ResponseSink,
+    sink: ?ResponseSink = null,
+    send_ctx: ?*anyopaque = null,
+    send_fn: ?*const fn (ctx: *anyopaque, payload: []const u8) Status = null,
 
     pub fn send(self: Sink, payload: []const u8) Status {
-        return self.sink.send(payload);
+        if (self.send_fn) |f| return f(self.send_ctx.?, payload);
+        return self.sink.?.send(payload);
     }
 };
 
@@ -1789,12 +1795,23 @@ pub const Server = struct {
 
     fn dispatchEntry(ctx: *anyopaque, call_ctx: endpoint_mod.CallContext, headers: endpoint_mod.Headers, input: *endpoint_mod.StreamInput, sink: ResponseSink) Status {
         const self: *Server = @ptrCast(@alignCast(ctx));
+        return self.dispatchCall(call_ctx, headers, input, .{ .sink = sink });
+    }
+
+    /// Dispatch one call against the registered handler
+    /// table with a caller-supplied sink. This is the
+    /// seam generated non-gRPC servers dispatch through,
+    /// reusing the exact handler table this Server serves
+    /// as gRPC-DC (dual registration). The generated
+    /// Connect server lives in connectmux.zig and calls
+    /// this through the grpcdc root's connectmux export.
+    pub fn dispatchCall(self: *Server, call_ctx: endpoint_mod.CallContext, headers: endpoint_mod.Headers, input: *endpoint_mod.StreamInput, sink: Sink) Status {
         var mutable_ctx = call_ctx;
         const method = self.methods.get(headers.path.?) orelse {
-            const msg = std.fmt.allocPrint(self.alloc, "unknown method {s}", .{headers.path.?}) catch
-                return Status.init(wire.codeUnimplemented, "unknown method");
-            defer self.alloc.free(msg);
-            return Status.init(wire.codeUnimplemented, msg);
+            // Static message: the returned Status message
+            // is borrowed (never freed by callers), so it
+            // must not point into a freed allocation.
+            return Status.init(wire.codeUnimplemented, "unknown method");
         };
         // Struct codec negotiation: an explicit dc-codec marker
         // must be struct-v1 and enabled here, else Unimplemented.
@@ -1809,7 +1826,7 @@ pub const Server = struct {
         const trace_ctx = status_mod.traceStart("server", headers.path.?, status_mod.parseTraceparent(headers.metadata.get("traceparent")));
         mutable_ctx.trace_context = trace_ctx;
         var reqs = RequestStream{ .input = input, .alloc = self.alloc, .struct_codec = use_struct };
-        const result = method.handler(method.ctx, &mutable_ctx, &reqs, .{ .sink = sink });
+        const result = method.handler(method.ctx, &mutable_ctx, &reqs, sink);
         status_mod.traceEnd("server", headers.path.?, trace_ctx, wire.statusName(self.alloc, result.code));
         return result;
     }
@@ -2864,6 +2881,7 @@ pub const sidecar_transport = @import("sidecar_transport.zig");
 pub const http2_transport = @import("http2_transport.zig");
 pub const dynamic = @import("dynamic.zig");
 pub const kafka_native = @import("kafka_native.zig");
+pub const connectmux = @import("connectmux.zig");
 GRPC_RUNTIME_EOF
 )
 
@@ -2971,6 +2989,9 @@ fn writeCall(alloc: std.mem.Allocator, ctx: anytype, call: anytype) Error![]u8 {
 pub const Mux = struct {
     handle: *c.dc_connect_mux_t,
     alloc: std.mem.Allocator,
+    // The Rust mux is single-threaded; every method locks
+    // so one mux can be shared by server stream threads.
+    mutex: std.Thread.Mutex = .{},
 
     pub fn init(alloc: std.mem.Allocator, client_side: bool) Error!Mux {
         const h = c.dc_connect_mux_new(if (client_side) 1 else 0);
@@ -2979,6 +3000,8 @@ pub const Mux = struct {
     }
 
     pub fn deinit(self: *Mux) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         c.dc_connect_mux_free(self.handle);
     }
 
@@ -2986,6 +3009,8 @@ pub const Mux = struct {
         self: *Mux,
         headers_json: [:0]const u8,
     ) Error!struct { stream: u32, frame: []u8 } {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         var stream: u32 = 0;
         const frame = try writeCall(self.alloc, .{ self.handle, headers_json.ptr, &stream }, struct {
             fn call(ctx: anytype, buf: []u8) i64 {
@@ -2996,6 +3021,8 @@ pub const Mux = struct {
     }
 
     pub fn data(self: *Mux, stream: u32, payload: []const u8) Error![]u8 {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         return writeCall(self.alloc, .{ self.handle, stream, payload }, struct {
             fn call(ctx: anytype, buf: []u8) i64 {
                 return c.dc_connect_mux_data(ctx[0], ctx[1], ctx[2].ptr, ctx[2].len, buf.ptr, buf.len);
@@ -3004,6 +3031,8 @@ pub const Mux = struct {
     }
 
     pub fn halfClose(self: *Mux, stream: u32) Error![]u8 {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         return writeCall(self.alloc, .{ self.handle, stream }, struct {
             fn call(ctx: anytype, buf: []u8) i64 {
                 return c.dc_connect_mux_half_close(ctx[0], ctx[1], buf.ptr, buf.len);
@@ -3012,6 +3041,8 @@ pub const Mux = struct {
     }
 
     pub fn end(self: *Mux, stream: u32, end_json: [:0]const u8) Error![]u8 {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         return writeCall(self.alloc, .{ self.handle, stream, end_json.ptr }, struct {
             fn call(ctx: anytype, buf: []u8) i64 {
                 return c.dc_connect_mux_end(ctx[0], ctx[1], ctx[2], buf.ptr, buf.len);
@@ -3020,6 +3051,8 @@ pub const Mux = struct {
     }
 
     pub fn reset(self: *Mux, stream: u32, code: u8, message: [:0]const u8) Error![]u8 {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         return writeCall(self.alloc, .{ self.handle, stream, code, message.ptr }, struct {
             fn call(ctx: anytype, buf: []u8) i64 {
                 return c.dc_connect_mux_reset(ctx[0], ctx[1], ctx[2], ctx[3], buf.ptr, buf.len);
@@ -3028,6 +3061,8 @@ pub const Mux = struct {
     }
 
     pub fn onClose(self: *Mux) Error![]u32 {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         var ids: [1024]u32 = undefined;
         const n = c.dc_connect_mux_on_close(self.handle, &ids, ids.len);
         if (n < 0) return Error.DcConnect;
@@ -3037,6 +3072,8 @@ pub const Mux = struct {
     }
 
     pub fn onMessage(self: *Mux, frame: []const u8) Error!Event {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         var stream: u32 = 0;
         var kind: u8 = 0;
         const PayloadCtx = struct { h: *c.dc_connect_mux_t, f: []const u8, s: *u32, k: *u8 };
@@ -3069,6 +3106,235 @@ pub fn codeFromString(s: [:0]const u8) i32 {
 pub fn codeHttpStatus(code: u8) u16 {
     return c.dc_connect_code_http_status(code);
 }
+
+const server_mod = @import("server.zig");
+const endpoint_mod = @import("endpoint.zig");
+const codec_mod = @import("codec.zig");
+const transport_mod = @import("transport.zig");
+const status_mod = @import("status.zig");
+const wire = @import("wire.zig");
+
+/// Generated Connect server: serves a Server's registered
+/// methods over Connect mux framing on a Transport (whole
+/// mux frames). The same handler table also serves gRPC-DC
+/// when the server is attached to an endpoint (dual
+/// registration). Each stream's call runs on its own
+/// thread; the shared Mux serializes FFI calls.
+pub const ConnectMuxServer = struct {
+    alloc: std.mem.Allocator,
+    server: *server_mod.Server,
+    transport: transport_mod.Transport,
+    mux: Mux,
+    inputs: std.AutoHashMap(u32, *endpoint_mod.StreamInput),
+    inputs_mutex: std.Thread.Mutex = .{},
+
+    pub fn init(alloc: std.mem.Allocator, server: *server_mod.Server, transport: transport_mod.Transport) Error!ConnectMuxServer {
+        return .{
+            .alloc = alloc,
+            .server = server,
+            .transport = transport,
+            .mux = try Mux.init(alloc, false),
+            .inputs = std.AutoHashMap(u32, *endpoint_mod.StreamInput).init(alloc),
+        };
+    }
+
+    pub fn deinit(self: *ConnectMuxServer) void {
+        var it = self.inputs.valueIterator();
+        while (it.next()) |input| {
+            input.*.deinit(self.alloc);
+            self.alloc.destroy(input.*);
+        }
+        self.inputs.deinit();
+        self.mux.deinit();
+    }
+
+    /// Serve until the transport closes (recv error/EOF).
+    pub fn serve(self: *ConnectMuxServer) void {
+        while (true) {
+            const frame = self.transport.recv(self.alloc) catch break;
+            const owned = frame orelse break;
+            const ev = self.mux.onMessage(owned) catch {
+                self.alloc.free(owned);
+                break;
+            };
+            switch (ev.kind) {
+                .headers => {
+                    self.alloc.free(owned);
+                    self.onHeaders(ev);
+                },
+                .data => {
+                    self.alloc.free(owned);
+                    if (self.inputFor(ev.stream)) |input| {
+                        input.put(self.alloc, .{ .kind = .data, .payload = ev.payload });
+                    } else {
+                        self.alloc.free(ev.payload);
+                    }
+                },
+                .end => {
+                    self.alloc.free(owned);
+                    self.alloc.free(ev.payload);
+                    if (self.inputFor(ev.stream)) |input| {
+                        input.put(self.alloc, .{ .kind = .half_close });
+                    }
+                },
+                .reset => {
+                    self.alloc.free(owned);
+                    if (self.inputFor(ev.stream)) |input| {
+                        const st = resetStatus(self.alloc, ev.payload);
+                        input.put(self.alloc, .{ .kind = .rst, .status = st });
+                        input.close();
+                    }
+                    self.alloc.free(ev.payload);
+                },
+                .unknown => {
+                    self.alloc.free(owned);
+                    self.alloc.free(ev.payload);
+                },
+            }
+        }
+    }
+
+    fn inputFor(self: *ConnectMuxServer, stream: u32) ?*endpoint_mod.StreamInput {
+        self.inputs_mutex.lock();
+        defer self.inputs_mutex.unlock();
+        return self.inputs.get(stream);
+    }
+
+    fn onHeaders(self: *ConnectMuxServer, ev: Event) void {
+        const alloc = self.alloc;
+        var headers = parseHeaders(alloc, ev.payload) catch {
+            alloc.free(ev.payload);
+            return;
+        };
+        alloc.free(ev.payload);
+        const input = alloc.create(endpoint_mod.StreamInput) catch {
+            codec_mod.Codec.freeHeaders(alloc, &headers);
+            return;
+        };
+        input.* = .{};
+        self.inputs_mutex.lock();
+        self.inputs.put(ev.stream, input) catch {};
+        self.inputs_mutex.unlock();
+        const ctx = alloc.create(StreamCtx) catch {
+            codec_mod.Codec.freeHeaders(alloc, &headers);
+            return;
+        };
+        ctx.* = .{ .server_mux = self, .stream = ev.stream, .headers = headers, .input = input };
+        const thread = std.Thread.spawn(.{}, runCall, .{ctx}) catch {
+            codec_mod.Codec.freeHeaders(alloc, &headers);
+            alloc.destroy(ctx);
+            return;
+        };
+        thread.detach();
+    }
+
+    const StreamCtx = struct {
+        server_mux: *ConnectMuxServer,
+        stream: u32,
+        headers: endpoint_mod.Headers,
+        input: *endpoint_mod.StreamInput,
+    };
+
+    fn sendData(ctx: *anyopaque, payload: []const u8) status_mod.Status {
+        const stream_ctx: *StreamCtx = @ptrCast(@alignCast(ctx));
+        const self = stream_ctx.server_mux;
+        const frame = self.mux.data(stream_ctx.stream, payload) catch
+            return status_mod.Status.init(wire.codeInternal, "dc_connect data failed");
+        defer self.alloc.free(frame);
+        self.transport.send(frame) catch
+            return status_mod.Status.init(wire.codeUnavailable, "transport closed");
+        return status_mod.Status.ok();
+    }
+
+    fn runCall(ctx: *StreamCtx) void {
+        const self = ctx.server_mux;
+        const alloc = self.alloc;
+        defer alloc.destroy(ctx);
+        defer codec_mod.Codec.freeHeaders(alloc, &ctx.headers);
+        const call_ctx = endpoint_mod.CallContext{ .metadata = ctx.headers.metadata };
+        const status = self.server.dispatchCall(call_ctx, ctx.headers, ctx.input, .{
+            .send_ctx = ctx,
+            .send_fn = sendData,
+        });
+        const end_json = buildEndJson(alloc, status) catch return;
+        defer alloc.free(end_json);
+        const sentinel = alloc.dupeZ(u8, end_json) catch return;
+        defer alloc.free(sentinel);
+        const frame = self.mux.end(ctx.stream, sentinel) catch return;
+        defer alloc.free(frame);
+        self.transport.send(frame) catch {};
+    }
+
+    fn buildEndJson(alloc: std.mem.Allocator, status: status_mod.Status) ![]u8 {
+        if (status.code == 0) return alloc.dupe(u8, "{}");
+        var aw: std.Io.Writer.Allocating = .init(alloc);
+        errdefer aw.deinit();
+        var stringify = std.json.Stringify{ .writer = &aw.writer, .options = .{} };
+        try stringify.beginObject();
+        try stringify.objectField("error");
+        try stringify.beginObject();
+        try stringify.objectField("code");
+        try stringify.write(codeString(@intCast(status.code)));
+        try stringify.objectField("message");
+        try stringify.write(status.message);
+        try stringify.endObject();
+        try stringify.endObject();
+        return aw.toOwnedSlice();
+    }
+
+    fn parseHeaders(alloc: std.mem.Allocator, payload: []u8) !endpoint_mod.Headers {
+        const parsed = try std.json.parseFromSlice(std.json.Value, alloc, payload, .{});
+        defer parsed.deinit();
+        var metadata = endpoint_mod.Metadata.init(alloc);
+        errdefer metadata.deinit();
+        var path: ?[]const u8 = null;
+        if (parsed.value != .object) return error.InvalidJson;
+        var it = parsed.value.object.iterator();
+        while (it.next()) |entry| {
+            const key = entry.key_ptr.*;
+            const value = entry.value_ptr.*;
+            if (std.mem.eql(u8, key, ":path")) {
+                if (value == .string) path = try alloc.dupe(u8, value.string);
+                continue;
+            }
+            switch (value) {
+                .array => |arr| {
+                    if (arr.items.len > 0 and arr.items[0] == .string) {
+                        try metadata.put(try alloc.dupe(u8, key), try alloc.dupe(u8, arr.items[0].string));
+                    }
+                },
+                .string => |str| try metadata.put(try alloc.dupe(u8, key), try alloc.dupe(u8, str)),
+                else => {},
+            }
+        }
+        return .{ .path = path, .metadata = metadata };
+    }
+
+    fn resetStatus(alloc: std.mem.Allocator, payload: []u8) status_mod.Status {
+        const parsed = std.json.parseFromSlice(std.json.Value, alloc, payload, .{}) catch
+            return status_mod.Status.init(wire.codeCancelled, "stream reset");
+        defer parsed.deinit();
+        var code: i32 = 1;
+        var message: []const u8 = "stream reset";
+        if (parsed.value == .object) {
+            if (parsed.value.object.get("code")) |v| {
+                if (v == .string) {
+                    const z = alloc.dupeZ(u8, v.string) catch return status_mod.Status.init(code, message);
+                    defer alloc.free(z);
+                    const parsed_code = codeFromString(z);
+                    if (parsed_code >= 0) code = parsed_code;
+                }
+            }
+            if (parsed.value.object.get("message")) |v| {
+                if (v == .string) message = v.string;
+            }
+        }
+        // StreamEvent.deinit frees the status message, so
+        // it must be allocator-owned here.
+        const owned = alloc.dupe(u8, message) catch return status_mod.Status.init(code, "");
+        return status_mod.Status.init(code, owned);
+    }
+};
 GRPC_RUNTIME_EOF
 )
 

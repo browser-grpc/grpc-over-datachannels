@@ -15,3 +15,4 @@ pub const sidecar_transport = @import("sidecar_transport.zig");
 pub const http2_transport = @import("http2_transport.zig");
 pub const dynamic = @import("dynamic.zig");
 pub const kafka_native = @import("kafka_native.zig");
+pub const connectmux = @import("connectmux.zig");
