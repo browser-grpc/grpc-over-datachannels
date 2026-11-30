@@ -100,7 +100,8 @@ DC_TMP="$(mktemp -d)"
 cp -r "$ROOT/release/dc-connect/." "$DC_TMP/"
 docker run --rm -v "$DC_TMP":/src -w /src rust:1-bookworm \
   cargo test --manifest-path crates/dc-connect/Cargo.toml
-rm -rf "$DC_TMP"
+docker run --rm -v "$DC_TMP":/src rust:1-bookworm rm -rf /src/crates/dc-connect/target /src/crates/dc-connect-ffi/target /src/crates/dc-connect-wasm/target >/dev/null 2>&1 || true
+rm -rf "$DC_TMP" 2>/dev/null || true
 
 # connect-gateway depends on the release's dc-connect
 # crate, so before it exists on crates.io the Docker
