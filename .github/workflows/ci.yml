@@ -27,6 +27,8 @@ jobs:
         include:
           - name: core
             targets: "check-generated test-struct-corpus test-racket compat test-schema-shapes"
+          - name: connect
+            targets: "test-connect"
           - name: lang-jvm
             targets: "test-java test-kotlin test-scala test-csharp"
           - name: lang-native
