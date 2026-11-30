@@ -43,8 +43,8 @@ local ok, err = pcall(function()
     require("test_kafka_native")()
   elseif name == "TestConnectMux" then
     require("test_connectmux")()
-  elseif name == "TestConnectServer" then
-    require("test_connectserver")()
+  elseif name == "TestConnectServerGenerated" then
+    require("test_connectserver_generated")()
   elseif name == "TestConnectMuxParity" then
     require("test_connectmux_parity")()
   elseif name == "TestKafkaE2E" then

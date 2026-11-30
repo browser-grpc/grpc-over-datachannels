@@ -94,7 +94,6 @@ Future<void> main(List<String> args) async {
         break;
       case 'TestConnectMux':
         await connectmux.testConnectMux();
-        await connectmux.testConnectServer();
         break;
       case 'TestConnectMuxParity':
         await connectmux_parity.testConnectMuxParity();

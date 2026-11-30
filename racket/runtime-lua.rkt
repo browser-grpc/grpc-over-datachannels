@@ -3407,21 +3407,75 @@ function ConnectMux.serve(server, transport)
   local Status = statusModule.Status
 
   local mux = ConnectMux.new(false)
-  local inputs = {}
-  local self = { mux = mux, inputs = inputs, closed = false }
+  local calls = {} -- stream -> { input=, co=, done= }
+  local self = { mux = mux, closed = false }
 
-  local function pumpWhileReady(fn)
-    while not fn() do
-      if self.pump() then
-        -- progress
-      elseif transport.peerPump and transport:peerPump() then
-        -- peer progress
-      else
-        statusModule.raise(Status.new(wire.CODE_UNAVAILABLE, "data channel closed"))
+  local function resumeCall(call)
+    if call.co and coroutine.status(call.co) == "suspended" then
+      local ok, err = coroutine.resume(call.co)
+      if not ok then
+        -- Dispatch raised outside its own pcall: end the
+        -- stream with INTERNAL so the client is not left
+        -- hanging.
+        local endJson = Codec.jsonEncode({
+          error = { code = ConnectMux.code_string(13), message = tostring(err) },
+        })
+        pcall(function() transport:send(mux:end_stream(call.stream, endJson)) end)
+        call.done = true
+        calls[call.stream] = nil
+      end
+    end
+    if call.co and coroutine.status(call.co) == "dead" then
+      call.done = true
+      calls[call.stream] = nil
+    end
+  end
+
+  -- Input pump for one call's handler: while the input
+  -- is empty, yield the dispatch coroutine back to the
+  -- serve loop (this is what lets a single-threaded
+  -- caller interleave bidi: send one, pump, receive,
+  -- send next). Outside a coroutine, keep the endpoint
+  -- semantics (pump the transport / peer, else fail).
+  local function makePumpWhile(call)
+    return function(fn)
+      while not fn() do
+        if coroutine.isyieldable() then
+          coroutine.yield()
+        elseif self.pump() then
+          -- progress
+        elseif transport.peerPump and transport:peerPump() then
+          -- peer progress
+        else
+          statusModule.raise(Status.new(wire.CODE_UNAVAILABLE, "data channel closed"))
+        end
       end
     end
   end
-  self.pumpWhileReady = pumpWhileReady
+
+  local function runCall(call, headers, metadata)
+    local sink = {}
+    function sink:send(p)
+      transport:send(mux:data(call.stream, p))
+    end
+    function sink:flushHeaders() end
+    function sink:sendHeaders(_) end
+    function sink:sendTrailers(_) end
+    sink.respHeaders = {}
+    sink.respTrailers = {}
+    local ctx = endpointModule.newCallContext(metadata)
+    local status = server:dispatch(ctx, headers, call.input, sink, makePumpWhile(call))
+    local endJson = "{}"
+    if status ~= nil and status.code ~= 0 then
+      endJson = Codec.jsonEncode({
+        error = {
+          code = ConnectMux.code_string(status.code),
+          message = status.message,
+        },
+      })
+    end
+    pcall(function() transport:send(mux:end_stream(call.stream, endJson)) end)
+  end
 
   function self.pump()
     if self.closed then return false end
@@ -3442,38 +3496,27 @@ function ConnectMux.serve(server, transport)
         end
       end
       local headers = { path = doc[":path"], metadata = metadata }
-      local input = endpointModule.StreamInput.new()
-      inputs[stream] = input
-      local sink = {}
-      function sink:send(p)
-        transport:send(mux:data(stream, p))
-      end
-      function sink:flushHeaders() end
-      function sink:sendHeaders(_) end
-      function sink:sendTrailers(_) end
-      sink.respHeaders = {}
-      sink.respTrailers = {}
-      local ctx = endpointModule.newCallContext(metadata)
-      local status = server:dispatch(ctx, headers, input, sink, pumpWhileReady)
-      local endJson = "{}"
-      if status ~= nil and status.code ~= 0 then
-        endJson = Codec.jsonEncode({
-          error = {
-            code = ConnectMux.code_string(status.code),
-            message = status.message,
-          },
-        })
-      end
-      pcall(function() transport:send(mux:end_stream(stream, endJson)) end)
+      local call = { stream = stream, input = endpointModule.StreamInput.new() }
+      calls[stream] = call
+      call.co = coroutine.create(function()
+        runCall(call, headers, metadata)
+      end)
+      resumeCall(call)
     elseif kind == "data" then
-      local input = inputs[stream]
-      if input then input:put({ kind = "data", payload = payload }) end
+      local call = calls[stream]
+      if call then
+        call.input:put({ kind = "data", payload = payload })
+        resumeCall(call)
+      end
     elseif kind == "end" then
-      local input = inputs[stream]
-      if input then input:put({ kind = "half_close" }) end
+      local call = calls[stream]
+      if call then
+        call.input:put({ kind = "half_close" })
+        resumeCall(call)
+      end
     elseif kind == "reset" then
-      local input = inputs[stream]
-      if input then
+      local call = calls[stream]
+      if call then
         local code, message = 1, "stream reset"
         local ok, doc = pcall(Codec.jsonDecode, payload)
         if ok and type(doc) == "table" then
@@ -3481,8 +3524,9 @@ function ConnectMux.serve(server, transport)
           if parsed >= 0 then code = parsed end
           message = doc.message or message
         end
-        input:put({ kind = "rst", status = Status.new(code, message) })
-        input:close()
+        call.input:put({ kind = "rst", status = Status.new(code, message) })
+        call.input:close()
+        resumeCall(call)
       end
     end
     return true
@@ -3494,13 +3538,10 @@ function ConnectMux.serve(server, transport)
         -- progress
       elseif transport.gone then
         break
+      elseif transport.peerPump and transport:peerPump() then
+        -- peer progress
       else
-        -- Idle: a held-back transport simply retries.
-        if transport.peerPump and transport:peerPump() then
-          -- peer progress
-        else
-          break
-        end
+        break
       end
     end
     mux:close()
