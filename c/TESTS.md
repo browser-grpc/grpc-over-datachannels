@@ -23,6 +23,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`kitchen_messages.h`](tests/kitchen_messages.h) — Generated suite/example
 - [`main.c`](tests/main.c) — Generated suite/example
 - [`oracle_scenarios.h`](tests/oracle_scenarios.h) — Official-implementation oracle, via the proxy
+- [`test_connectserver.c`](tests/test_connectserver.c) — Generated suite/example
 - [`test_eventbus.h`](tests/test_eventbus.h) — Event bus end-to-end
 - [`test_struct_codec.h`](tests/test_struct_codec.h) — Wire codec vectors
 

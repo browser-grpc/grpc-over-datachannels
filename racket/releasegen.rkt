@@ -67,7 +67,7 @@
             ;; them to build at all (post-consolidation).
             "crates/dc-sctp-ffi" "crates/dc-dtls-ffi" "crates/dc-ice-ffi"
             "crates/dc-sctp-wasm" "crates/dc-dtls-wasm" "crates/dc-ice-wasm"
-            "crates/dc-bridge-wasm")))
+            "crates/dc-bridge-wasm" "crates/dc-connect")))
 
 ;; QUICKSTART step 2 lives in browser-test/, which is otherwise
 ;; private test tooling (and carries built wasm/binaries); export

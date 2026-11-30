@@ -39,6 +39,7 @@ FFI="$ROOT/crates/dc-connect-ffi/target/debug/libdc_connect.so"
 GW="$ROOT/apps/connect-gateway/target/debug/connect_gateway"
 
 leg rust-core bash -c "cd crates/dc-connect && cargo test"
+leg rust-connect-server bash -c "cd rust && cargo test --features connect --test connect_server"
 leg gateway-e2e bash -c "ELIZA_ORACLE_BIN=/tmp/eliza-oracle CARGO_NET_OFFLINE=false cargo test --manifest-path apps/connect-gateway/Cargo.toml --test gateway_e2e"
 leg js-connect bash -c "cd js && node --test test/connectdc.test.js test/connectbridge.test.js test/connectmux_parity.test.js test/connectserver.test.js"
 leg js-differential bash -c "ELIZA_ORACLE_BIN=/tmp/eliza-oracle CONNECT_GATEWAY_BIN='$GW' ELIZA_ES_ORACLE='$ROOT/oracle/connect-eliza-es/server.mjs' node --test js/test/connectmux.test.js"
