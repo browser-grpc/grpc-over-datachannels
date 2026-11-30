@@ -472,7 +472,7 @@ export function serveConnectService(frameChannel, serviceDesc, impl, codec) {
       })();
     }
     if (method.methodKind === "client_streaming") {
-      const res = await handler(requests, { method });
+      const res = await handler(requests, ctx);
       return (async function* () {
         yield codec.serialize(method.output, res);
       })();
@@ -480,15 +480,80 @@ export function serveConnectService(frameChannel, serviceDesc, impl, codec) {
     // server_streaming: single request in, iterable out.
     if (method.methodKind === "server_streaming") {
       const first = await requests[Symbol.asyncIterator]().next();
-      const out = handler(first.value, { method });
+      const out = handler(first.value, ctx);
       return (async function* () {
         for await (const msg of out) yield codec.serialize(method.output, msg);
       })();
     }
     // bidi_streaming: iterable in, iterable out.
-    const out = handler(requests, { method });
+    const out = handler(requests, ctx);
     return (async function* () {
       for await (const msg of out) yield codec.serialize(method.output, msg);
+    })();
+  });
+}
+
+/**
+ * Feed a GENERATED grpc-dc service (createXService
+ * definition: methods with requestType/responseType
+ * classes and handlers) from mux streams. This is the
+ * generated Connect server: the same handler table a
+ * grpc-dc Server serves (Server.addService) can be
+ * registered here too — dual registration, one handler
+ * served as gRPC-DC and as Connect-DC.
+ */
+export function serveGeneratedService(frameChannel, serviceDef) {
+  const byPath = new Map();
+  for (const method of Object.values(serviceDef.methods)) {
+    byPath.set(method.path, method);
+  }
+  return new ConnectMuxServer(frameChannel, async ({ path, metadata, input }) => {
+    const method = byPath.get(path);
+    if (!method) {
+      throw new MuxConnectError(`unknown method ${path}`, 12);
+    }
+    // Generated handlers expect the grpc-dc ctx shape
+    // (ctx.metadata as a plain object); build it from
+    // the mux headers metadata.
+    const md = {};
+    for (const [k, v] of metadata ?? []) {
+      if (md[k] === undefined) md[k] = v;
+      else if (Array.isArray(md[k])) md[k].push(v);
+      else md[k] = [md[k], v];
+    }
+    const ctx = { metadata: md, method };
+    const { requestType, responseType, handler, kind } = method;
+    const requests = {
+      async *[Symbol.asyncIterator]() {
+        for await (const bytes of input) {
+          yield requestType.decode(bytes);
+        }
+      },
+    };
+    if (kind === "unary") {
+      const first = await requests[Symbol.asyncIterator]().next();
+      const res = await handler(first.value, ctx);
+      return (async function* () {
+        yield responseType.encode(res);
+      })();
+    }
+    if (kind === "client-streaming") {
+      const res = await handler(requests, ctx);
+      return (async function* () {
+        yield responseType.encode(res);
+      })();
+    }
+    if (kind === "server-streaming") {
+      const first = await requests[Symbol.asyncIterator]().next();
+      const out = handler(first.value, ctx);
+      return (async function* () {
+        for await (const msg of out) yield responseType.encode(msg);
+      })();
+    }
+    // bidi
+    const out = handler(requests, ctx);
+    return (async function* () {
+      for await (const msg of out) yield responseType.encode(msg);
     })();
   });
 }

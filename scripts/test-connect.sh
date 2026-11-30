@@ -40,7 +40,7 @@ GW="$ROOT/apps/connect-gateway/target/debug/connect_gateway"
 
 leg rust-core bash -c "cd crates/dc-connect && cargo test"
 leg gateway-e2e bash -c "ELIZA_ORACLE_BIN=/tmp/eliza-oracle CARGO_NET_OFFLINE=false cargo test --manifest-path apps/connect-gateway/Cargo.toml --test gateway_e2e"
-leg js-connect bash -c "cd js && node --test test/connectdc.test.js test/connectbridge.test.js test/connectmux_parity.test.js"
+leg js-connect bash -c "cd js && node --test test/connectdc.test.js test/connectbridge.test.js test/connectmux_parity.test.js test/connectserver.test.js"
 leg js-differential bash -c "ELIZA_ORACLE_BIN=/tmp/eliza-oracle CONNECT_GATEWAY_BIN='$GW' ELIZA_ES_ORACLE='$ROOT/oracle/connect-eliza-es/server.mjs' node --test js/test/connectmux.test.js"
 leg js-wasm bash -c "rm -rf browser-test/dc_connect_gen && mkdir -p browser-test/dc_connect_gen && wasm-bindgen --target web --out-dir browser-test/dc_connect_gen crates/dc-connect-wasm/target/wasm32-unknown-unknown/release/dc_connect_wasm.wasm && node --test js/test/connectwasm.test.js js/test/connectwasm_parity.test.js"
 leg go-parity bash -c "cd go && CGO_LDFLAGS='-L$ROOT/crates/dc-connect-ffi/target/debug' LD_LIBRARY_PATH='$ROOT/crates/dc-connect-ffi/target/debug' go test -tags dc_connect ./connect/ -run 'Parity|TestMux|TestCode'"
