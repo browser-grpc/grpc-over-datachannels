@@ -37,16 +37,19 @@ tree_hash() {
   # key fixtures, so the hash is identical for any user.
   { find release/browser-grpc release/kafka-proxy release/kafka-native \
        release/eventbus release/grpc-php release/kafka-php \
-       release/eventbus-php release/examples -type f -readable -print0 \
+       release/eventbus-php release/examples \
+       release/connect-gateway release/dc-connect -type f -readable -print0 \
       | LC_ALL=C sort -z | xargs -0 sha256sum;
     find release/browser-grpc release/kafka-proxy release/kafka-native \
        release/eventbus release/grpc-php release/kafka-php \
-       release/eventbus-php release/examples -type f ! -readable \
+       release/eventbus-php release/examples \
+       release/connect-gateway release/dc-connect -type f ! -readable \
        -exec stat -c '%n %s' {} + | LC_ALL=C sort; } | sha256sum | cut -d' ' -f1
 }
 
 for tree in browser-grpc kafka-proxy kafka-native eventbus \
-            grpc-php kafka-php eventbus-php examples; do
+            grpc-php kafka-php eventbus-php examples \
+            connect-gateway dc-connect; do
   [ -d "release/$tree" ] || {
     echo "release-e2e: no export at release/$tree; run: make release-public VERSION=$VERSION" >&2
     exit 1
@@ -89,6 +92,20 @@ else
   echo "== release-e2e: kafka-proxy/kafka-native DEFERRED (grpc-dc $BARE_VERSION not on crates.io yet; verified by repo CI post-publish)"
 fi
 run_lang_image eventbus docker/eventbus-ci.Dockerfile grpc-dc-e2e-eventbus
+
+# dc-connect: pure Rust core — unit tests in a stock rust
+# image (no Dockerfile in the export by design).
+echo "== release-e2e: dc-connect (cargo test)"
+docker run --rm -v "$ROOT/release/dc-connect":/src -w /src rust:1-bookworm   cargo test --manifest-path crates/dc-connect/Cargo.toml
+
+# connect-gateway depends on the release's dc-connect
+# crate, so before it exists on crates.io the Docker
+# build cannot resolve deps (same deferral as kafka).
+if curl -sf "https://crates.io/api/v1/crates/dc-connect/$BARE_VERSION" >/dev/null 2>&1; then
+  run_lang_image connect-gateway docker/connect-gateway-ci.Dockerfile grpc-dc-e2e-connect-gateway
+else
+  echo "== release-e2e: connect-gateway DEFERRED (dc-connect $BARE_VERSION not on crates.io yet; verified by repo CI post-publish)"
+fi
 
 # PHP trees ship lib/ only: syntax-lint every file (host php,
 # or the CI image's php when the host has none).

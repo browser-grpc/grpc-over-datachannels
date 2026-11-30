@@ -30,6 +30,10 @@ EB_EXPORT="release/eventbus"
 EB_REPO="browser-grpc/eventbus"
 EX_EXPORT="release/examples"
 EX_REPO="browser-grpc/examples"
+CG_EXPORT="release/connect-gateway"
+CG_REPO="browser-grpc/connect-gateway"
+DC_EXPORT="release/dc-connect"
+DC_REPO="browser-grpc/dc-connect"
 REPO="browser-grpc/grpc-over-datachannels"
 ORG="browser-grpc"
 PROFILE_REPO="browser-grpc/.github"
@@ -197,6 +201,62 @@ if [ -d "$KN_EXPORT" ]; then
   cd - >/dev/null
 else
   echo "note: no kafka-native export at $KN_EXPORT; skipping repo publish"
+fi
+
+# ------------------------------------------------------------------
+# 1bb. Connect gateway repo (browser-grpc/connect-gateway):
+#     gateway binary only (+ its tests/oracle fixture).
+# ------------------------------------------------------------------
+if [ -d "$CG_EXPORT" ]; then
+  if ! gh repo view "$CG_REPO" >/dev/null 2>&1; then
+    gh repo create "$CG_REPO" --public \
+      --description "Connect gateway — Connect clients over WebRTC DataChannels to untouched Connect HTTP backends"
+  fi
+  gh repo clone "$CG_REPO" "$WORK/connect-gateway"
+  rsync -a --delete --exclude .git "$CG_EXPORT/" "$WORK/connect-gateway/"
+  cd "$WORK/connect-gateway"
+  git add -A
+  if git diff --cached --quiet; then
+    echo "connect-gateway export unchanged; nothing to publish"
+  else
+    git -c user.name="John Davis" -c user.email="jdavis@pcprogramming.com" \
+      commit -m "release $VERSION (generated export)"
+    git rev-parse "$VERSION" >/dev/null 2>&1 || git tag "$VERSION"
+    git push origin HEAD
+    git push origin "$VERSION"
+    echo "published $CG_REPO $VERSION"
+  fi
+  cd - >/dev/null
+else
+  echo "note: no connect-gateway export at $CG_EXPORT; skipping repo publish"
+fi
+
+# ------------------------------------------------------------------
+# 1bc. dc-connect repo (browser-grpc/dc-connect): the
+#     Connect protocol core (Rust/C ABI/Wasm).
+# ------------------------------------------------------------------
+if [ -d "$DC_EXPORT" ]; then
+  if ! gh repo view "$DC_REPO" >/dev/null 2>&1; then
+    gh repo create "$DC_REPO" --public \
+      --description "dc-connect — Connect protocol core (envelope, mux, status) for WebRTC DataChannels: Rust crate, C ABI, Wasm"
+  fi
+  gh repo clone "$DC_REPO" "$WORK/dc-connect"
+  rsync -a --delete --exclude .git "$DC_EXPORT/" "$WORK/dc-connect/"
+  cd "$WORK/dc-connect"
+  git add -A
+  if git diff --cached --quiet; then
+    echo "dc-connect export unchanged; nothing to publish"
+  else
+    git -c user.name="John Davis" -c user.email="jdavis@pcprogramming.com" \
+      commit -m "release $VERSION (generated export)"
+    git rev-parse "$VERSION" >/dev/null 2>&1 || git tag "$VERSION"
+    git push origin HEAD
+    git push origin "$VERSION"
+    echo "published $DC_REPO $VERSION"
+  fi
+  cd - >/dev/null
+else
+  echo "note: no dc-connect export at $DC_EXPORT; skipping repo publish"
 fi
 
 # (kafka-native registry workflows are dispatched after the
