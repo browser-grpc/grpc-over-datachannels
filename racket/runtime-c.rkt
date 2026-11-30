@@ -348,6 +348,33 @@ grpcdc_status grpcdc_server_serve(grpcdc_server *srv,
                                   grpcdc_transport *transport);
 void grpcdc_server_free(grpcdc_server *srv);
 
+/* ---- Connect mux dispatch seam ----
+   Dispatch one call against the registered handler
+   table with raw-message IO supplied by the caller:
+   recv yields request payloads (1 = message in *out,
+   0 = half-close, -1 = stream error), send emits one
+   response payload. Generated non-gRPC servers (the
+   Connect mux server in connect_server.c) dispatch
+   through this, reusing the exact handler table
+   grpcdc_server_serve serves as gRPC-DC (dual
+   registration). Returns the call's terminal status. */
+typedef int (*grpcdc_connect_recv_fn)(void *ctx, grpcdc_bytes *out);
+typedef grpcdc_status (*grpcdc_connect_send_fn)(void *ctx,
+                                                const uint8_t *msg,
+                                                size_t len);
+/* Method kind for a path (0 unary, 1 server-streaming,
+   2 client-streaming, 3 bidi), or -1 when unknown. The
+   Connect server uses it to pick a dispatch point: unary
+   and server-streaming dispatch after half-close (the
+   grpc-dc serve loop pre-buffers their request), the
+   streaming kinds dispatch at headers and pump. */
+int grpcdc_server_method_kind(grpcdc_server *srv, const char *path);
+
+grpcdc_status grpcdc_server_dispatch_connect(
+    grpcdc_server *srv, const char *path, const grpcdc_kv *md,
+    size_t md_count, grpcdc_connect_recv_fn recv_fn,
+    grpcdc_connect_send_fn send_fn, void *io_ctx);
+
 #ifdef __cplusplus
 }
 #endif
@@ -1475,6 +1502,13 @@ typedef struct {
     bool half_closed;
     bool struct_codec;
     grpcdc_trace_context trace;
+    /* Connect mux mode (grpcdc_server_dispatch_connect):
+       raw message IO instead of framed transport IO, and
+       the terminal status captured for the caller. */
+    grpcdc_connect_recv_fn connect_recv;
+    grpcdc_connect_send_fn connect_send;
+    void *connect_ctx;
+    grpcdc_status connect_status;
 } server_stream_state;
 
 struct grpcdc_server_stream {
@@ -1490,6 +1524,7 @@ struct grpcdc_server_stream {
    (the serve loop is single-stream). Transports without recv_until
    cannot poll and keep the old best-effort behavior. */
 static void server_poll_cancelled(server_stream_state *ss) {
+    if (ss->connect_send) return;
     if (ss->cancelled || !ss->transport->recv_until) return;
     while (1) {
         uint8_t *raw = NULL;
@@ -1538,6 +1573,17 @@ int grpcdc_server_stream_cancelled(grpcdc_server_stream *s) {
 
 static grpcdc_status server_send_frame(server_stream_state *ss, uint8_t type,
                                        const uint8_t *payload, size_t len) {
+    if (ss->connect_send) {
+        if (type != GRPCDC_FRAME_DATA) return grpcdc_ok();
+        size_t offset = 0;
+        grpcdc_bytes msg;
+        grpcdc_status dst =
+            grpcdc_decode_data_message(payload, len, &offset, &msg);
+        if (!grpcdc_status_is_ok(dst)) return dst;
+        grpcdc_status sst = ss->connect_send(ss->connect_ctx, msg.data, msg.len);
+        grpcdc_bytes_free(&msg);
+        return sst;
+    }
     server_poll_cancelled(ss);
     if (ss->cancelled)
         return grpcdc_status_make(GRPCDC_CANCELLED, "call cancelled");
@@ -1552,6 +1598,10 @@ static grpcdc_status server_send_frame(server_stream_state *ss, uint8_t type,
 }
 
 static grpcdc_status server_send_headers(server_stream_state *ss) {
+    if (ss->connect_send) {
+        ss->headers_sent = true;
+        return grpcdc_ok();
+    }
     if (ss->headers_sent) return grpcdc_ok();
     server_poll_cancelled(ss);
     if (ss->cancelled)
@@ -1590,6 +1640,10 @@ void grpcdc_server_stream_set_trailer(grpcdc_server_stream *s,
 
 static grpcdc_status server_send_trailers(server_stream_state *ss,
                                           grpcdc_status status) {
+    if (ss->connect_send) {
+        ss->connect_status = status;
+        return grpcdc_ok();
+    }
     if (ss->resp_trailers_count > 0 && status.trailers_count == 0) {
         size_t n = ss->resp_trailers_count;
         if (n > 8) n = 8;
@@ -1635,6 +1689,22 @@ void grpcdc_server_stream_metadata(grpcdc_server_stream *s,
    serve loop is single-stream). Returns 0 when the transport
    closed. */
 static int server_poll_live(server_stream_state *ss) {
+    if (ss->connect_send) {
+        grpcdc_bytes msg;
+        int rc = ss->connect_recv(ss->connect_ctx, &msg);
+        if (rc == 1) {
+            ss->requests = (grpcdc_bytes *)realloc(
+                ss->requests, sizeof(grpcdc_bytes) * (ss->request_count + 1));
+            ss->requests[ss->request_count++] = msg;
+            return 1;
+        }
+        if (rc == 0) {
+            ss->half_closed = true;
+            return 1;
+        }
+        ss->cancelled = true;
+        return 1;
+    }
     uint8_t *raw = NULL;
     size_t raw_len = 0;
     if (ss->transport->recv(ss->transport->ctx, &raw, &raw_len) != 0)
@@ -1880,6 +1950,58 @@ static void server_free_stream_state(server_stream_state *done) {
     free(done);
 }
 
+int grpcdc_server_method_kind(grpcdc_server *srv, const char *path) {
+    const server_method_entry *method = server_find(srv, path);
+    return method ? method->desc->kind : -1;
+}
+
+grpcdc_status grpcdc_server_dispatch_connect(
+    grpcdc_server *srv, const char *path, const grpcdc_kv *md,
+    size_t md_count, grpcdc_connect_recv_fn recv_fn,
+    grpcdc_connect_send_fn send_fn, void *io_ctx) {
+    const server_method_entry *method = server_find(srv, path);
+    if (!method)
+        return grpcdc_status_make(GRPCDC_UNIMPLEMENTED, "unknown method");
+    server_stream_state *ss =
+        (server_stream_state *)calloc(1, sizeof(server_stream_state));
+    ss->method = method;
+    ss->path = dup_range((const uint8_t *)path, strlen(path));
+    if (md_count > 0) {
+        ss->metadata =
+            (grpcdc_kv *)malloc(sizeof(grpcdc_kv) * md_count);
+        ss->metadata_count = md_count;
+        for (size_t i = 0; i < md_count; i++) {
+            ss->metadata[i].key =
+                dup_range((const uint8_t *)md[i].key, strlen(md[i].key));
+            ss->metadata[i].value =
+                dup_range((const uint8_t *)md[i].value, strlen(md[i].value));
+        }
+    }
+    ss->connect_recv = recv_fn;
+    ss->connect_send = send_fn;
+    ss->connect_ctx = io_ctx;
+    ss->connect_status = grpcdc_ok();
+    /* Unary and server-streaming handlers expect their
+       request pre-buffered (the grpc-dc serve loop
+       buffers until half-close before dispatching), so
+       drain the stream first; streaming kinds recv
+       dynamically through server_poll_live instead. */
+    if (method->desc->kind == 0 || method->desc->kind == 1) {
+        while (1) {
+            grpcdc_bytes msg;
+            int rc = recv_fn(io_ctx, &msg);
+            if (rc != 1) break;
+            ss->requests = (grpcdc_bytes *)realloc(
+                ss->requests, sizeof(grpcdc_bytes) * (ss->request_count + 1));
+            ss->requests[ss->request_count++] = msg;
+        }
+    }
+    server_dispatch(srv, ss);
+    grpcdc_status st = ss->connect_status;
+    server_free_stream_state(ss);
+    return st;
+}
+
 grpcdc_status grpcdc_server_serve(grpcdc_server *srv,
                                   grpcdc_transport *transport) {
     /* One active stream at a time (blocking call model). Frames for
@@ -2015,6 +2137,532 @@ grpcdc_status grpcdc_server_serve(grpcdc_server *srv,
         }
         free(raw);
     }
+}
+GRPC_RUNTIME_EOF
+)
+
+
+(define c-connect-header
+#<<GRPC_RUNTIME_EOF
+/* Generated Connect server for C: serves a grpcdc_server's
+   registered methods over Connect mux framing (dc-connect
+   C ABI) on a grpcdc_transport carrying whole mux frames.
+   The same handler table also serves gRPC-DC via
+   grpcdc_server_serve (dual registration). */
+#ifndef GRPCDC_CONNECT_SERVER_H
+#define GRPCDC_CONNECT_SERVER_H
+
+#include "grpcdc.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct grpcdc_connect_server grpcdc_connect_server;
+
+grpcdc_connect_server *grpcdc_connect_server_new(grpcdc_server *server,
+                                                 grpcdc_transport *transport);
+void grpcdc_connect_server_free(grpcdc_connect_server *cs);
+/* Serve until the transport closes. Single-threaded
+   inline model (like grpcdc_server_serve): one call runs
+   at a time; frames for other streams are buffered. */
+grpcdc_status grpcdc_connect_server_serve(grpcdc_connect_server *cs);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GRPCDC_CONNECT_SERVER_H */
+GRPC_RUNTIME_EOF
+)
+
+(define c-connect-body
+#<<GRPC_RUNTIME_EOF
+#include "connect_server.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "dc_connect.h"
+
+/* Event kinds from dc_connect_mux_on_message. */
+#define EV_HEADERS 1
+#define EV_DATA 2
+#define EV_END 3
+#define EV_RESET 4
+
+typedef struct {
+    grpcdc_bytes *items;
+    size_t count;
+    size_t cap;
+    bool half_closed;
+    bool reset;
+} payload_queue;
+
+typedef struct pending_call {
+    uint32_t stream;
+    char *path;
+    grpcdc_kv *metadata;
+    size_t metadata_count;
+    payload_queue queue;
+    struct pending_call *next;
+} pending_call;
+
+struct grpcdc_connect_server {
+    grpcdc_server *server;
+    grpcdc_transport *transport;
+    dc_connect_mux_t *mux;
+    pending_call *pending_head;
+    pending_call *pending_tail;
+    /* The call currently being dispatched (single active). */
+    pending_call *active;
+};
+
+static char *dup_str(const char *s) {
+    size_t n = strlen(s);
+    char *out = (char *)malloc(n + 1);
+    memcpy(out, s, n + 1);
+    return out;
+}
+
+static void queue_push(payload_queue *q, grpcdc_bytes msg) {
+    if (q->count == q->cap) {
+        q->cap = q->cap ? q->cap * 2 : 8;
+        q->items = (grpcdc_bytes *)realloc(q->items, sizeof(grpcdc_bytes) * q->cap);
+    }
+    q->items[q->count++] = msg;
+}
+
+static bool queue_pop(payload_queue *q, grpcdc_bytes *out) {
+    if (q->count == 0) return false;
+    *out = q->items[0];
+    memmove(q->items, q->items + 1, sizeof(grpcdc_bytes) * (q->count - 1));
+    q->count--;
+    return true;
+}
+
+static void queue_free(payload_queue *q) {
+    for (size_t i = 0; i < q->count; i++) grpcdc_bytes_free(&q->items[i]);
+    free(q->items);
+}
+
+static pending_call *find_pending(grpcdc_connect_server *cs, uint32_t stream) {
+    for (pending_call *c = cs->pending_head; c; c = c->next)
+        if (c->stream == stream) return c;
+    return NULL;
+}
+
+static void free_call(pending_call *c) {
+    free(c->path);
+    for (size_t i = 0; i < c->metadata_count; i++) {
+        free((void *)c->metadata[i].key);
+        free((void *)c->metadata[i].value);
+    }
+    free(c->metadata);
+    queue_free(&c->queue);
+    free(c);
+}
+
+/* ---- minimal JSON for headers/end payloads ----
+   Flat object: string keys, string or string-array values. */
+
+typedef struct {
+    const char *s;
+    size_t pos;
+    size_t len;
+} json_cursor;
+
+static void json_skip_ws(json_cursor *c) {
+    while (c->pos < c->len) {
+        char ch = c->s[c->pos];
+        if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') c->pos++;
+        else break;
+    }
+}
+
+static bool json_parse_string(json_cursor *c, char **out) {
+    if (c->pos >= c->len || c->s[c->pos] != '"') return false;
+    c->pos++;
+    size_t cap = 32, n = 0;
+    char *buf = (char *)malloc(cap);
+    while (c->pos < c->len) {
+        char ch = c->s[c->pos++];
+        if (ch == '"') {
+            buf[n] = '\0';
+            *out = buf;
+            return true;
+        }
+        if (ch == '\\' && c->pos < c->len) {
+            char esc = c->s[c->pos++];
+            switch (esc) {
+                case 'n': ch = '\n'; break;
+                case 't': ch = '\t'; break;
+                case 'r': ch = '\r'; break;
+                case 'b': ch = '\b'; break;
+                case 'f': ch = '\f'; break;
+                case 'u': {
+                    if (c->pos + 4 <= c->len) {
+                        unsigned cp = 0;
+                        for (int i = 0; i < 4; i++) {
+                            char h = c->s[c->pos++];
+                            cp <<= 4;
+                            if (h >= '0' && h <= '9') cp |= (unsigned)(h - '0');
+                            else if (h >= 'a' && h <= 'f') cp |= (unsigned)(h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F') cp |= (unsigned)(h - 'A' + 10);
+                        }
+                        /* BMP only; emits UTF-8. */
+                        if (cp < 0x80) {
+                            if (n + 1 >= cap) { cap *= 2; buf = (char *)realloc(buf, cap); }
+                            buf[n++] = (char)cp;
+                        } else if (cp < 0x800) {
+                            if (n + 2 >= cap) { cap *= 2; buf = (char *)realloc(buf, cap); }
+                            buf[n++] = (char)(0xC0 | (cp >> 6));
+                            buf[n++] = (char)(0x80 | (cp & 0x3F));
+                        } else {
+                            if (n + 3 >= cap) { cap *= 2; buf = (char *)realloc(buf, cap); }
+                            buf[n++] = (char)(0xE0 | (cp >> 12));
+                            buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                            buf[n++] = (char)(0x80 | (cp & 0x3F));
+                        }
+                        continue;
+                    }
+                    ch = '?';
+                    break;
+                }
+                default: ch = esc; break;
+            }
+        }
+        if (n + 1 >= cap) { cap *= 2; buf = (char *)realloc(buf, cap); }
+        buf[n++] = ch;
+    }
+    free(buf);
+    return false;
+}
+
+/* Parse one flat headers object: fills path (or NULL) and
+   metadata (first value per key). Returns false on garbage. */
+static bool parse_headers_json(const uint8_t *payload, size_t len,
+                               char **path_out, grpcdc_kv **md_out,
+                               size_t *md_count_out) {
+    json_cursor c = {(const char *)payload, 0, len};
+    *path_out = NULL;
+    *md_out = NULL;
+    *md_count_out = 0;
+    json_skip_ws(&c);
+    if (c.pos >= c.len || c.s[c.pos] != '{') return false;
+    c.pos++;
+    grpcdc_kv *md = NULL;
+    size_t md_count = 0, md_cap = 0;
+    json_skip_ws(&c);
+    if (c.pos < c.len && c.s[c.pos] == '}') { c.pos++; return true; }
+    while (c.pos < c.len) {
+        json_skip_ws(&c);
+        char *key = NULL;
+        if (!json_parse_string(&c, &key)) goto fail;
+        json_skip_ws(&c);
+        if (c.pos >= c.len || c.s[c.pos] != ':') { free(key); goto fail; }
+        c.pos++;
+        json_skip_ws(&c);
+        char *value = NULL;
+        if (c.pos < c.len && c.s[c.pos] == '[') {
+            c.pos++;
+            json_skip_ws(&c);
+            if (c.pos < c.len && c.s[c.pos] == '"') {
+                if (!json_parse_string(&c, &value)) { free(key); goto fail; }
+            }
+            /* Skip the rest of the array. */
+            int depth = 1;
+            bool in_str = false;
+            while (c.pos < c.len && depth > 0) {
+                char ch = c.s[c.pos++];
+                if (in_str) {
+                    if (ch == '\\') c.pos++;
+                    else if (ch == '"') in_str = false;
+                } else if (ch == '"') in_str = true;
+                else if (ch == '[') depth++;
+                else if (ch == ']') depth--;
+            }
+        } else if (c.pos < c.len && c.s[c.pos] == '"') {
+            if (!json_parse_string(&c, &value)) { free(key); goto fail; }
+        } else {
+            /* Skip scalar. */
+            while (c.pos < c.len && c.s[c.pos] != ',' && c.s[c.pos] != '}') c.pos++;
+            value = dup_str("");
+        }
+        if (strcmp(key, ":path") == 0) {
+            free(*path_out);
+            *path_out = value;
+            free(key);
+        } else {
+            if (md_count == md_cap) {
+                md_cap = md_cap ? md_cap * 2 : 8;
+                md = (grpcdc_kv *)realloc(md, sizeof(grpcdc_kv) * md_cap);
+            }
+            md[md_count].key = key;
+            md[md_count].value = value;
+            md_count++;
+        }
+        json_skip_ws(&c);
+        if (c.pos < c.len && c.s[c.pos] == ',') { c.pos++; continue; }
+        if (c.pos < c.len && c.s[c.pos] == '}') { c.pos++; break; }
+        goto fail;
+    }
+    *md_out = md;
+    *md_count_out = md_count;
+    return true;
+fail:
+    free(*path_out);
+    *path_out = NULL;
+    for (size_t i = 0; i < md_count; i++) {
+        free((void *)md[i].key);
+        free((void *)md[i].value);
+    }
+    free(md);
+    return false;
+}
+
+static void json_escape(char *out, size_t cap, const char *s) {
+    size_t n = 0;
+    for (const char *p = s; *p && n + 7 < cap; p++) {
+        unsigned char ch = (unsigned char)*p;
+        const char *rep = NULL;
+        char ubuf[8];
+        switch (ch) {
+            case '"': rep = "\\\""; break;
+            case '\\': rep = "\\\\"; break;
+            case '\n': rep = "\\n"; break;
+            case '\r': rep = "\\r"; break;
+            case '\t': rep = "\\t"; break;
+            default:
+                if (ch < 0x20) {
+                    snprintf(ubuf, sizeof(ubuf), "\\u%04x", ch);
+                    rep = ubuf;
+                }
+                break;
+        }
+        if (rep) {
+            size_t rl = strlen(rep);
+            memcpy(out + n, rep, rl);
+            n += rl;
+        } else {
+            out[n++] = (char)ch;
+        }
+    }
+    out[n] = '\0';
+}
+
+/* ---- mux frame IO ---- */
+
+static int64_t mux_write(grpcdc_connect_server *cs, const char *what,
+                         int64_t (*call)(void *ctx, uint8_t *buf, size_t cap),
+                         void *ctx, uint8_t **out, size_t *out_len) {
+    size_t size = 64 * 1024;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        uint8_t *buf = (uint8_t *)malloc(size);
+        int64_t rc = call(ctx, buf, size);
+        if (rc == -2) {
+            free(buf);
+            size = 16 * 1024 * 1024;
+            continue;
+        }
+        if (rc < 0) {
+            free(buf);
+            return -1;
+        }
+        *out = buf;
+        *out_len = (size_t)rc;
+        (void)what;
+        (void)cs;
+        return rc;
+    }
+    return -1;
+}
+
+typedef struct {
+    dc_connect_mux_t *mux;
+    uint32_t stream;
+    const uint8_t *payload;
+    size_t payload_len;
+    const char *text;
+} frame_ctx;
+
+static int64_t call_data(void *vctx, uint8_t *buf, size_t cap) {
+    frame_ctx *ctx = (frame_ctx *)vctx;
+    return dc_connect_mux_data(ctx->mux, ctx->stream, ctx->payload,
+                               ctx->payload_len, buf, cap);
+}
+
+static int64_t call_end(void *vctx, uint8_t *buf, size_t cap) {
+    frame_ctx *ctx = (frame_ctx *)vctx;
+    return dc_connect_mux_end(ctx->mux, ctx->stream, ctx->text, buf, cap);
+}
+
+static bool mux_send_frame(grpcdc_connect_server *cs, int64_t (*call)(void *, uint8_t *, size_t), frame_ctx *ctx) {
+    uint8_t *frame = NULL;
+    size_t frame_len = 0;
+    if (mux_write(cs, "frame", call, ctx, &frame, &frame_len) < 0) return false;
+    int rc = cs->transport->send(cs->transport->ctx, frame, frame_len);
+    free(frame);
+    return rc == 0;
+}
+
+/* Feed one mux frame's event into the pending/active queues. */
+static void handle_event(grpcdc_connect_server *cs, uint8_t kind,
+                         uint32_t stream, grpcdc_bytes payload) {
+    if (kind == EV_HEADERS) {
+        pending_call *call = (pending_call *)calloc(1, sizeof(pending_call));
+        call->stream = stream;
+        if (!parse_headers_json(payload.data, payload.len, &call->path,
+                                &call->metadata, &call->metadata_count)) {
+            call->path = NULL;
+        }
+        grpcdc_bytes_free(&payload);
+        if (cs->pending_tail) cs->pending_tail->next = call;
+        else cs->pending_head = call;
+        cs->pending_tail = call;
+        return;
+    }
+    pending_call *target = NULL;
+    if (cs->active && cs->active->stream == stream) target = cs->active;
+    else target = find_pending(cs, stream);
+    if (!target) {
+        grpcdc_bytes_free(&payload);
+        return;
+    }
+    if (kind == EV_DATA) {
+        queue_push(&target->queue, payload);
+    } else if (kind == EV_END) {
+        target->queue.half_closed = true;
+        grpcdc_bytes_free(&payload);
+    } else if (kind == EV_RESET) {
+        target->queue.reset = true;
+        target->queue.half_closed = true;
+        grpcdc_bytes_free(&payload);
+    } else {
+        grpcdc_bytes_free(&payload);
+    }
+}
+
+static bool pump_one(grpcdc_connect_server *cs) {
+    uint8_t *raw = NULL;
+    size_t raw_len = 0;
+    if (cs->transport->recv(cs->transport->ctx, &raw, &raw_len) != 0)
+        return false;
+    uint32_t stream = 0;
+    uint8_t kind = 0;
+    size_t cap = 64 * 1024;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    int64_t rc = dc_connect_mux_on_message(cs->mux, raw, raw_len, &stream,
+                                           &kind, buf, cap);
+    if (rc == -2) {
+        free(buf);
+        cap = 16 * 1024 * 1024;
+        buf = (uint8_t *)malloc(cap);
+        rc = dc_connect_mux_on_message(cs->mux, raw, raw_len, &stream,
+                                       &kind, buf, cap);
+    }
+    free(raw);
+    if (rc < 0) {
+        free(buf);
+        return true; /* malformed frame: drop, keep serving */
+    }
+    grpcdc_bytes payload = {buf, (size_t)rc};
+    handle_event(cs, kind, stream, payload);
+    return true;
+}
+
+/* recv_fn for the active call: drain its queue, pumping
+   the mux transport until a message for it arrives. */
+static int connect_recv(void *vctx, grpcdc_bytes *out) {
+    grpcdc_connect_server *cs = (grpcdc_connect_server *)vctx;
+    pending_call *call = cs->active;
+    while (1) {
+        if (queue_pop(&call->queue, out)) return 1;
+        if (call->queue.half_closed) return 0;
+        if (!pump_one(cs)) {
+            call->queue.half_closed = true;
+            return 0;
+        }
+    }
+}
+
+static grpcdc_status connect_send(void *vctx, const uint8_t *msg, size_t len) {
+    grpcdc_connect_server *cs = (grpcdc_connect_server *)vctx;
+    frame_ctx ctx = {cs->mux, cs->active->stream, msg, len, NULL};
+    if (!mux_send_frame(cs, call_data, &ctx))
+        return grpcdc_status_make(GRPCDC_UNAVAILABLE, "transport send failed");
+    return grpcdc_ok();
+}
+
+static void run_pending_call(grpcdc_connect_server *cs, pending_call *call) {
+    cs->active = call;
+    grpcdc_status st = grpcdc_server_dispatch_connect(
+        cs->server, call->path ? call->path : "", call->metadata,
+        call->metadata_count, connect_recv, connect_send, cs);
+    cs->active = NULL;
+    char end_json[1024];
+    if (st.code == 0) {
+        snprintf(end_json, sizeof(end_json), "{}");
+    } else {
+        char escaped[768];
+        json_escape(escaped, sizeof(escaped), st.message);
+        snprintf(end_json, sizeof(end_json),
+                 "{\"error\":{\"code\":\"%s\",\"message\":\"%s\"}}",
+                 dc_connect_code_string((uint8_t)st.code), escaped);
+    }
+    frame_ctx ctx = {cs->mux, call->stream, NULL, 0, end_json};
+    mux_send_frame(cs, call_end, &ctx);
+}
+
+grpcdc_connect_server *grpcdc_connect_server_new(grpcdc_server *server,
+                                                 grpcdc_transport *transport) {
+    grpcdc_connect_server *cs =
+        (grpcdc_connect_server *)calloc(1, sizeof(grpcdc_connect_server));
+    cs->server = server;
+    cs->transport = transport;
+    cs->mux = dc_connect_mux_new(0);
+    return cs;
+}
+
+void grpcdc_connect_server_free(grpcdc_connect_server *cs) {
+    if (!cs) return;
+    pending_call *call = cs->pending_head;
+    while (call) {
+        pending_call *next = call->next;
+        free_call(call);
+        call = next;
+    }
+    if (cs->mux) dc_connect_mux_free(cs->mux);
+    free(cs);
+}
+
+grpcdc_status grpcdc_connect_server_serve(grpcdc_connect_server *cs) {
+    if (!cs->mux) return grpcdc_status_make(GRPCDC_INTERNAL, "dc_connect mux failed");
+    while (1) {
+        if (cs->pending_head) {
+            pending_call *call = cs->pending_head;
+            int kind = grpcdc_server_method_kind(
+                cs->server, call->path ? call->path : "");
+            /* Unary/server-streaming dispatch once the
+               request is buffered (half-close seen), like
+               the grpc-dc serve loop; streaming kinds
+               dispatch immediately and pump via recv. */
+            if ((kind == 0 || kind == 1) && !call->queue.half_closed &&
+                !call->queue.reset) {
+                if (!pump_one(cs)) break;
+                continue;
+            }
+            cs->pending_head = call->next;
+            if (!cs->pending_head) cs->pending_tail = NULL;
+            call->next = NULL;
+            run_pending_call(cs, call);
+            free_call(call);
+            continue;
+        }
+        if (!pump_one(cs)) break;
+    }
+    return grpcdc_ok();
 }
 GRPC_RUNTIME_EOF
 )
@@ -2399,4 +3047,6 @@ GRPC_RUNTIME_EOF
    (cons "grpcdc/memory_transport.h" c-memory-header)
    (cons "grpcdc/sidecar_transport.h" c-sidecar-header)
    (cons "grpcdc/sidecar_transport.c" c-sidecar-body)
-   (cons "grpcdc/memory_transport.c" c-memory-body)))
+   (cons "grpcdc/memory_transport.c" c-memory-body)
+   (cons "grpcdc/connect_server.h" c-connect-header)
+   (cons "grpcdc/connect_server.c" c-connect-body)))

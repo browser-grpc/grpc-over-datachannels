@@ -1129,6 +1129,13 @@ typedef struct {
     bool half_closed;
     bool struct_codec;
     grpcdc_trace_context trace;
+    /* Connect mux mode (grpcdc_server_dispatch_connect):
+       raw message IO instead of framed transport IO, and
+       the terminal status captured for the caller. */
+    grpcdc_connect_recv_fn connect_recv;
+    grpcdc_connect_send_fn connect_send;
+    void *connect_ctx;
+    grpcdc_status connect_status;
 } server_stream_state;
 
 struct grpcdc_server_stream {
@@ -1144,6 +1151,7 @@ struct grpcdc_server_stream {
    (the serve loop is single-stream). Transports without recv_until
    cannot poll and keep the old best-effort behavior. */
 static void server_poll_cancelled(server_stream_state *ss) {
+    if (ss->connect_send) return;
     if (ss->cancelled || !ss->transport->recv_until) return;
     while (1) {
         uint8_t *raw = NULL;
@@ -1192,6 +1200,17 @@ int grpcdc_server_stream_cancelled(grpcdc_server_stream *s) {
 
 static grpcdc_status server_send_frame(server_stream_state *ss, uint8_t type,
                                        const uint8_t *payload, size_t len) {
+    if (ss->connect_send) {
+        if (type != GRPCDC_FRAME_DATA) return grpcdc_ok();
+        size_t offset = 0;
+        grpcdc_bytes msg;
+        grpcdc_status dst =
+            grpcdc_decode_data_message(payload, len, &offset, &msg);
+        if (!grpcdc_status_is_ok(dst)) return dst;
+        grpcdc_status sst = ss->connect_send(ss->connect_ctx, msg.data, msg.len);
+        grpcdc_bytes_free(&msg);
+        return sst;
+    }
     server_poll_cancelled(ss);
     if (ss->cancelled)
         return grpcdc_status_make(GRPCDC_CANCELLED, "call cancelled");
@@ -1206,6 +1225,10 @@ static grpcdc_status server_send_frame(server_stream_state *ss, uint8_t type,
 }
 
 static grpcdc_status server_send_headers(server_stream_state *ss) {
+    if (ss->connect_send) {
+        ss->headers_sent = true;
+        return grpcdc_ok();
+    }
     if (ss->headers_sent) return grpcdc_ok();
     server_poll_cancelled(ss);
     if (ss->cancelled)
@@ -1244,6 +1267,10 @@ void grpcdc_server_stream_set_trailer(grpcdc_server_stream *s,
 
 static grpcdc_status server_send_trailers(server_stream_state *ss,
                                           grpcdc_status status) {
+    if (ss->connect_send) {
+        ss->connect_status = status;
+        return grpcdc_ok();
+    }
     if (ss->resp_trailers_count > 0 && status.trailers_count == 0) {
         size_t n = ss->resp_trailers_count;
         if (n > 8) n = 8;
@@ -1289,6 +1316,22 @@ void grpcdc_server_stream_metadata(grpcdc_server_stream *s,
    serve loop is single-stream). Returns 0 when the transport
    closed. */
 static int server_poll_live(server_stream_state *ss) {
+    if (ss->connect_send) {
+        grpcdc_bytes msg;
+        int rc = ss->connect_recv(ss->connect_ctx, &msg);
+        if (rc == 1) {
+            ss->requests = (grpcdc_bytes *)realloc(
+                ss->requests, sizeof(grpcdc_bytes) * (ss->request_count + 1));
+            ss->requests[ss->request_count++] = msg;
+            return 1;
+        }
+        if (rc == 0) {
+            ss->half_closed = true;
+            return 1;
+        }
+        ss->cancelled = true;
+        return 1;
+    }
     uint8_t *raw = NULL;
     size_t raw_len = 0;
     if (ss->transport->recv(ss->transport->ctx, &raw, &raw_len) != 0)
@@ -1532,6 +1575,58 @@ static void server_free_stream_state(server_stream_state *done) {
     free(done->resp_trailers);
     free(done->path);
     free(done);
+}
+
+int grpcdc_server_method_kind(grpcdc_server *srv, const char *path) {
+    const server_method_entry *method = server_find(srv, path);
+    return method ? method->desc->kind : -1;
+}
+
+grpcdc_status grpcdc_server_dispatch_connect(
+    grpcdc_server *srv, const char *path, const grpcdc_kv *md,
+    size_t md_count, grpcdc_connect_recv_fn recv_fn,
+    grpcdc_connect_send_fn send_fn, void *io_ctx) {
+    const server_method_entry *method = server_find(srv, path);
+    if (!method)
+        return grpcdc_status_make(GRPCDC_UNIMPLEMENTED, "unknown method");
+    server_stream_state *ss =
+        (server_stream_state *)calloc(1, sizeof(server_stream_state));
+    ss->method = method;
+    ss->path = dup_range((const uint8_t *)path, strlen(path));
+    if (md_count > 0) {
+        ss->metadata =
+            (grpcdc_kv *)malloc(sizeof(grpcdc_kv) * md_count);
+        ss->metadata_count = md_count;
+        for (size_t i = 0; i < md_count; i++) {
+            ss->metadata[i].key =
+                dup_range((const uint8_t *)md[i].key, strlen(md[i].key));
+            ss->metadata[i].value =
+                dup_range((const uint8_t *)md[i].value, strlen(md[i].value));
+        }
+    }
+    ss->connect_recv = recv_fn;
+    ss->connect_send = send_fn;
+    ss->connect_ctx = io_ctx;
+    ss->connect_status = grpcdc_ok();
+    /* Unary and server-streaming handlers expect their
+       request pre-buffered (the grpc-dc serve loop
+       buffers until half-close before dispatching), so
+       drain the stream first; streaming kinds recv
+       dynamically through server_poll_live instead. */
+    if (method->desc->kind == 0 || method->desc->kind == 1) {
+        while (1) {
+            grpcdc_bytes msg;
+            int rc = recv_fn(io_ctx, &msg);
+            if (rc != 1) break;
+            ss->requests = (grpcdc_bytes *)realloc(
+                ss->requests, sizeof(grpcdc_bytes) * (ss->request_count + 1));
+            ss->requests[ss->request_count++] = msg;
+        }
+    }
+    server_dispatch(srv, ss);
+    grpcdc_status st = ss->connect_status;
+    server_free_stream_state(ss);
+    return st;
 }
 
 grpcdc_status grpcdc_server_serve(grpcdc_server *srv,
