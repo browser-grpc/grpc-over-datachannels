@@ -1975,6 +1975,9 @@ GRPC_RUNTIME_EOF
 
 namespace Grpcdc;
 
+require_once __DIR__ . "/endpoint.php";
+require_once __DIR__ . "/server.php";
+
 use FFI;
 
 final class ConnectMuxException extends \RuntimeException {}
