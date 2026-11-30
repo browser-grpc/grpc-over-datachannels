@@ -66,6 +66,7 @@ class ConnectMux(clientSide: Boolean) : AutoCloseable {
         if (handle == 0L) throw ConnectMuxException("dc_connect_mux_new failed")
     }
 
+    @Synchronized
     override fun close() {
         if (handle != 0L) {
             nativeFree(handle)
@@ -73,7 +74,7 @@ class ConnectMux(clientSide: Boolean) : AutoCloseable {
         }
     }
 
-    fun openStream(headersJson: String): OpenResult {
+    @Synchronized fun openStream(headersJson: String): OpenResult {
         val frame = nativeOpenStream(handle, headersJson)
             ?: throw ConnectMuxException("dc_connect_mux_open_stream failed")
         val stream = ((frame[0].toInt() and 0xff) shl 24) or
@@ -83,27 +84,27 @@ class ConnectMux(clientSide: Boolean) : AutoCloseable {
         return OpenResult(stream, frame)
     }
 
-    fun data(stream: Int, payload: ByteArray): ByteArray =
+    @Synchronized fun data(stream: Int, payload: ByteArray): ByteArray =
         nativeData(handle, stream, payload)
             ?: throw ConnectMuxException("dc_connect_mux_data failed")
 
-    fun halfClose(stream: Int): ByteArray =
+    @Synchronized fun halfClose(stream: Int): ByteArray =
         nativeHalfClose(handle, stream)
             ?: throw ConnectMuxException("dc_connect_mux_half_close failed")
 
-    fun end(stream: Int, endJson: String): ByteArray =
+    @Synchronized fun end(stream: Int, endJson: String): ByteArray =
         nativeEnd(handle, stream, endJson)
             ?: throw ConnectMuxException("dc_connect_mux_end failed")
 
-    fun reset(stream: Int, code: Int, message: String): ByteArray =
+    @Synchronized fun reset(stream: Int, code: Int, message: String): ByteArray =
         nativeReset(handle, stream, code, message)
             ?: throw ConnectMuxException("dc_connect_mux_reset failed")
 
-    fun onClose(): IntArray =
+    @Synchronized fun onClose(): IntArray =
         nativeOnClose(handle)
             ?: throw ConnectMuxException("dc_connect_mux_on_close failed")
 
-    fun onMessage(frame: ByteArray): Event {
+    @Synchronized fun onMessage(frame: ByteArray): Event {
         val streamKind = IntArray(2)
         val payload = nativeOnMessage(handle, frame, streamKind)
             ?: throw ConnectMuxException("dc_connect_mux_on_message failed")
