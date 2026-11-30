@@ -167,8 +167,24 @@ Posted:
   I need?' guide. Happy to be told what would make this
   more useful to connect-bidi-web specifically."
 
-Drafted batch 4 (discussions sweep 2026-11-27 — not posted;
-posting recommendation at the end):
+- 2026-11-30 batch 4 tier 2 (posted 2026-11-30, all three
+  the same day on the user's explicit exception to the
+  spacing plan below — several-days gap after the #669
+  follow-up and one-post-per-repo-per-day both waived):
+  grpc/grpc-web discussion #1513 "Streaming support over
+  HTTP3/QUIC"
+  https://github.com/grpc/grpc-web/discussions/1513#discussioncomment-20025631
+  grpc/grpc-web discussion #1409 "Server-side streaming
+  support clarification"
+  https://github.com/grpc/grpc-web/discussions/1409#discussioncomment-20025643
+  connectrpc/connect-es discussion #1594 "GRPC over
+  HTTP3 via Connect"
+  https://github.com/connectrpc/connect-es/discussions/1594#discussioncomment-20025648
+  (texts as drafted below)
+
+Drafted batch 4 (discussions sweep 2026-11-27; posting
+recommendation at the end; tier 2 posted 2026-11-30 — see
+Posted above):
 
 - #1520 "What is the best way to handle errors in gRPC-Web?"
   (posted 2026-11-27)
@@ -200,6 +216,8 @@ posting recommendation at the end):
 
 - #1513 "Streaming support over HTTP3/QUIC"
   https://github.com/grpc/grpc-web/discussions/1513
+  (posted 2026-11-30:
+  https://github.com/grpc/grpc-web/discussions/1513#discussioncomment-20025631)
   Draft: "Adding to the maintainer's answer (transport-
   agnostic via Envoy): at a 30ms RTT, HTTP/3 mainly buys
   you loss behavior, not base latency — QUIC removes TCP
@@ -217,6 +235,8 @@ posting recommendation at the end):
 
 - #1409 "Server-side streaming support clarification"
   https://github.com/grpc/grpc-web/discussions/1409
+  (posted 2026-11-30:
+  https://github.com/grpc/grpc-web/discussions/1409#discussioncomment-20025643)
   Draft: "The limitation you hit in the docs is a
   client-side parsing constraint, not a protocol one.
   grpcwebtext (base64) exists because an XHR client can
@@ -286,6 +306,8 @@ posting recommendation at the end):
 
 - #1594 "GRPC over HTTP3 via Connect"
   https://github.com/connectrpc/connect-es/discussions/1594
+  (posted 2026-11-30:
+  https://github.com/connectrpc/connect-es/discussions/1594#discussioncomment-20025648)
   Draft: "Short answer: not today, and the blocker is the
   browser platform rather than Connect. Connect-ES runs on
   fetch, and browsers expose no HTTP/3 API to page code —
