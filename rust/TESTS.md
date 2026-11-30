@@ -16,7 +16,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`mod.rs`](tests/bdd_scenarios/mod.rs) — Generated suite/example
 - [`bdd_schemas.rs`](tests/bdd_schemas.rs) — BDD scenario suite (generated)
 - [`mod.rs`](tests/bdd_schemas/mod.rs) — Generated suite/example
-- [`connect_server.rs`](tests/connect_server.rs) — Generated suite/example
+- [`connect_server_generated.rs`](tests/connect_server_generated.rs) — Generated suite/example
 - [`deadline.rs`](tests/deadline.rs) — Deadline propagation and enforcement
 - [`dynamic.rs`](tests/dynamic.rs) — Generated suite/example
 - [`echo_e2e.rs`](tests/echo_e2e.rs) — Echo: all four call shapes

@@ -23,7 +23,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`TestCodec.swift`](tests/TestCodec.swift) — Wire codec vectors
 - [`TestConnectMux.swift`](tests/TestConnectMux.swift) — Generated suite/example
 - [`TestConnectMuxParity.swift`](tests/TestConnectMuxParity.swift) — Generated suite/example
-- [`TestConnectServer.swift`](tests/TestConnectServer.swift) — Generated suite/example
+- [`TestConnectServerGenerated.swift`](tests/TestConnectServerGenerated.swift) — Generated suite/example
 - [`TestDeadline.swift`](tests/TestDeadline.swift) — Deadline propagation and enforcement
 - [`TestDynamic.swift`](tests/TestDynamic.swift) — Generated suite/example
 - [`TestEcho.swift`](tests/TestEcho.swift) — Echo: all four call shapes
