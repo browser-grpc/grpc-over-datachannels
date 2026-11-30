@@ -96,7 +96,11 @@ run_lang_image eventbus docker/eventbus-ci.Dockerfile grpc-dc-e2e-eventbus
 # dc-connect: pure Rust core — unit tests in a stock rust
 # image (no Dockerfile in the export by design).
 echo "== release-e2e: dc-connect (cargo test)"
-docker run --rm -v "$ROOT/release/dc-connect":/src -w /src rust:1-bookworm   cargo test --manifest-path crates/dc-connect/Cargo.toml
+DC_TMP="$(mktemp -d)"
+cp -r "$ROOT/release/dc-connect/." "$DC_TMP/"
+docker run --rm -v "$DC_TMP":/src -w /src rust:1-bookworm \
+  cargo test --manifest-path crates/dc-connect/Cargo.toml
+rm -rf "$DC_TMP"
 
 # connect-gateway depends on the release's dc-connect
 # crate, so before it exists on crates.io the Docker
