@@ -140,8 +140,10 @@ Posted:
   connection lifecycle are the real work."
 
 - 2026-11-29 follow-up on connectrpc/connect-es issue #669
-  (v0.50.0 shipped the thing: WebRTC version of
-  connect-bidi-web, differential-tested). Draft:
+  (posted 2026-11-29; v0.50.0 shipped the thing: WebRTC
+  version of connect-bidi-web, differential-tested)
+  https://github.com/connectrpc/connect-es/issues/669#issuecomment-7267077163
+  Text:
   "Following up with a shipped version of this: as of
   v0.50.0, grpc-over-datachannels includes a Connect
   envelope transport over WebRTC DataChannels
