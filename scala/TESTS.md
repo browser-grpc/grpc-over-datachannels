@@ -24,6 +24,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`TestCodec.scala`](tests/TestCodec.scala) — Wire codec vectors
 - [`TestConnectMux.scala`](tests/TestConnectMux.scala) — Generated suite/example
 - [`TestConnectMuxParity.scala`](tests/TestConnectMuxParity.scala) — Generated suite/example
+- [`TestConnectServer.scala`](tests/TestConnectServer.scala) — Generated suite/example
 - [`TestDeadline.scala`](tests/TestDeadline.scala) — Deadline propagation and enforcement
 - [`TestDynamic.scala`](tests/TestDynamic.scala) — Generated suite/example
 - [`TestEcho.scala`](tests/TestEcho.scala) — Echo: all four call shapes

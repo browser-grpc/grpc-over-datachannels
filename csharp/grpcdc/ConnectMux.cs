@@ -87,6 +87,7 @@ public sealed class ConnectMux : IDisposable
     private static extern ushort dc_connect_code_http_status(byte code);
 
     private IntPtr _handle;
+    private readonly object _lock = new object();
 
     public ConnectMux(bool clientSide = true)
     {
@@ -99,10 +100,13 @@ public sealed class ConnectMux : IDisposable
 
     public void Dispose()
     {
-        if (_handle != IntPtr.Zero)
+        lock (_lock)
         {
-            dc_connect_mux_free(_handle);
-            _handle = IntPtr.Zero;
+            if (_handle != IntPtr.Zero)
+            {
+                dc_connect_mux_free(_handle);
+                _handle = IntPtr.Zero;
+            }
         }
     }
 
@@ -143,40 +147,60 @@ public sealed class ConnectMux : IDisposable
         if (metadata != null) doc["metadata"] = metadata;
         var raw = Utf8Z(JsonSerializer.Serialize(doc));
         uint stream = 0;
-        var frame = WriteCall("open_stream", (buf, cap) =>
-            dc_connect_mux_open_stream(_handle, raw, out stream, buf, cap));
+        byte[] frame;
+        lock (_lock)
+        {
+            frame = WriteCall("open_stream", (buf, cap) =>
+                dc_connect_mux_open_stream(_handle, raw, out stream, buf, cap));
+        }
         return (stream, frame);
     }
 
     public byte[] Data(uint stream, byte[] payload)
     {
-        return WriteCall("data", (buf, cap) =>
-            dc_connect_mux_data(_handle, stream, payload, (UIntPtr)payload.Length, buf, cap));
+        lock (_lock)
+        {
+            return WriteCall("data", (buf, cap) =>
+                dc_connect_mux_data(_handle, stream, payload, (UIntPtr)payload.Length, buf, cap));
+        }
     }
 
     public byte[] HalfClose(uint stream)
     {
-        return WriteCall("half_close", (buf, cap) =>
-            dc_connect_mux_half_close(_handle, stream, buf, cap));
+        lock (_lock)
+        {
+            return WriteCall("half_close", (buf, cap) =>
+                dc_connect_mux_half_close(_handle, stream, buf, cap));
+        }
     }
 
     public byte[] End(uint stream, string endJson = "{}")
     {
         var raw = Utf8Z(endJson);
-        return WriteCall("end", (buf, cap) =>
-            dc_connect_mux_end(_handle, stream, raw, buf, cap));
+        lock (_lock)
+        {
+            return WriteCall("end", (buf, cap) =>
+                dc_connect_mux_end(_handle, stream, raw, buf, cap));
+        }
     }
 
     public byte[] Reset(uint stream, int code, string message)
     {
-        return WriteCall("reset", (buf, cap) =>
-            dc_connect_mux_reset(_handle, stream, (byte)code, Utf8Z(message), buf, cap));
+        lock (_lock)
+        {
+            return WriteCall("reset", (buf, cap) =>
+                dc_connect_mux_reset(_handle, stream, (byte)code, Utf8Z(message), buf, cap));
+        }
     }
 
     public uint[] OnClose()
     {
         var ids = new uint[1024];
-        var n = dc_connect_mux_on_close(_handle, ids, (UIntPtr)ids.Length);
+        long n;
+        lock (_lock)
+        {
+            n = dc_connect_mux_on_close(_handle, ids, (UIntPtr)ids.Length);
+        }
         if (n < 0)
         {
             throw new ConnectMuxException($"dc_connect on_close failed: {n}");
@@ -188,9 +212,13 @@ public sealed class ConnectMux : IDisposable
     {
         uint stream = 0;
         byte kind = 0;
-        var payload = WriteCall("on_message", (buf, cap) =>
-            dc_connect_mux_on_message(
-                _handle, frame, (UIntPtr)frame.Length, out stream, out kind, buf, cap));
+        byte[] payload;
+        lock (_lock)
+        {
+            payload = WriteCall("on_message", (buf, cap) =>
+                dc_connect_mux_on_message(
+                    _handle, frame, (UIntPtr)frame.Length, out stream, out kind, buf, cap));
+        }
         var kinds = new Dictionary<int, string>
         {
             [1] = "headers", [2] = "data", [3] = "end", [4] = "reset", [5] = "unknown",
