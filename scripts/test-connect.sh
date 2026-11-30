@@ -44,6 +44,7 @@ leg js-connect bash -c "cd js && node --test test/connectdc.test.js test/connect
 leg js-differential bash -c "ELIZA_ORACLE_BIN=/tmp/eliza-oracle CONNECT_GATEWAY_BIN='$GW' ELIZA_ES_ORACLE='$ROOT/oracle/connect-eliza-es/server.mjs' node --test js/test/connectmux.test.js"
 leg js-wasm bash -c "rm -rf browser-test/dc_connect_gen && mkdir -p browser-test/dc_connect_gen && wasm-bindgen --target web --out-dir browser-test/dc_connect_gen crates/dc-connect-wasm/target/wasm32-unknown-unknown/release/dc_connect_wasm.wasm && node --test js/test/connectwasm.test.js js/test/connectwasm_parity.test.js"
 leg go-parity bash -c "cd go && CGO_LDFLAGS='-L$ROOT/crates/dc-connect-ffi/target/debug' LD_LIBRARY_PATH='$ROOT/crates/dc-connect-ffi/target/debug' go test -tags dc_connect ./connect/ -run 'Parity|TestMux|TestCode'"
+leg go-reversed bash -c "cd go && CGO_LDFLAGS='-L$ROOT/crates/dc-connect-ffi/target/debug' LD_LIBRARY_PATH='$ROOT/crates/dc-connect-ffi/target/debug' go test -tags dc_connect ./connect/ -run 'TestConnectGoClientVsGeneratedServer' -count=1"
 leg python-parity bash -c "GRPC_DC_CONNECT_LIB='$FFI' PYTHONPATH='$ROOT/python' python3 -m unittest python.tests.test_connectmux python.tests.test_connectmux_parity"
 leg ruby-parity bash -c "GRPC_DC_CONNECT_LIB='$FFI' ruby ruby/tests/main.rb TestConnectMuxParity"
 leg php-parity bash -c "GRPC_DC_CONNECT_LIB='$FFI' php -d ffi.enable=1 php/tests/test_connectmux_parity.php"
