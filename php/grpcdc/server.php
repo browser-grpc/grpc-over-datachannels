@@ -12,13 +12,14 @@ require_once __DIR__ . "/wire_gen.php";
 /** Reads request messages of one inbound call. */
 class RequestStream
 {
-    private Endpoint $endpoint;
+    /** @var \Closure(\Closure): void waits until the input may have data */
+    private \Closure $pumpWhile;
     private StreamInput $input;
     public bool $structCodec;
 
-    public function __construct(Endpoint $endpoint, StreamInput $streamInput, bool $structCodec = false)
+    public function __construct(\Closure $pumpWhile, StreamInput $streamInput, bool $structCodec = false)
     {
-        $this->endpoint = $endpoint;
+        $this->pumpWhile = $pumpWhile;
         $this->input = $streamInput;
         $this->structCodec = $structCodec;
     }
@@ -33,7 +34,7 @@ class RequestStream
                     throw new StatusError(Wire::CODE_UNAVAILABLE, "data channel closed");
                 }
                 $input = $this->input;
-                $this->endpoint->pumpWhile(function () use ($input) {
+                ($this->pumpWhile)(function () use ($input) {
                     return $input->hasData() || $input->closedFlag;
                 });
                 continue;
@@ -128,8 +129,21 @@ class Server
     public function serveEndpoint(Endpoint $endpoint): void
     {
         $endpoint->setDispatcher(function (CallContext $ctx, Headers $headers, StreamInput $input, ResponseSink $sink) use ($endpoint) {
-            return $this->dispatch($endpoint, $ctx, $headers, $input, $sink);
+            return $this->dispatchCall($ctx, $headers, $input, $sink, function (\Closure $ready) use ($endpoint) {
+                $endpoint->pumpWhile($ready);
+            });
         });
+    }
+
+    /** Dispatch one call against the registered handler
+     *  table with a caller-supplied response sink and
+     *  input pump. This is the seam generated non-gRPC
+     *  servers (Connect mux) dispatch through, reusing
+     *  the exact handler table this Server serves as
+     *  gRPC-DC (dual registration). */
+    public function dispatchCall(CallContext $ctx, Headers $headers, StreamInput $input, object $sink, \Closure $pumpWhile): ?StatusError
+    {
+        return $this->dispatch($ctx, $headers, $input, $sink, $pumpWhile);
     }
 
     /** Serve until the transport closes. Idle pumps (a
@@ -148,7 +162,7 @@ class Server
         }
     }
 
-    private function dispatch(Endpoint $endpoint, CallContext $ctx, Headers $headers, StreamInput $input, ResponseSink $sink): ?StatusError
+    private function dispatch(CallContext $ctx, Headers $headers, StreamInput $input, object $sink, \Closure $pumpWhile): ?StatusError
     {
         $method = $this->methods[$headers->path] ?? null;
         if ($method === null) {
@@ -169,7 +183,7 @@ class Server
         $ctx->traceContext = $traceCtx;
         $result = null;
         try {
-            ($method->handler)($ctx, new RequestStream($endpoint, $input, $useStruct), $sink);
+            ($method->handler)($ctx, new RequestStream($pumpWhile, $input, $useStruct), $sink);
         } catch (\Throwable $e) {
             $result = Status::toStatus($e);
         }
