@@ -63,11 +63,13 @@ tree_hash() {
   # key fixtures, so the hash is identical for any user.
   { find release/browser-grpc release/kafka-proxy release/kafka-native \
        release/eventbus release/grpc-php release/kafka-php \
-       release/eventbus-php release/examples -type f -readable -print0 \
+       release/eventbus-php release/examples \
+       release/connect-gateway release/dc-connect -type f -readable -print0 \
       | LC_ALL=C sort -z | xargs -0 sha256sum;
     find release/browser-grpc release/kafka-proxy release/kafka-native \
        release/eventbus release/grpc-php release/kafka-php \
-       release/eventbus-php release/examples -type f ! -readable \
+       release/eventbus-php release/examples \
+       release/connect-gateway release/dc-connect -type f ! -readable \
        -exec stat -c '%n %s' {} + | LC_ALL=C sort; } | sha256sum | cut -d' ' -f1
 }
 TREE_HASH="$(tree_hash)"
