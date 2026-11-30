@@ -46,7 +46,7 @@ leg js-wasm bash -c "rm -rf browser-test/dc_connect_gen && mkdir -p browser-test
 leg go-parity bash -c "cd go && CGO_LDFLAGS='-L$ROOT/crates/dc-connect-ffi/target/debug' LD_LIBRARY_PATH='$ROOT/crates/dc-connect-ffi/target/debug' go test -tags dc_connect ./connect/ -run 'Parity|TestMux|TestCode'"
 leg go-reversed bash -c "cd go && CGO_LDFLAGS='-L$ROOT/crates/dc-connect-ffi/target/debug' LD_LIBRARY_PATH='$ROOT/crates/dc-connect-ffi/target/debug' go test -tags dc_connect ./connect/ -run 'TestConnectGoClientVsGeneratedServer' -count=1"
 leg python-parity bash -c "GRPC_DC_CONNECT_LIB='$FFI' PYTHONPATH='$ROOT/python' python3 -m unittest python.tests.test_connectmux python.tests.test_connectmux_parity"
-leg ruby-parity bash -c "GRPC_DC_CONNECT_LIB='$FFI' ruby ruby/tests/main.rb TestConnectMuxParity"
+leg ruby-parity bash -c "GRPC_DC_CONNECT_LIB='$FFI' ruby ruby/tests/main.rb TestConnectMuxParity && GRPC_DC_CONNECT_LIB='$FFI' ruby ruby/tests/main.rb TestConnectServer"
 leg php-parity bash -c "GRPC_DC_CONNECT_LIB='$FFI' php -d ffi.enable=1 php/tests/test_connectmux_parity.php"
 leg dart-parity bash -c "GRPC_DC_CONNECT_LIB='$FFI' dart dart/tests/test_connectmux_parity.dart"
 leg c-parity bash -c "cc -I crates/dc-connect-ffi/include c/tests/test_connectmux_parity.c -L crates/dc-connect-ffi/target/debug -ldc_connect -Wl,-rpath,'$ROOT/crates/dc-connect-ffi/target/debug' -o /tmp/connect_parity_c && /tmp/connect_parity_c"
