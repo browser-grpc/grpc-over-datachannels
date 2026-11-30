@@ -139,6 +139,32 @@ Posted:
   it, the wire piece is the easy half; signaling and
   connection lifecycle are the real work."
 
+- 2026-11-29 follow-up on connectrpc/connect-es issue #669
+  (v0.50.0 shipped the thing: WebRTC version of
+  connect-bidi-web, differential-tested). Draft:
+  "Following up with a shipped version of this: as of
+  v0.50.0, grpc-over-datachannels includes a Connect
+  envelope transport over WebRTC DataChannels
+  (dc-connect mux framing — u32 stream id + Connect
+  envelope per message, headers/end-stream JSON), a Rust
+  gateway that terminates it and forwards to an
+  untouched Connect HTTP backend (your handlers don't
+  change), and an in-process bridge that feeds
+  Connect-style handlers with no HTTP at all
+  (browser-to-browser included). The compatibility bar
+  we held it to was Buf's own implementations: the same
+  connect-es client runs over official HTTP/2 and over
+  the data-channel gateway against connect-go and
+  connect-es Eliza backends, asserting identical
+  messages, errors, headers, trailers, and forwarded
+  metadata. The core is one Rust implementation with
+  generated shims in 16 languages. Repos:
+  github.com/browser-grpc/dc-connect (core),
+  github.com/browser-grpc/connect-gateway (gateway),
+  CONNECT.md in the main repo has the 'which package do
+  I need?' guide. Happy to be told what would make this
+  more useful to connect-bidi-web specifically."
+
 Drafted batch 4 (discussions sweep 2026-11-27 — not posted;
 posting recommendation at the end):
 
