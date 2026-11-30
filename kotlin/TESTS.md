@@ -24,7 +24,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`TestCodec.kt`](tests/TestCodec.kt) — Wire codec vectors
 - [`TestConnectMux.kt`](tests/TestConnectMux.kt) — Generated suite/example
 - [`TestConnectMuxParity.kt`](tests/TestConnectMuxParity.kt) — Generated suite/example
-- [`TestConnectServer.kt`](tests/TestConnectServer.kt) — Generated suite/example
+- [`TestConnectServerGenerated.kt`](tests/TestConnectServerGenerated.kt) — Generated suite/example
 - [`TestDeadline.kt`](tests/TestDeadline.kt) — Deadline propagation and enforcement
 - [`TestDynamic.kt`](tests/TestDynamic.kt) — Generated suite/example
 - [`TestEcho.kt`](tests/TestEcho.kt) — Echo: all four call shapes
