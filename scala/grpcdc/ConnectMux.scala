@@ -68,14 +68,14 @@ class ConnectMux(clientSide: Boolean) extends AutoCloseable {
   private var handle: Long = nativeNew(clientSide)
   if (handle == 0L) throw new ConnectMuxException("dc_connect_mux_new failed")
 
-  override def close(): Unit = {
+  override def close(): Unit = synchronized {
     if (handle != 0L) {
       nativeFree(handle)
       handle = 0L
     }
   }
 
-  def openStream(headersJson: String): ConnectMux.OpenResult = {
+  def openStream(headersJson: String): ConnectMux.OpenResult = synchronized {
     val frame = nativeOpenStream(handle, headersJson)
     if (frame == null) throw new ConnectMuxException("dc_connect_mux_open_stream failed")
     val stream = ((frame(0) & 0xff) << 24) | ((frame(1) & 0xff) << 16) |
@@ -83,37 +83,37 @@ class ConnectMux(clientSide: Boolean) extends AutoCloseable {
     ConnectMux.OpenResult(stream, frame)
   }
 
-  def data(stream: Int, payload: Array[Byte]): Array[Byte] = {
+  def data(stream: Int, payload: Array[Byte]): Array[Byte] = synchronized {
     val frame = nativeData(handle, stream, payload)
     if (frame == null) throw new ConnectMuxException("dc_connect_mux_data failed")
     frame
   }
 
-  def halfClose(stream: Int): Array[Byte] = {
+  def halfClose(stream: Int): Array[Byte] = synchronized {
     val frame = nativeHalfClose(handle, stream)
     if (frame == null) throw new ConnectMuxException("dc_connect_mux_half_close failed")
     frame
   }
 
-  def end(stream: Int, endJson: String): Array[Byte] = {
+  def end(stream: Int, endJson: String): Array[Byte] = synchronized {
     val frame = nativeEnd(handle, stream, endJson)
     if (frame == null) throw new ConnectMuxException("dc_connect_mux_end failed")
     frame
   }
 
-  def reset(stream: Int, code: Int, message: String): Array[Byte] = {
+  def reset(stream: Int, code: Int, message: String): Array[Byte] = synchronized {
     val frame = nativeReset(handle, stream, code, message)
     if (frame == null) throw new ConnectMuxException("dc_connect_mux_reset failed")
     frame
   }
 
-  def onClose(): Array[Int] = {
+  def onClose(): Array[Int] = synchronized {
     val ids = nativeOnClose(handle)
     if (ids == null) throw new ConnectMuxException("dc_connect_mux_on_close failed")
     ids
   }
 
-  def onMessage(frame: Array[Byte]): ConnectMux.Event = {
+  def onMessage(frame: Array[Byte]): ConnectMux.Event = synchronized {
     val streamKind = new Array[Int](2)
     val payload = nativeOnMessage(handle, frame, streamKind)
     if (payload == null) throw new ConnectMuxException("dc_connect_mux_on_message failed")

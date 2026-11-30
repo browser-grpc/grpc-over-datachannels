@@ -65,12 +65,22 @@ class Server {
 
   /** Attach to an existing endpoint (starts its read loop). */
   def serveEndpoint(endpoint: Endpoint): Unit = {
-    endpoint.setDispatcher((ctx, headers, input, sink) => dispatch(ctx, headers, input, sink))
+    endpoint.setDispatcher((ctx, headers, input, sink) => dispatch(ctx, headers, input, new ServerSink {
+      def send(payload: Array[Byte]): Unit = sink.send(payload)
+    }))
     endpoint.start()
   }
 
+  /** Dispatch one call against the registered handler
+   *  table with a caller-supplied response sink. Seam
+   *  for generated non-gRPC servers (Connect mux); the
+   *  same handler table serves gRPC-DC (dual registration). */
+  def dispatchCall(ctx: Endpoint#CallContext, headers: Codec.Headers,
+                   input: Endpoint#StreamInput, sink: ServerSink): StatusException =
+    dispatch(ctx, headers, input, sink)
+
   private def dispatch(ctx: Endpoint#CallContext, headers: Codec.Headers,
-                       input: Endpoint#StreamInput, sink: Endpoint#ResponseSink): StatusException = {
+                       input: Endpoint#StreamInput, sink: ServerSink): StatusException = {
     val method = methods.getOrElse(headers.path, null)
     if (method == null) {
       return StatusException(Wire.CODE_UNIMPLEMENTED, "unknown method " + headers.path)
@@ -90,9 +100,7 @@ class Server {
     ctx.traceContext = traceCtx
     var result: StatusException = null
     try {
-      method.handler(ctx, new RequestStream(input, useStruct), new ServerSink {
-        def send(payload: Array[Byte]): Unit = sink.send(payload)
-      })
+      method.handler(ctx, new RequestStream(input, useStruct), sink)
     } catch {
       case e: Exception => result = StatusException.toStatus(e)
     }
