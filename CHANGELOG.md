@@ -3,7 +3,7 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
-## v0.50.0 — 2026-11-29 (published to GitHub/PyPI/GHCR/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR)
+## v0.50.0 — 2026-11-29 (published to GitHub/npm/PyPI/GHCR/NuGet/Maven Central/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR)
 
 - **Connect over DataChannels** (see CONNECT.md): one
   Rust implementation (`dc-connect`: Connect envelope
