@@ -24,6 +24,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`test_codec.py`](tests/test_codec.py) — Wire codec vectors
 - [`test_connectmux.py`](tests/test_connectmux.py) — Generated suite/example
 - [`test_connectmux_parity.py`](tests/test_connectmux_parity.py) — Generated suite/example
+- [`test_connectserver_generated.py`](tests/test_connectserver_generated.py) — Generated suite/example
 - [`test_deadline.py`](tests/test_deadline.py) — Deadline propagation and enforcement
 - [`test_dynamic.py`](tests/test_dynamic.py) — Generated suite/example
 - [`test_echo.py`](tests/test_echo.py) — Echo: all four call shapes

@@ -22,6 +22,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`test_codec.rb`](tests/test_codec.rb) — Wire codec vectors
 - [`test_connectmux.rb`](tests/test_connectmux.rb) — Generated suite/example
 - [`test_connectmux_parity.rb`](tests/test_connectmux_parity.rb) — Generated suite/example
+- [`test_connectserver_generated.rb`](tests/test_connectserver_generated.rb) — Generated suite/example
 - [`test_deadline.rb`](tests/test_deadline.rb) — Deadline propagation and enforcement
 - [`test_dynamic.rb`](tests/test_dynamic.rb) — Generated suite/example
 - [`test_echo.rb`](tests/test_echo.rb) — Echo: all four call shapes

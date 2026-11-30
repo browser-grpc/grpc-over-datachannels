@@ -24,6 +24,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`test_codec.dart`](tests/test_codec.dart) — Wire codec vectors
 - [`test_connectmux.dart`](tests/test_connectmux.dart) — Generated suite/example
 - [`test_connectmux_parity.dart`](tests/test_connectmux_parity.dart) — Generated suite/example
+- [`test_connectserver_generated.dart`](tests/test_connectserver_generated.dart) — Generated suite/example
 - [`test_dart_oracle.dart`](tests/test_dart_oracle.dart) — Official-implementation oracle, via the proxy
 - [`test_deadline.dart`](tests/test_deadline.dart) — Deadline propagation and enforcement
 - [`test_dynamic.dart`](tests/test_dynamic.dart) — Generated suite/example

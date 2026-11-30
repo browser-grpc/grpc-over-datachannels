@@ -24,6 +24,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`TestConnectMux.java`](tests/TestConnectMux.java) — Generated suite/example
 - [`TestConnectMuxParity.java`](tests/TestConnectMuxParity.java) — Generated suite/example
 - [`TestConnectServer.java`](tests/TestConnectServer.java) — Generated suite/example
+- [`TestConnectServerGenerated.java`](tests/TestConnectServerGenerated.java) — Generated suite/example
 - [`TestDeadline.java`](tests/TestDeadline.java) — Deadline propagation and enforcement
 - [`TestDynamic.java`](tests/TestDynamic.java) — Generated suite/example
 - [`TestEcho.java`](tests/TestEcho.java) — Echo: all four call shapes

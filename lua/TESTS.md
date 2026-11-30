@@ -27,6 +27,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`test_connectmux.lua`](tests/test_connectmux.lua) — Generated suite/example
 - [`test_connectmux_parity.lua`](tests/test_connectmux_parity.lua) — Generated suite/example
 - [`test_connectserver.lua`](tests/test_connectserver.lua) — Generated suite/example
+- [`test_connectserver_generated.lua`](tests/test_connectserver_generated.lua) — Generated suite/example
 - [`test_coro.lua`](tests/test_coro.lua) — Generated suite/example
 - [`test_deadline.lua`](tests/test_deadline.lua) — Deadline propagation and enforcement
 - [`test_dynamic.lua`](tests/test_dynamic.lua) — Generated suite/example

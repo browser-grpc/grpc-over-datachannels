@@ -22,7 +22,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`test_codec.php`](tests/test_codec.php) — Wire codec vectors
 - [`test_connectmux.php`](tests/test_connectmux.php) — Generated suite/example
 - [`test_connectmux_parity.php`](tests/test_connectmux_parity.php) — Generated suite/example
-- [`test_connectserver.php`](tests/test_connectserver.php) — Generated suite/example
+- [`test_connectserver_generated.php`](tests/test_connectserver_generated.php) — Generated suite/example
 - [`test_deadline.php`](tests/test_deadline.php) — Deadline propagation and enforcement
 - [`test_dynamic.php`](tests/test_dynamic.php) — Generated suite/example
 - [`test_echo.php`](tests/test_echo.php) — Echo: all four call shapes
