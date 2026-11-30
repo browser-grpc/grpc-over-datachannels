@@ -3,7 +3,35 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
-## v0.49.1 — 2026-11-26
+## v0.50.0 — 2026-11-29
+
+- **Connect over DataChannels** (see CONNECT.md): one
+  Rust implementation (`dc-connect`: Connect envelope
+  codec, stream multiplexer, status mapping) with
+  generated shims in all sixteen languages, each running
+  the same generated parity suite (connect-gen.rkt:
+  reset, error details, >64 KiB frames, concurrent
+  streams, close-without-end).
+- **connect-gateway**: Rust gateway terminating
+  Connect-over-DataChannel and forwarding to untouched
+  Connect HTTP backends (connect-go/connect-es), with
+  metadata forwarding and header/trailer surfacing;
+  unary over HTTP/2 (h2c), streaming enveloped.
+  New generated repos: `browser-grpc/connect-gateway`,
+  `browser-grpc/dc-connect`.
+- **Connect-ES transports**: `grpc-dc/connect` (Connect
+  clients onto grpc-dc servers) and `grpc-dc/connectmux`
+  (Connect envelope over data channels to Connect
+  handlers/gateways, plus an in-process handler bridge).
+  Split packages: `connect-dc` on npm/PyPI.
+- **Compatibility oracle**: differential harness — the
+  same connect-es client over official HTTP vs
+  mux/gateway, against connect-go AND connect-es Eliza
+  backends — asserts identical messages, errors,
+  headers, trailers, and forwarded metadata.
+  `make test-connect` (18 legs) joins `make test`.
+
+## v0.49.1 — 2026-11-26 (published to GitHub/PyPI/GHCR/NuGet/Maven Central/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR)
 
 - npm prebuild fix: the macOS (`darwin-arm64`) addon
   build needs `-undefined dynamic_lookup` (N-API symbols

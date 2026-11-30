@@ -18,6 +18,8 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`bdd_sidecar_test.go`](bdd_sidecar_test.go) — BDD scenario suite (generated)
 - [`bdd_test.go`](bdd_test.go) — BDD scenario suite (generated)
 - [`codec_test.go`](codec_test.go) — Wire codec vectors
+- [`connectmux_parity_test.go`](connect/connectmux_parity_test.go) — Generated suite/example
+- [`connectmux_test.go`](connect/connectmux_test.go) — Generated suite/example
 - [`deadline_test.go`](deadline_test.go) — Deadline propagation and enforcement
 - [`dynamic_test.go`](dynamic_test.go) — Generated suite/example
 - [`echo_e2e_test.go`](echo_e2e_test.go) — Echo: all four call shapes

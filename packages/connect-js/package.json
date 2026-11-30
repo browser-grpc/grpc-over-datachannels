@@ -1,0 +1,12 @@
+{
+  "name": "connect-dc",
+  "version": "0.50.0",
+  "description": "Connect over WebRTC DataChannels — Connect-ES transports and the dc-connect mux runtime (browser + Node), via the grpc-dc runtime",
+  "type": "module",
+  "main": "index.js",
+  "exports": {".": "./index.js", "./connectdc": "./connectdc.js", "./connectmux": "./connectmux.js"},
+  "files": ["index.js", "connectdc.js", "connectmux.js"],
+  "dependencies": {"grpc-dc": "^0.50.0"},
+  "license": "Apache-2.0",
+  "repository": {"type": "git", "url": "git+https://github.com/browser-grpc/grpc-over-datachannels.git"}
+}

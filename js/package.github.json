@@ -1,7 +1,7 @@
 {
   "name": "@browser-grpc/grpc-dc",
-  "version": "0.49.1",
-  "description": "gRPC in the browser over WebRTC DataChannels: dependency-free generated gRPC clients & servers for JavaScript \u2014 no grpc-web proxy, no external runtime",
+  "version": "0.50.0",
+  "description": "gRPC in the browser over WebRTC DataChannels: dependency-free generated gRPC clients & servers for JavaScript — no grpc-web proxy, no external runtime",
   "keywords": [
     "grpc",
     "grpc-web",
@@ -35,7 +35,9 @@
     "./rendezvous_server": "./src/rendezvous_server.js",
     "./http2": "./src/http2.js",
     "./eventbus_gitlog": "./src/eventbus_gitlog.js",
-    "./stdio": "./src/stdio.js"
+    "./stdio": "./src/stdio.js",
+    "./connect": "./src/connectdc.js",
+    "./connectmux": "./src/connectmux.js"
   },
   "bin": {
     "protoc-gen-grpc-dc-js": "plugin/protoc-gen-grpc-dc-js.mjs",
@@ -72,6 +74,13 @@
   "scripts": {
     "test": "node --test test/*.test.js"
   },
+  "devDependencies": {
+    "@bufbuild/protobuf": "^2.17.0",
+    "@connectrpc/connect": "^2.3.0",
+    "@connectrpc/connect-node": "^2.3.0"
+  },
   "license": "Apache-2.0",
-  "publishConfig": {"registry": "https://npm.pkg.github.com"}
+  "dependencies": {
+    "@connectrpc/connect-node": "^2.3.0"
+  }
 }

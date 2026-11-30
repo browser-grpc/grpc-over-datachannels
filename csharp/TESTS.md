@@ -21,6 +21,8 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`TestBdd.cs`](tests/TestBdd.cs) — BDD scenario suite (generated)
 - [`TestBddSchemas.cs`](tests/TestBddSchemas.cs) — BDD scenario suite (generated)
 - [`TestCodec.cs`](tests/TestCodec.cs) — Wire codec vectors
+- [`TestConnectMux.cs`](tests/TestConnectMux.cs) — Generated suite/example
+- [`TestConnectMuxParity.cs`](tests/TestConnectMuxParity.cs) — Generated suite/example
 - [`TestDeadline.cs`](tests/TestDeadline.cs) — Deadline propagation and enforcement
 - [`TestDynamic.cs`](tests/TestDynamic.cs) — Generated suite/example
 - [`TestEcho.cs`](tests/TestEcho.cs) — Echo: all four call shapes

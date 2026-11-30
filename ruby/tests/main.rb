@@ -69,6 +69,12 @@ begin
   when "TestKafkaNative"
     require_relative "test_kafka_native_e2e"
     TestKafkaNative.run
+  when "TestConnectMux"
+    require_relative "test_connectmux"
+    TestConnectMux.run
+  when "TestConnectMuxParity"
+    require_relative "test_connectmux_parity"
+    TestConnectMuxParity.run
   else
     warn "unknown test: #{name}"
     exit(2)

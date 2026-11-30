@@ -9,7 +9,7 @@ this crate is the runtime those stubs call.
 
 ```toml
 [dependencies]
-grpc-dc = "0.49.1"
+grpc-dc = "0.50.0"
 ```
 
 Features: `prost` (prost messages implement the runtime's
