@@ -4718,9 +4718,10 @@ export function serveConnectService(frameChannel, serviceDesc, impl, codec) {
         }
       },
     };
+    const ctx = { method };
     if (method.methodKind === "unary") {
       const first = await requests[Symbol.asyncIterator]().next();
-      const res = await handler(first.value, { method });
+      const res = await handler(first.value, ctx);
       return (async function* () {
         yield codec.serialize(method.output, res);
       })();
