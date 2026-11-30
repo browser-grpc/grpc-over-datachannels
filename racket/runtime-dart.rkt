@@ -1167,7 +1167,17 @@ class Server {
   }
 
   Future<StatusException?> _dispatch(CallContext ctx, Headers headers,
-      StreamInput input, ResponseSink sink) async {
+      StreamInput input, ResponseSink sink) {
+    return dispatchCall(ctx, headers, input, sink.send);
+  }
+
+  /// Dispatch one call against the registered handler
+  /// table with a caller-supplied response sink (raw
+  /// payloads). This is the seam generated non-gRPC
+  /// servers (Connect mux) dispatch through, reusing the
+  /// exact handler table this Server serves as gRPC-DC.
+  Future<StatusException?> dispatchCall(CallContext ctx, Headers headers,
+      StreamInput input, ServerSink send) async {
     final method = _methods[headers.path];
     if (method == null) {
       return StatusException(
@@ -1190,7 +1200,7 @@ class Server {
     ctx.traceContext = traceCtx;
     StatusException? result;
     try {
-      await method.handler(ctx, RequestStream(input, useStruct), sink.send);
+      await method.handler(ctx, RequestStream(input, useStruct), send);
     } catch (e) {
       result = StatusException.toStatus(e);
     }
@@ -2448,10 +2458,17 @@ GRPC_RUNTIME_EOF
 
 (define dart-connectmux-body
 #<<GRPC_RUNTIME_EOF
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
+
+import 'endpoint.dart';
+import 'server.dart';
+import 'status.dart';
+import 'transport.dart';
+import 'wire.dart';
 
 /// Connect mux client for Dart (dart:ffi, native only).
 ///
@@ -2733,6 +2750,90 @@ class ConnectMux {
   }
 
   static int codeHttpStatus(int code) => _loadLib().codeHttp(code);
+}
+
+/// Serve a Server's registered methods over Connect mux
+/// framing on a Transport (whole mux frames). This is the
+/// generated Connect server: the same handler table also
+/// serves gRPC-DC when the server is attached to an
+/// endpoint (dual registration). Completes when the
+/// transport closes.
+Future<void> serveConnectMux(Server server, Transport transport) async {
+  final mux = ConnectMux(clientSide: false);
+  final inputs = <int, StreamInput>{};
+  try {
+    await for (final frame in transport.onMessage) {
+      final ev = mux.onMessage(frame);
+      switch (ev.kind) {
+        case 'headers':
+          Map<String, dynamic> doc = {};
+          try {
+            doc = jsonDecode(utf8.decode(ev.payload)) as Map<String, dynamic>;
+          } catch (_) {
+            doc = {};
+          }
+          final metadata = <String, String>{};
+          doc.forEach((key, values) {
+            if (key == ':path') return;
+            if (values is List && values.isNotEmpty) {
+              metadata[key] = '${values.first}';
+            } else if (values is String) {
+              metadata[key] = values;
+            }
+          });
+          final headers = (path: doc[':path'] as String?, metadata: metadata);
+          final input = StreamInput();
+          inputs[ev.stream] = input;
+          // Fire and forget: dispatch runs concurrently
+          // with later streams (single isolate, async).
+          unawaited(Future(() async {
+            final status = await server.dispatchCall(
+              CallContext(headers.metadata),
+              headers,
+              input,
+              (payload) => transport.send(mux.data(ev.stream, payload)),
+            );
+            final String endJson;
+            if (status == null || status.code == 0) {
+              endJson = '{}';
+            } else {
+              endJson = jsonEncode({
+                'error': {
+                  'code': ConnectMux.codeString(status.code),
+                  'message': status.message,
+                },
+              });
+            }
+            try {
+              transport.send(mux.end(ev.stream, endJson));
+            } catch (_) {
+              // Transport closed mid-call.
+            }
+          }));
+          break;
+        case 'data':
+          inputs[ev.stream]?.put(StreamEvent(EventKind.data, payload: ev.payload));
+          break;
+        case 'end':
+          inputs[ev.stream]?.put(StreamEvent(EventKind.halfClose));
+          break;
+        case 'reset':
+          var code = Wire.codeCancelled;
+          var message = 'stream reset';
+          try {
+            final doc = jsonDecode(utf8.decode(ev.payload)) as Map<String, dynamic>;
+            final parsed = ConnectMux.codeFromString('${doc['code'] ?? 'canceled'}');
+            if (parsed >= 0) code = parsed;
+            message = '${doc['message'] ?? message}';
+          } catch (_) {}
+          inputs[ev.stream]?.put(StreamEvent(EventKind.rst,
+              status: StatusException(code, message)));
+          break;
+      }
+    }
+  } finally {
+    mux.close();
+  }
 }
 GRPC_RUNTIME_EOF
 )
