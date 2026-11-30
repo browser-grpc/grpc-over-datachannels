@@ -25,6 +25,7 @@ public sealed class ConnectMux : IDisposable
 
     static ConnectMux()
     {
+#if NET5_0_OR_GREATER
         NativeLibrary.SetDllImportResolver(
             typeof(ConnectMux).Assembly,
             (name, assembly, path) =>
@@ -38,6 +39,7 @@ public sealed class ConnectMux : IDisposable
                 }
                 return IntPtr.Zero; // default resolution
             });
+#endif
     }
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -200,7 +202,7 @@ public sealed class ConnectMux : IDisposable
     public static string CodeString(int code)
     {
         var ptr = dc_connect_code_string((byte)code);
-        return Marshal.PtrToStringUTF8(ptr);
+        return Marshal.PtrToStringAnsi(ptr);
     }
 
     public static int CodeFromString(string s)
