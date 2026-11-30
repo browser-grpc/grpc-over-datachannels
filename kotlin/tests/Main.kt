@@ -26,7 +26,7 @@ fun main(args: Array<String>) {
             "TestKafkaE2E" -> testKafkaE2E()
             "TestKafkaNative" -> testKafkaNative()
             "TestConnectMux" -> testConnectMux()
-            "TestConnectServer" -> testConnectServer()
+            "TestConnectServerGenerated" -> testConnectServerGenerated()
             "TestConnectMuxParity" -> testConnectMuxParity()
             "TestEventBus" -> testEventBus()
             "TestInteropOracle" -> testInteropOracle()
