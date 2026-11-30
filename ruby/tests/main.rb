@@ -72,9 +72,9 @@ begin
   when "TestConnectMux"
     require_relative "test_connectmux"
     TestConnectMux.run
-  when "TestConnectServer"
-    require_relative "test_connectmux"
-    TestConnectServer.run
+  when "TestConnectServerGenerated"
+    require_relative "test_connectserver_generated"
+    TestConnectServerGenerated.run
   when "TestConnectMuxParity"
     require_relative "test_connectmux_parity"
     TestConnectMuxParity.run

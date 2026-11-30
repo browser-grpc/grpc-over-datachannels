@@ -24,7 +24,7 @@
 ;;; the way down.
 
 (require "spec.rkt" "pb.rkt" "desc.rkt" json racket/runtime-path "webrtc-gen.rkt"
-         "oracle-spec.rkt" "oracle-gen.rkt" "bdd-gen.rkt" "connect-gen.rkt" "webgen.rkt" "mux-gen.rkt" "kafka-streams-gen.rkt"
+         "oracle-spec.rkt" "oracle-gen.rkt" "bdd-gen.rkt" "connect-gen.rkt" "integration-gen.rkt" "webgen.rkt" "mux-gen.rkt" "kafka-streams-gen.rkt"
          "interop-gen.rkt" "sctp-gen.rkt"
          "proxy-gen.rkt" "http2-gen.rkt" "eventbus-gen.rkt" "interop-service-gen.rkt"
          "runtime-go.rkt" "runtime-js.rkt" "runtime-rust.rkt" "runtime-python.rkt" "runtime-java.rkt" "runtime-csharp.rkt" "runtime-cpp.rkt" "runtime-swift.rkt" "runtime-kotlin.rkt" "runtime-dart.rkt" "runtime-zig.rkt" "runtime-c.rkt" "runtime-lua.rkt" "runtime-ruby.rkt" "runtime-php.rkt" "runtime-scala.rkt")
@@ -1624,6 +1624,9 @@ BROWSER_SERVER_EOF
   (write-runtime-files "crates/dc-connect/tests" "connect-gen.rkt" (list (emit-connect-parity-rust)))
   (write-runtime-files "go/connect" "connect-gen.rkt" (list (emit-connect-parity-go)))
   (write-runtime-files "python/tests" "connect-gen.rkt" (list (emit-connect-parity-python)))
+  (write-runtime-files "python/tests" "integration-gen.rkt" (list (emit-connect-server-python)))
+  (write-runtime-files "ruby/tests" "integration-gen.rkt" (list (emit-connect-server-ruby)))
+  (write-runtime-files "php/tests" "integration-gen.rkt" (list (emit-connect-server-php)))
   (write-runtime-files "js/test" "connect-gen.rkt" (list (emit-connect-parity-js) (emit-connect-parity-wasm)))
   (write-runtime-files "ruby/tests" "connect-gen.rkt" (list (emit-connect-parity-ruby)))
   (write-runtime-files "c/tests" "connect-gen.rkt" (list (emit-connect-parity-c)))
