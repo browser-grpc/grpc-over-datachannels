@@ -1,0 +1,72 @@
+{
+  "id": "connect",
+  "direction": "[sultry cinematic actress, warm expressive female voice, confident film-trailer delivery, smooth and unhurried]",
+  "voice": {
+    "name": "sultry-narrator",
+    "refAudio": "video/assets/narrator-ref.wav",
+    "refText": "Here it is live. The server prints its multiaddr; the client dials it directly and the echo comes back over the data channel. Every other language does the same thing, natively or through the generated sidecar transport."
+  },
+  "source": "docs/outreach/v050-release-post.md",
+  "youtube": {
+    "title": "Connect From the Browser, Without the Fetch Compromise — grpc-over-datachannels 0.50",
+    "description": "Connect's browser story has a hard edge: fetch can't stream request bodies, so client and bidirectional streaming stay stuck. 0.50 ships the Connect protocol over a WebRTC DataChannel: one Rust implementation (dc-connect), a gateway that forwards to your untouched Connect backend, and generated shims in 16 languages — differential-tested against Buf's own connect-go and connect-es.\n\nCode: https://github.com/browser-grpc/grpc-over-datachannels\nConnect guide: https://github.com/browser-grpc/grpc-over-datachannels/blob/main/CONNECT.md\nBlog (dev.to): https://dev.to/unicomp21/connect-from-the-browser-without-the-fetch-compromise-grpc-over-datachannels-050-18k\nBlog (Blogger): https://c100k.blogspot.com/2026/11/connect-from-browser-without-fetch.html\nCore: https://github.com/browser-grpc/dc-connect\nGateway: https://github.com/browser-grpc/connect-gateway\n\nBuilt with Fish Audio",
+    "tags": [
+      "connectrpc",
+      "grpc",
+      "webrtc",
+      "rust",
+      "browser",
+      "streaming",
+      "protobuf",
+      "typescript"
+    ]
+  },
+  "scenes": [
+    {
+      "kind": "title",
+      "heading": "Connect, without the fetch compromise",
+      "sub": "Connect protocol over a WebRTC DataChannel",
+      "say": "Connect from the browser has one hard edge: fetch cannot stream a request body, so client and bidirectional streaming stay stuck. Version zero fifty removes the edge — the Connect protocol, carried over a WebRTC data channel, with Buf's own implementations as the compatibility bar."
+    },
+    {
+      "kind": "bullets",
+      "heading": "Why the browser is stuck",
+      "bullets": [
+        "fetch request bodies can't stream portably",
+        "client-streaming and bidi stay stuck in Connect-ES",
+        "HTTP transports inherit the per-host connection cap"
+      ],
+      "say": "This is not a Connect protocol problem, it is a browser transport problem. Fetch will not stream a request body portably, proxies queue streaming calls behind per-host connection caps, and the usual answer is to shrink what the browser is allowed to do. A data channel has none of those limits: one peer connection, multiplexed streams, full bidirectional traffic."
+    },
+    {
+      "kind": "bullets",
+      "heading": "One Rust implementation",
+      "bullets": [
+        "dc-connect: envelope codec, stream mux, status mapping",
+        "connect-gateway: mux in, Connect HTTP out",
+        "Generated shims in sixteen languages, one wire"
+      ],
+      "say": "Underneath there is exactly one Connect implementation, written in Rust: the envelope codec, the stream multiplexer, and the status mapping live in dc-connect. The gateway terminates the data channel and forwards plain Connect H T T P to your backend, so your connect-go or connect-es handlers never change. Every language shim is generated, and every one is tested against that same Rust core."
+    },
+    {
+      "kind": "bullets",
+      "heading": "Graded by Buf's own code",
+      "bullets": [
+        "Same connect-es client, two transports, one backend",
+        "Identical messages, errors, headers, trailers, metadata",
+        "Against connect-go AND connect-es Eliza servers"
+      ],
+      "say": "We did not grade our own homework. The test that matters runs the same Connect E S client twice against the same Eliza backend, once over the official H T T P transport and once through the gateway, and requires identical messages, identical errors, identical headers, trailers, and forwarded metadata. It passes against both of Buf's server implementations."
+    },
+    {
+      "kind": "bullets",
+      "heading": "Which package do you need?",
+      "bullets": [
+        "dc-connect: the protocol, in your process",
+        "connect-dc: Connect clients over a data channel",
+        "connect-gateway: in front of your Connect backend"
+      ],
+      "say": "Three names, three jobs. If you want the protocol inside your process, that is dc-connect. If your application or browser speaks Connect over a data channel, that is connect-dc. And if you already run a Connect backend and want browsers and peers to reach it, you put connect-gateway in front of it. The guide in CONNECT.md asks one question and gives you one answer."
+    }
+  ]
+}

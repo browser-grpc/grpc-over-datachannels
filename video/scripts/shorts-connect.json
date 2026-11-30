@@ -1,0 +1,50 @@
+{
+  "id": "shorts-connect",
+  "orientation": "vertical",
+  "direction": "[sultry cinematic actress, warm expressive female voice, confident film-trailer delivery, smooth and unhurried]",
+  "voice": {
+    "name": "sultry-narrator",
+    "refAudio": "video/assets/narrator-ref.wav",
+    "refText": "Here it is live. The server prints its multiaddr; the client dials it directly and the echo comes back over the data channel. Every other language does the same thing, natively or through the generated sidecar transport."
+  },
+  "source": "docs/outreach/v050-release-post.md",
+  "youtube": {
+    "title": "Connect bidi streaming from the browser is stuck on fetch. Here's the fix #shorts",
+    "description": "fetch can't stream request bodies, so Connect client/bidi streaming from the browser stays stuck. grpc-over-datachannels 0.50 carries the Connect protocol over a WebRTC DataChannel instead: one Rust implementation, a gateway to your untouched Connect backend, differential-tested against Buf's own connect-go and connect-es.\n\nFull video: (added after upload)\nCode: https://github.com/browser-grpc/grpc-over-datachannels\nBlog: https://c100k.blogspot.com/2026/11/connect-from-browser-without-fetch.html",
+    "tags": [
+      "connectrpc",
+      "grpc",
+      "webrtc",
+      "shorts",
+      "browser"
+    ]
+  },
+  "scenes": [
+    {
+      "kind": "title",
+      "heading": "Connect bidi is stuck",
+      "sub": "fetch can't stream request bodies",
+      "say": "Connect from the browser has one hard edge. Fetch cannot stream a request body, so client and bidirectional streaming stay stuck, no matter how good your handlers are."
+    },
+    {
+      "kind": "bullets",
+      "heading": "The fix",
+      "bullets": [
+        "Connect protocol over a WebRTC DataChannel",
+        "One Rust implementation, gateway to your backend",
+        "Your Connect handlers never change"
+      ],
+      "say": "The fix is a different transport: the Connect protocol over a WebRTC data channel. One Rust implementation carries it, a small gateway forwards it to your existing Connect backend, and your handlers never change."
+    },
+    {
+      "kind": "bullets",
+      "heading": "Proven against Buf",
+      "bullets": [
+        "Same client, official HTTP vs data channel",
+        "Identical messages, errors, headers, trailers",
+        "connect-go and connect-es both pass"
+      ],
+      "say": "And it is graded by Buf's own code, because the same Connect client, running once over official H T T P and once over the data channel, must produce identical messages, identical errors, and identical headers, and it does exactly that against both of their server implementations, with every link you need waiting below."
+    }
+  ]
+}
