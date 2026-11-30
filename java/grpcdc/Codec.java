@@ -300,6 +300,29 @@ public final class Codec {
         if (c == '{') {
             return parseObject(text, pos);
         }
+        if (c == '[') {
+            pos[0]++;
+            java.util.List<Object> list = new java.util.ArrayList<>();
+            skipWs(text, pos);
+            if (pos[0] < text.length() && text.charAt(pos[0]) == ']') {
+                pos[0]++;
+                return list;
+            }
+            while (true) {
+                list.add(parseValue(text, pos));
+                skipWs(text, pos);
+                if (pos[0] >= text.length()) {
+                    throw new StatusException(Wire.CODE_INVALID_ARGUMENT, "unterminated JSON array");
+                }
+                char sep = text.charAt(pos[0]++);
+                if (sep == ']') {
+                    return list;
+                }
+                if (sep != ',') {
+                    throw new StatusException(Wire.CODE_INVALID_ARGUMENT, "expected ',' or ']' in JSON");
+                }
+            }
+        }
         if (c == 't') {
             expectLiteral(text, pos, "true");
             return Boolean.TRUE;
