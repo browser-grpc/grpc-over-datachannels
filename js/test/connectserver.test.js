@@ -99,12 +99,12 @@ function framePair() {
   return [api(a), api(b)];
 }
 
-function setup() {
+function setup(options) {
   const [clientSide, serverSide] = framePair();
   serveGeneratedService(serverSide, createEchoService(handlers()));
   return createClient(
     EchoServiceDesc,
-    createConnectMuxTransport(clientSide, codec),
+    createConnectMuxTransport(clientSide, codec, options),
   );
 }
 
@@ -190,4 +190,15 @@ test("dual registration: same handlers over grpc-dc", async () => {
     values.push(m.message);
   }
   assert.deepEqual(values, ["eliza: you said one"]);
+});
+
+test("reversed: gzip-compressed requests to generated server", async () => {
+  const client = setup({ compress: "gzip" });
+  const res = await client.unary({ message: "hello" });
+  assert.equal(res.message, "echo: hello");
+  const got = [];
+  for await (const r of client.serverStream({ message: "tick", count: 2 })) {
+    got.push(r.index);
+  }
+  assert.deepEqual(got, [0, 1]);
 });

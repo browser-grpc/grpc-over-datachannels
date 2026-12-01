@@ -210,8 +210,10 @@ export class MuxClient {
     return id;
   }
 
-  sendData(id, payload) {
-    this.#channel.send(encodeMuxFrame(id, encodeEnvelope(0, payload)));
+  sendData(id, payload, compressed = false) {
+    this.#channel.send(
+      encodeMuxFrame(id, encodeEnvelope(compressed ? MuxFlag.Compressed : 0, payload)),
+    );
   }
 
   halfClose(id) {
@@ -356,8 +358,9 @@ export class ConnectMuxServer {
       const inputPayloads = {
         async *[Symbol.asyncIterator]() {
           for await (const item of input) {
-            if (item.kind === "data") yield item.payload;
-            else return;
+            if (item.kind === "data") {
+              yield item.compressed ? await gzipDecompress(item.payload) : item.payload;
+            } else return;
           }
         },
       };
@@ -563,14 +566,33 @@ export function serveGeneratedService(frameChannel, serviceDef) {
  * Connect-ES Transport speaking dc-connect mux framing.
  * Same codec contract as createConnectDcTransport.
  */
-export function createConnectMuxTransport(frameChannel, codec) {
+/** gzip (de)compression via CompressionStream (browsers + Node 18+). */
+export async function gzipCompress(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+export async function gzipDecompress(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+export function createConnectMuxTransport(frameChannel, codec, options = {}) {
   const mux = new MuxClient(frameChannel);
   // A codec may declare its Connect content-type
   // (e.g. "application/json" for a protobuf-JSON
   // codec); signal it to gateways/servers as headers
   // metadata so the far side answers in the same codec.
+  const compress = options.compress ?? null;
+  if (compress !== null && compress !== "gzip") {
+    throw new Error(`createConnectMuxTransport: unsupported compress "${compress}"`);
+  }
   const codecMetadata = (header, streaming = false) => {
     const md = headersToMetadata(header);
+    if (compress) {
+      md.push(["connect-content-encoding", "gzip"]);
+      md.push(["connect-accept-encoding", "gzip"]);
+    }
     if (codec && codec.contentType) {
       // Unary JSON is application/json; streaming JSON
       // is application/connect+json.
@@ -585,7 +607,9 @@ export function createConnectMuxTransport(frameChannel, codec) {
   return {
     async unary(method, signal, timeoutMs, header, input) {
       const id = mux.open(`/${method.parent.typeName}/${method.name}`, "unary", codecMetadata(header));
-      mux.sendData(id, codec.serialize(method.input, input));
+      let reqPayload = codec.serialize(method.input, input);
+      if (compress) reqPayload = await gzipCompress(reqPayload);
+      mux.sendData(id, reqPayload, Boolean(compress));
       mux.halfClose(id);
       let message;
       const responseHeader = new Headers();
@@ -597,7 +621,8 @@ export function createConnectMuxTransport(frameChannel, codec) {
             for (const v of Array.isArray(vs) ? vs : [vs]) responseHeader.append(k, v);
           }
         } else if (ev.kind === "data") {
-          message = codec.deserialize(method.output, ev.payload);
+          const payload = ev.compressed ? await gzipDecompress(ev.payload) : ev.payload;
+          message = codec.deserialize(method.output, payload);
         } else if (ev.kind === "end") {
           trailer = metadataToHeaders(
             Object.entries(ev.end.metadata).flatMap(([k, vs]) => vs.map((v) => [k, v])),
@@ -627,7 +652,9 @@ export function createConnectMuxTransport(frameChannel, codec) {
       (async () => {
         try {
           for await (const req of input) {
-            mux.sendData(id, codec.serialize(method.input, req));
+            let reqPayload = codec.serialize(method.input, req);
+            if (compress) reqPayload = await gzipCompress(reqPayload);
+            mux.sendData(id, reqPayload, Boolean(compress));
           }
           mux.halfClose(id);
         } catch {
@@ -667,7 +694,8 @@ export function createConnectMuxTransport(frameChannel, codec) {
           if (ev.kind === "headers") {
             fillHeaders(ev.headers);
           } else if (ev.kind === "data") {
-            yield codec.deserialize(method.output, ev.payload);
+            const payload = ev.compressed ? await gzipDecompress(ev.payload) : ev.payload;
+            yield codec.deserialize(method.output, payload);
           } else if (ev.kind === "end") {
             for (const [k, vs] of Object.entries(ev.end.metadata)) {
               for (const v of vs) trailer.append(k, v);

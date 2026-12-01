@@ -306,6 +306,15 @@ fn decode_chunked(raw: &[u8]) -> Vec<u8> {
 /// normalized per call shape (unary JSON is
 /// application/json, streaming JSON is
 /// application/connect+json); otherwise protobuf.
+/// Inflate a gzip payload (backend-compressed envelope).
+fn gunzip(data: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut decoder = flate2::read::GzDecoder::new(data);
+    let mut out = Vec::new();
+    decoder.read_to_end(&mut out)?;
+    Ok(out)
+}
+
 fn request_content_type(metadata: &[(String, String)], streaming: bool) -> &'static str {
     let signaled = metadata
         .iter()
@@ -332,8 +341,6 @@ fn is_forwardable(lower_key: &str) -> bool {
             | "transfer-encoding"
             | "connection"
             | "connect-protocol-version"
-            | "connect-content-encoding"
-            | "connect-accept-encoding"
             | "te"
     ) && !lower_key.starts_with(':')
 }
@@ -445,7 +452,15 @@ async fn run_stream_h2(
         };
         for env in &envelopes {
             if env.is_end_stream() {
-                pending_end = EndStream::from_json_bytes(&env.payload).ok();
+                // A backend that negotiated compression
+                // compresses the end-stream envelope too;
+                // inflate before parsing its JSON.
+                let payload = if env.is_compressed() {
+                    gunzip(&env.payload).unwrap_or_else(|_| env.payload.clone())
+                } else {
+                    env.payload.clone()
+                };
+                pending_end = EndStream::from_json_bytes(&payload).ok();
             } else if pending_end.is_none() {
                 let frame = {
                     let mux = gw.mux.lock().await;

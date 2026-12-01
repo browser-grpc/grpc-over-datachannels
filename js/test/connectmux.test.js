@@ -131,6 +131,7 @@ let gatewayProc;
 let httpClient;
 let muxClient;
 let muxJsonClient;
+let muxGzipClient;
 let esOracleProc;
 let esGatewayProc;
 let httpEsClient;
@@ -162,7 +163,11 @@ async function spawnPair(backendCmd, backendWait) {
     ElizaService,
     createConnectMuxTransport(tcpFrameChannel(gatewayPort), jsonCodec),
   );
-  return { backend, gateway, http, mux, muxJson };
+  const muxGzip = createClient(
+    ElizaService,
+    createConnectMuxTransport(tcpFrameChannel(gatewayPort), codec, { compress: "gzip" }),
+  );
+  return { backend, gateway, http, mux, muxJson, muxGzip };
 }
 
 before(async () => {
@@ -173,6 +178,7 @@ before(async () => {
   httpClient = go.http;
   muxClient = go.mux;
   muxJsonClient = go.muxJson;
+  muxGzipClient = go.muxGzip;
   if (ES_ORACLE) {
     const es = await spawnPair(["node", ES_ORACLE, "{port}"], "eliza oracle (es)");
     esOracleProc = es.backend;
@@ -286,6 +292,18 @@ test("differential: Say unary with JSON codec identical", { skip }, async () => 
 test("differential: SayMany streaming with JSON codec identical", { skip }, async () => {
   const viaMux = await collect(muxJsonClient.sayMany({ sentence: "one two three" }));
   assert.deepEqual(viaMux, ["one", "two", "three"]);
+});
+
+test("differential: SayMany streaming with gzip compression identical", { skip }, async () => {
+  const viaMux = await collect(muxGzipClient.sayMany({ sentence: "one two three" }));
+  const viaHttp = await collect(httpClient.sayMany({ sentence: "one two three" }));
+  assert.deepEqual(viaMux, viaHttp);
+  assert.deepEqual(viaMux, ["one", "two", "three"]);
+});
+
+test("differential: Chat with gzip compression identical", { skip }, async () => {
+  const viaMux = await conversational(muxGzipClient)(["first", "second"]);
+  assert.deepEqual(viaMux, ['Eliza: you said "first"', 'Eliza: you said "second"']);
 });
 
 test("differential: headers + trailers + forwarded metadata identical", { skip }, async () => {
