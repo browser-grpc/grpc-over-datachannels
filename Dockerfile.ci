@@ -210,11 +210,12 @@ COPY webrtc/rust/Cargo.toml webrtc/rust/Cargo.lock ./webrtc/rust/
 COPY wasm/rust/Cargo.toml wasm/rust/Cargo.lock ./wasm/rust/
 COPY crates/kafka-native/Cargo.toml crates/kafka-native/Cargo.lock ./crates/kafka-native/
 COPY crates/kafka-service/Cargo.toml crates/kafka-service/Cargo.lock ./crates/kafka-service/
+COPY crates/dc-connect/Cargo.toml crates/dc-connect/Cargo.lock ./crates/dc-connect/
 COPY proxy/tcp-sidecar/Cargo.toml proxy/tcp-sidecar/Cargo.lock ./proxy/tcp-sidecar/
 # Empty target stubs so the fetch layer can parse the manifests;
 # `COPY . .` below replaces them with the real sources.
-RUN mkdir -p rust/src webrtc/rust/src wasm/rust/src crates/kafka-native/src crates/kafka-service/src proxy/tcp-sidecar/src \
-  && touch rust/src/lib.rs webrtc/rust/src/lib.rs wasm/rust/src/lib.rs crates/kafka-native/src/lib.rs crates/kafka-service/src/lib.rs proxy/tcp-sidecar/src/lib.rs \
+RUN mkdir -p rust/src webrtc/rust/src wasm/rust/src crates/kafka-native/src crates/kafka-service/src crates/dc-connect/src proxy/tcp-sidecar/src \
+  && touch rust/src/lib.rs webrtc/rust/src/lib.rs wasm/rust/src/lib.rs crates/kafka-native/src/lib.rs crates/kafka-service/src/lib.rs crates/dc-connect/src/lib.rs proxy/tcp-sidecar/src/lib.rs \
   && cd rust && cargo fetch --locked \
   && cd ../wasm/rust && cargo fetch --locked \
   && cd ../../proxy/tcp-sidecar && cargo fetch --locked
@@ -278,7 +279,8 @@ RUN cd webapp/compiler && go mod download \
 # Playwright browsers (npm ci needs only the manifests).
 COPY browser-test/package.json browser-test/package-lock.json ./browser-test/
 RUN cd browser-test && npm ci \
-  && npx playwright install --with-deps chromium firefox webkit
+  && PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright npx playwright install --with-deps chromium firefox webkit \
+  && chmod -R a+rX /opt/ms-playwright
 
 # Racket/Wasm bootstrap: clones and builds the pinned tree
 # (host Chez + host Racket + Emscripten). Output is staged
@@ -459,7 +461,8 @@ RUN mkdir -p webapp/assets/racket \
 # Firefox against the reimplemented stack). Installed at build time;
 # test runs need no network.
 RUN cd browser-test && npm ci \
-  && npx playwright install --with-deps chromium firefox webkit
+  && PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright npx playwright install --with-deps chromium firefox webkit \
+  && chmod -R a+rX /opt/ms-playwright
 
 # Deps are fetched and built above; test/demo runs need no network.
 ENV CARGO_NET_OFFLINE=true
@@ -469,6 +472,10 @@ ENV CARGO_NET_OFFLINE=true
 # its WebKit case in this image. Host runs leave it unset
 # unless WebKit's system libraries are present.
 ENV GRPC_DC_WEBKIT=1
+
+# Playwright browsers live outside $HOME so uid-pinned runs
+# (scripts/ci-run.sh sets HOME=/tmp) find them too.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 
 # The grpc-java / grpc-go oracle binaries are built above, so in
 # this image a missing-oracle skip is a build breakage, not a
