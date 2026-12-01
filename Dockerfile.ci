@@ -197,7 +197,7 @@ ENV DOTNET_ROOT="/usr/share/dotnet" \
 # Facades carry netstandard.dll) executes the netstandard2.0
 # consumer smoke (csharp/tests-netstandard).
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends racket protobuf-compiler make ca-certificates python3 python3-build twine g++ gcc gcc-aarch64-linux-gnu g++-aarch64-linux-gnu gcc-riscv64-linux-gnu g++-riscv64-linux-gnu libc6-dev-arm64-cross libc6-dev-riscv64-cross qemu-user iproute2 iptables \
+  && apt-get install -y --no-install-recommends racket protobuf-compiler make ca-certificates python3 python3-build python3-coverage twine g++ gcc gcc-aarch64-linux-gnu g++-aarch64-linux-gnu gcc-riscv64-linux-gnu g++-riscv64-linux-gnu libc6-dev-arm64-cross libc6-dev-riscv64-cross qemu-user iproute2 iptables \
      openjdk-17-jdk-headless maven mono-devel \
   && rm -rf /var/lib/apt/lists/*
 
@@ -223,7 +223,7 @@ RUN mkdir -p rust/src webrtc/rust/src wasm/rust/src crates/kafka-native/src crat
 # wasm-bindgen CLI pinned to the crate version (0.2.100).
 # Pure toolchain download, so it lives with the pre-COPY
 # layers (it used to sit after `COPY . .`).
-RUN rustup target add wasm32-unknown-unknown thumbv7em-none-eabihf
+RUN rustup target add wasm32-unknown-unknown thumbv7em-none-eabihf && rustup component add llvm-tools-preview
 ARG TARGETARCH
 RUN case "$TARGETARCH" in arm64) WBG_ARCH=aarch64-unknown-linux-gnu ;; *) WBG_ARCH=x86_64-unknown-linux-musl ;; esac \
   && curl -fsSL "https://github.com/rustwasm/wasm-bindgen/releases/download/0.2.100/wasm-bindgen-0.2.100-${WBG_ARCH}.tar.gz" -o /tmp/wbg.tar.gz \

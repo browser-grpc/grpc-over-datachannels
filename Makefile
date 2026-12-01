@@ -454,6 +454,22 @@ test-nat-e2e:
 test-python:
 	cd python && python3 -m unittest discover -s tests
 
+## Python line coverage (coverage.py, in the CI image):
+## statement coverage for the grpcdc package.
+## Rust line coverage for the dc-connect core
+## (llvm-tools-preview, in the CI image): instrumented
+## cargo test + llvm-cov report over src/ only.
+coverage-rust:
+	cd crates/dc-connect && rm -rf /tmp/grpc-dc-prof && mkdir -p /tmp/grpc-dc-prof && LLVM_PROFILE_FILE=/tmp/grpc-dc-prof/dc-%p-%m.profraw RUSTFLAGS="-C instrument-coverage" cargo test >/dev/null 2>&1; \
+	PROFDATA=$$(find $$HOME/.rustup /usr/local/rustup -name llvm-profdata 2>/dev/null | head -1); \
+	COV=$$(find $$HOME/.rustup /usr/local/rustup -name llvm-cov 2>/dev/null | head -1); \
+	$$PROFDATA merge -sparse /tmp/grpc-dc-prof/*.profraw -o /tmp/grpc-dc.profdata; \
+	OBJS=""; for f in target/debug/deps/*; do case "$$f" in *.*) continue;; esac; if [ -x "$$f" ]; then OBJS="$$OBJS -object $$f"; fi; done; \
+	$$COV report --instr-profile=/tmp/grpc-dc.profdata $$OBJS --ignore-filename-regex="rustc/|/deps/|registry" | tail -8
+
+coverage-python:
+	cd python && GRPC_DC_CONNECT_LIB=$(CURDIR)/crates/dc-connect-ffi/target/debug/libdc_connect.so python3 -m coverage run --source=grpcdc -m unittest discover -s tests >/dev/null 2>&1; python3 -m coverage report | tail -3
+
 test-java:
 	cd rust && cargo build --release
 	mkdir -p rust/target/jni && JH=$$(dirname $$(dirname $$(readlink -f $$(command -v javac)))) && cc -shared -fPIC -I$$JH/include -I$$JH/include/linux java/jni/structdc_jni.c -ldl -o rust/target/jni/libgrpcdc_structdc_jni.so
