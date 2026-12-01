@@ -10,6 +10,7 @@ class Channel(val endpoint: Endpoint) {
 
   private var traceContext: Tracing.TraceContext = null
   private var structCodecFlag: Boolean = false
+  private val interceptors = scala.collection.mutable.ListBuffer.empty[(String, scala.collection.mutable.Map[String, String]) => Map[String, String]]
 
   /**
    * Make every call on this channel request the struct codec
@@ -25,12 +26,24 @@ class Channel(val endpoint: Endpoint) {
   /** Whether this channel requests the struct codec on every call. */
   def structCodec(): Boolean = structCodecFlag
 
+  /** Install a client interceptor:
+   *  fn(path, metadata) runs before every call (in
+   *  install order). It may mutate the metadata map
+   *  in place (or return a replacement map) or throw
+   *  StatusException to reject the call before any
+   *  frame is sent. Mirrors the server interceptor
+   *  shape. */
+  def addInterceptor(fn: (String, scala.collection.mutable.Map[String, String]) => Map[String, String]): Unit = {
+    interceptors += fn
+  }
+
   /** A Channel view sharing this endpoint whose outbound spans
    *  are parented to ctx. Explicit call metadata still wins. */
   def withTraceContext(ctx: Tracing.TraceContext): Channel = {
     val ch = new Channel(endpoint)
     ch.traceContext = ctx
     ch.structCodecFlag = structCodecFlag
+    ch.interceptors ++= interceptors
     ch
   }
 
@@ -148,6 +161,18 @@ class Channel(val endpoint: Endpoint) {
   private def open(path: String, metadata: Map[String, String],
                    timeout: java.time.Duration): ClientStream = {
     var md = metadata
+    if (interceptors.nonEmpty) {
+      val mutable = scala.collection.mutable.Map.empty[String, String]
+      if (md != null) mutable ++= md
+      for (interceptor <- interceptors) {
+        val replaced = interceptor(path, mutable)
+        if (replaced != null) {
+          mutable.clear()
+          mutable ++= replaced
+        }
+      }
+      md = mutable.toMap
+    }
     var deadlineNanos = -1L
     var traceCtx: Tracing.TraceContext = null
     if (timeout != null || Tracing.enabled || structCodecFlag) {

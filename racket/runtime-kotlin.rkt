@@ -1007,6 +1007,7 @@ class Channel {
     val endpoint: Endpoint
     private var traceContext: Tracing.TraceContext? = null
     private var structCodecFlag: Boolean = false
+    private val interceptors = mutableListOf<(String, MutableMap<String, String>) -> Map<String, String>?>()
 
     /**
      * Make every call on this channel request the struct codec
@@ -1024,10 +1025,22 @@ class Channel {
 
     /** A Channel view sharing this endpoint whose outbound spans
      *  are parented to ctx. Explicit call metadata still wins. */
+    /** Install a client interceptor:
+     *  fn(path, metadata) runs before every call (in
+     *  install order). It may mutate the metadata map
+     *  in place (or return a replacement map) or throw
+     *  StatusException to reject the call before any
+     *  frame is sent. Mirrors the server interceptor
+     *  shape. */
+    fun addInterceptor(fn: (String, MutableMap<String, String>) -> Map<String, String>?) {
+        interceptors.add(fn)
+    }
+
     fun withTraceContext(ctx: Tracing.TraceContext?): Channel {
         val ch = Channel(endpoint)
         ch.traceContext = ctx
         ch.structCodecFlag = structCodecFlag
+        ch.interceptors.addAll(interceptors)
         return ch
     }
 
@@ -1163,7 +1176,17 @@ class Channel {
 
     private fun open(path: String, metadata: Map<String, String>?,
                      timeout: java.time.Duration? = null): ClientStream {
-        var metadata = metadata
+        var metadata: Map<String, String>? = run {
+            val md = (metadata ?: emptyMap()).toMutableMap()
+            for (interceptor in interceptors) {
+                val replaced = interceptor(path, md)
+                if (replaced != null) {
+                    md.clear()
+                    md.putAll(replaced)
+                }
+            }
+            md
+        }
         var deadlineNanos = -1L
         var traceCtx: Tracing.TraceContext? = null
         if (timeout != null || Tracing.enabled() || structCodecFlag) {

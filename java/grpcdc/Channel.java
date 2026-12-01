@@ -8,9 +8,22 @@ import java.util.Map;
 
 /** Channel: the client side of one Endpoint. */
 public class Channel {
+    /** Client interceptor: runs before every call (in
+     *  install order). It may mutate the metadata map in
+     *  place (or return a replacement map) or throw
+     *  StatusException to reject the call before any
+     *  frame is sent. Mirrors the server interceptor
+     *  shape. */
+    public interface ClientInterceptor {
+        Map<String, String> intercept(String path, Map<String, String> metadata)
+                throws StatusException;
+    }
+
     private final Endpoint endpoint;
     private Tracing.TraceContext traceContext;
     private boolean structCodec;
+    private final java.util.List<ClientInterceptor> interceptors =
+            new java.util.ArrayList<>();
 
     /** A Channel view sharing this endpoint whose outbound spans
      *  are parented to ctx. Explicit call metadata still wins. */
@@ -18,7 +31,13 @@ public class Channel {
         Channel ch = new Channel(endpoint);
         ch.traceContext = ctx;
         ch.structCodec = structCodec;
+        ch.interceptors.addAll(interceptors);
         return ch;
+    }
+
+    /** Install a client interceptor (see ClientInterceptor). */
+    public void addInterceptor(ClientInterceptor interceptor) {
+        interceptors.add(interceptor);
     }
 
     /**
@@ -194,6 +213,17 @@ public class Channel {
 
     private ClientStream open(String path, Map<String, String> metadata, java.time.Duration timeout)
             throws Exception {
+        Map<String, String> md = new java.util.HashMap<>();
+        if (metadata != null) {
+            md.putAll(metadata);
+        }
+        for (ClientInterceptor interceptor : interceptors) {
+            Map<String, String> replaced = interceptor.intercept(path, md);
+            if (replaced != null) {
+                md = replaced;
+            }
+        }
+        metadata = md;
         long deadlineNanos = -1L;
         Tracing.TraceContext traceCtx = null;
         if (timeout != null || Tracing.enabled() || structCodec) {
