@@ -3096,6 +3096,162 @@ func runConnectStream(mux *Mux, method grpcdc.Method, stream uint32, queue chan 
 GRPC_RUNTIME_EOF
 )
 
+
+(define go-webrtc-transport-body
+#<<GRPC_RUNTIME_EOF
+package grpcdc
+
+// WebRTC transport: adapts a dcwebrtc DataChannel to the grpcdc
+// Transport contract (one Send/Recv is one DataChannel message).
+
+import (
+	"errors"
+	"io"
+
+	dcwebrtc "github.com/browser-grpc/grpc-over-datachannels/webrtc/go"
+)
+
+// DcTransport carries grpcdc frames over one WebRTC DataChannel.
+type DcTransport struct {
+	channel *dcwebrtc.DataChannel
+	inbox   chan []byte
+}
+
+// NewDcTransport wraps a datachannel. Inbound messages are queued
+// from construction, so register it before traffic starts.
+func NewDcTransport(channel *dcwebrtc.DataChannel) *DcTransport {
+	transport := &DcTransport{channel: channel, inbox: make(chan []byte, 256)}
+	channel.OnMessage(func(data []byte, isText bool) {
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		transport.inbox <- cp
+	})
+	return transport
+}
+
+// Stats returns a snapshot of the SCTP association counters
+// for the endpoint carrying this channel (packet-loss
+// instrumentation).
+func (t *DcTransport) Stats() dcwebrtc.AssociationStats { return t.channel.Stats() }
+
+// Send sends one frame as one DataChannel message.
+func (t *DcTransport) Send(payload []byte) error {
+	if t.channel.ReadyState() != "open" {
+		return errors.New("datachannel not open")
+	}
+	t.channel.Send(payload)
+	return nil
+}
+
+// Recv returns the next inbound message.
+func (t *DcTransport) Recv() ([]byte, error) {
+	msg, ok := <-t.inbox
+	if !ok {
+		return nil, io.EOF
+	}
+	return msg, nil
+}
+GRPC_RUNTIME_EOF
+)
+
+(define go-webrtc-direct-body
+#<<GRPC_RUNTIME_EOF
+package grpcdc
+
+// WebRTC-Direct (libp2p-style) client->server helpers: no ICE,
+// no SDP exchange. The listener is identified by the certhash in
+// its multiaddr; dialers pin the listener certificate to it.
+// The TURN variant is the symmetric-NAT path (the whole DTLS
+// session rides a TURN allocation). See dcwebrtc direct.go.
+
+import (
+	"errors"
+	"time"
+
+	dcwebrtc "github.com/browser-grpc/grpc-over-datachannels/webrtc/go"
+)
+
+// DirectListener binds a WebRTC-Direct listener. Its Multiaddr
+// (address + certhash) is everything a dialer needs.
+func DirectListener(addr string) (*dcwebrtc.DirectListener, error) {
+	return dcwebrtc.NewDirectListener(addr, nil)
+}
+
+// AcceptDirectTransport accepts one direct connection and its
+// "grpc" channel; serve it with Server.ServeTransport.
+func AcceptDirectTransport(listener *dcwebrtc.DirectListener) (*DcTransport, error) {
+	endpoint, err := listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	channelCh := make(chan *dcwebrtc.DataChannel, 1)
+	endpoint.SetOnChannel(func(channel *dcwebrtc.DataChannel) {
+		channelCh <- channel
+	})
+	select {
+	case channel := <-channelCh:
+		return NewDcTransport(channel), nil
+	case <-time.After(30 * time.Second):
+		return nil, errors.New("webrtc-direct: no channel opened")
+	}
+}
+
+// DirectClientTransport dials a Direct listener by multiaddr
+// and opens the "grpc" channel; build a generated client with
+// NewChannel(transport).
+func DirectClientTransport(multiaddr string) (*DcTransport, error) {
+	endpoint, err := dcwebrtc.DirectDialMultiaddr(multiaddr, nil)
+	if err != nil {
+		return nil, err
+	}
+	channel := endpoint.OpenChannel(dcwebrtc.DefaultChannelParams("grpc"))
+	return NewDcTransport(channel), nil
+}
+
+// DirectClientTurnTransport dials a Direct listener by
+// multiaddr through a TURN allocation (symmetric-NAT path).
+func DirectClientTurnTransport(multiaddr string, turn dcwebrtc.TurnServerConfig) (*DcTransport, error) {
+	endpoint, err := dcwebrtc.DirectDialTurnMultiaddr(multiaddr, nil, turn)
+	if err != nil {
+		return nil, err
+	}
+	channel := endpoint.OpenChannel(dcwebrtc.DefaultChannelParams("grpc"))
+	return NewDcTransport(channel), nil
+}
+
+// DirectClientEndpoint dials a Direct listener by multiaddr
+// and returns the raw endpoint (no channel opened yet). Use it
+// to open extra application channels next to the "grpc" one --
+// including lossy or unordered ones, via
+// endpoint.OpenChannel(dcwebrtc.ChannelParams{Label: "...",
+// Ordered: false, MaxRetransmits: &n}) or MaxLifetimeMs. The
+// "grpc" channel itself must stay reliable and ordered:
+// grpc-dc framing assumes in-order reliable delivery, so keep
+// DirectClientTransport's defaults for gRPC traffic and use
+// lossy channels only for application data that tolerates
+// drops and reordering.
+func DirectClientEndpoint(multiaddr string) (*dcwebrtc.DcEndpoint, error) {
+	return dcwebrtc.DirectDialMultiaddr(multiaddr, nil)
+}
+
+// DirectClientTurnEndpoint is DirectClientEndpoint through a
+// TURN allocation (symmetric-NAT path).
+func DirectClientTurnEndpoint(multiaddr string, turn dcwebrtc.TurnServerConfig) (*dcwebrtc.DcEndpoint, error) {
+	return dcwebrtc.DirectDialTurnMultiaddr(multiaddr, nil, turn)
+}
+
+// AcceptDirectEndpoint accepts one direct connection and
+// returns the raw endpoint (its "grpc" channel not yet
+// consumed). Incoming application channels -- including
+// lossy/unordered ones opened by the dialer -- surface through
+// endpoint.SetOnChannel; see DirectClientEndpoint for the
+// reliability contract.
+func AcceptDirectEndpoint(listener *dcwebrtc.DirectListener) (*dcwebrtc.DcEndpoint, error) {
+	return listener.Accept()
+}
+GRPC_RUNTIME_EOF
+)
+
 (define (emit-go-connect)
   (cons "connectmux.go" go-connect-body))
 
@@ -3111,7 +3267,9 @@ GRPC_RUNTIME_EOF
    (cons "registry.go" go-registry-body)
    (cons "dynamic.go" go-dynamic-body)
    (cons "http_signaling.go" go-http-signaling-body)
-   (cons "rendezvous.go" go-rendezvous-body)))
+   (cons "rendezvous.go" go-rendezvous-body)
+   (cons "webrtc_transport.go" go-webrtc-transport-body)
+   (cons "webrtc_direct.go" go-webrtc-direct-body)))
 
 (define go-dynamic-body
 #<<GRPC_RUNTIME_EOF
