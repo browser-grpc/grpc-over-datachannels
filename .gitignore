@@ -132,3 +132,6 @@ generated_images/
 /oracle/dart-interop/interop-client
 /oracle/dart-interop/interop-server
 /oracle/dart-interop/.dart_tool/
+
+# coverage.py data
+/python/.coverage
