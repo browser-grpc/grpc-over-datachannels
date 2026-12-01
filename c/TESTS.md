@@ -23,6 +23,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`kitchen_messages.h`](tests/kitchen_messages.h) — Generated suite/example
 - [`main.c`](tests/main.c) — Generated suite/example
 - [`oracle_scenarios.h`](tests/oracle_scenarios.h) — Official-implementation oracle, via the proxy
+- [`test_client_interceptors.h`](tests/test_client_interceptors.h) — Generated suite/example
 - [`test_connectmux.c`](tests/test_connectmux.c) — Generated suite/example
 - [`test_connectmux_parity.c`](tests/test_connectmux_parity.c) — Generated suite/example
 - [`test_connectserver_generated.c`](tests/test_connectserver_generated.c) — Generated suite/example

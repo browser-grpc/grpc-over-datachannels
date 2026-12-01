@@ -475,6 +475,7 @@ test-java:
 	mkdir -p rust/target/jni && JH=$$(dirname $$(dirname $$(readlink -f $$(command -v javac)))) && cc -shared -fPIC -I$$JH/include -I$$JH/include/linux java/jni/structdc_jni.c -ldl -o rust/target/jni/libgrpcdc_structdc_jni.so
 	cd java && mkdir -p build && javac -encoding UTF-8 -d build $$(find grpcdc examples tests -name '*.java') \
 		&& GRPC_DC_STRUCTDC_JNI=$(CURDIR)/rust/target/jni/libgrpcdc_structdc_jni.so GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so java -cp build tests.TestStructCodec \
+		&& java -cp build tests.TestClientInterceptors \
 		&& java -cp build tests.TestCodec && java -cp build tests.TestEcho \
 		&& java -cp build tests.TestInterop && java -cp build tests.TestInteropOracle && java -cp build tests.TestInteropServerOracle && java -cp build tests.TestOracle && java -cp build tests.TestHttp2Oracle \
 		&& java -cp build tests.TestDynamic && java -cp build tests.TestBdd && java -cp build tests.TestDeadline && java -cp build tests.TestTracing \
@@ -490,6 +491,7 @@ test-csharp:
 		&& dotnet build examples/EchoServerStdio/EchoServerStdio.csproj --nologo -v q \
 		&& dotnet build examples/EchoClientStdio/EchoClientStdio.csproj --nologo -v q \
 		&& LD_LIBRARY_PATH=$(CURDIR)/rust/target/release dotnet run --project tests --no-build -- TestStructCodec \
+		&& LD_LIBRARY_PATH=$(CURDIR)/rust/target/release dotnet run --project tests --no-build -- TestClientInterceptors \
 		&& dotnet run --project tests --no-build -- TestCodec \
 		&& dotnet run --project tests --no-build -- TestEcho \
 		&& dotnet run --project tests --no-build -- TestEventBus \
@@ -562,7 +564,7 @@ test-kotlin:
 	$(KOTLINC) -include-runtime kotlin/grpcdc/*.kt kotlin/examples/Pb.kt kotlin/examples/EchoMessages.kt kotlin/examples/EchoRequestStruct.kt kotlin/examples/EchoResponseStruct.kt kotlin/examples/EchoGrpcDc.kt kotlin/examples/EchoServiceImpl.kt kotlin/examples/StdioTransport.kt kotlin/examples/interop/*.kt kotlin/examples/InteropServerStdio/Main.kt -d kotlin/build/interop_server_stdio.jar
 	$(KOTLINC) -include-runtime kotlin/grpcdc/*.kt kotlin/examples/Pb.kt kotlin/examples/EchoMessages.kt kotlin/examples/EchoRequestStruct.kt kotlin/examples/EchoResponseStruct.kt kotlin/examples/EchoGrpcDc.kt kotlin/examples/EchoServiceImpl.kt kotlin/examples/StdioTransport.kt kotlin/examples/EchoClientStdio/Main.kt -d kotlin/build/echo_client_stdio.jar
 	$(KOTLINC) -include-runtime kotlin/grpcdc/*.kt kotlin/examples/StdioTransport.kt kotlin/examples/DynamicEchoService.kt kotlin/examples/DynamicEchoServerStdio/Main.kt -d kotlin/build/dynamic_echo_server_stdio.jar
-	GRPC_DC_STRUCTDC_JNI=$(CURDIR)/rust/target/jni/libgrpcdc_structdc_jni.so GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so java -jar kotlin/build/tests.jar TestStructCodec && java -jar kotlin/build/tests.jar TestCodec && java -jar kotlin/build/tests.jar TestEcho \
+	GRPC_DC_STRUCTDC_JNI=$(CURDIR)/rust/target/jni/libgrpcdc_structdc_jni.so GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so java -jar kotlin/build/tests.jar TestStructCodec && java -jar kotlin/build/tests.jar TestClientInterceptors && java -jar kotlin/build/tests.jar TestCodec && java -jar kotlin/build/tests.jar TestEcho \
 		&& java -jar kotlin/build/tests.jar TestInterop && java -jar kotlin/build/tests.jar TestInteropOracle && java -jar kotlin/build/tests.jar TestInteropServerOracle && java -jar kotlin/build/tests.jar TestHttp2Oracle && java -jar kotlin/build/tests.jar TestOracle \
 		&& java -jar kotlin/build/tests.jar TestDynamic && java -jar kotlin/build/tests.jar TestBdd && java -jar kotlin/build/tests.jar TestDeadline && java -jar kotlin/build/tests.jar TestTracing \
 		&& java -jar kotlin/build/tests.jar TestSidecar && java -jar kotlin/build/tests.jar TestKafkaE2E && java -jar kotlin/build/tests.jar TestBddSchemas \
@@ -579,7 +581,7 @@ test-dart:
 	$(DART) compile exe dart/examples/EchoClientStdio/main.dart -o dart/build/echo_client_stdio
 	$(DART) compile exe dart/examples/DynamicEchoServerStdio/main.dart -o dart/build/dynamic_echo_server_stdio
 	$(DART) compile exe dart/examples/InteropServerStdio/main.dart -o dart/build/interop_server_stdio
-	cd dart && GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so ./build/tests TestStructCodec && ./build/tests TestCodec && ./build/tests TestEcho \
+	cd dart && GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so ./build/tests TestStructCodec && ./build/tests TestClientInterceptors && ./build/tests TestCodec && ./build/tests TestEcho \
 		&& ./build/tests TestInterop && ./build/tests TestInteropOracle && ./build/tests TestInteropServerOracle && ./build/tests TestDartOracle && ./build/tests TestHttp2Oracle && ./build/tests TestOracle \
 		&& ./build/tests TestDynamic && ./build/tests TestBdd && ./build/tests TestDeadline && ./build/tests TestTracing \
 		&& ./build/tests TestEventBus \
@@ -737,7 +739,7 @@ test-lua-wasm-browser:
 RUBY ?= ruby
 
 test-ruby:
-	RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestStructCodec && $(RUBY) ruby/tests/main.rb TestCodec \
+	RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestStructCodec && $(RUBY) ruby/tests/main.rb TestClientInterceptors && $(RUBY) ruby/tests/main.rb TestCodec \
 		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestEcho \
 		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestInterop \
 		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestInteropOracle \
@@ -756,7 +758,7 @@ test-ruby:
 PHP ?= php
 
 test-php:
-	PHP=$(PHP) $(PHP) php/tests/main.php TestStructCodec && $(PHP) php/tests/main.php TestCodec \
+	PHP=$(PHP) $(PHP) php/tests/main.php TestStructCodec && $(PHP) php/tests/main.php TestClientInterceptors && $(PHP) php/tests/main.php TestCodec \
 		&& PHP=$(PHP) $(PHP) php/tests/main.php TestEcho \
 		&& PHP=$(PHP) $(PHP) php/tests/main.php TestInterop \
 		&& PHP=$(PHP) $(PHP) php/tests/main.php TestInteropOracle \
@@ -786,6 +788,7 @@ test-scala:
 	$(SCALAC) -d scala/build/echo_client_stdio.jar scala/grpcdc/*.scala scala/examples/EchoMessages.scala scala/examples/EchoRequestStruct.scala scala/examples/EchoResponseStruct.scala scala/examples/EchoGrpcDc.scala scala/examples/StdioTransport.scala scala/examples/EchoClientStdio/Main.scala
 	$(SCALAC) -d scala/build/dynamic_echo_server_stdio.jar scala/grpcdc/*.scala scala/examples/EchoMessages.scala scala/examples/EchoRequestStruct.scala scala/examples/EchoResponseStruct.scala scala/examples/EchoGrpcDc.scala scala/examples/StdioTransport.scala scala/examples/DynamicEchoService.scala scala/examples/DynamicEchoServerStdio/Main.scala
 	GRPC_DC_STRUCTDC_JNI=$(CURDIR)/rust/target/jni/libgrpcdc_structdc_jni.so GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestStructCodec \
+		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestClientInterceptors \
 		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestCodec \
 		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestEcho \
 		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestInterop \

@@ -20,6 +20,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`ScenarioRunner.swift`](tests/ScenarioRunner.swift) — Generated suite/example
 - [`TestBdd.swift`](tests/TestBdd.swift) — BDD scenario suite (generated)
 - [`TestBddSchemas.swift`](tests/TestBddSchemas.swift) — BDD scenario suite (generated)
+- [`TestClientInterceptors.swift`](tests/TestClientInterceptors.swift) — Generated suite/example
 - [`TestCodec.swift`](tests/TestCodec.swift) — Wire codec vectors
 - [`TestConnectMux.swift`](tests/TestConnectMux.swift) — Generated suite/example
 - [`TestConnectMuxParity.swift`](tests/TestConnectMuxParity.swift) — Generated suite/example

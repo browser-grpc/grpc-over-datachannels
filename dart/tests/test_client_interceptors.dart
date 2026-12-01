@@ -20,7 +20,7 @@ void check(bool ok, String what) {
   }
 }
 
-Future<void> main() async {
+Future<void> testClientInterceptors() async {
   final (a, b) = memoryTransportPair();
   final server = Server();
   EchoGrpcDc.registerEchoServer(server, EchoServiceImpl());
@@ -66,3 +66,5 @@ Future<void> main() async {
 
   print('TestClientInterceptors OK');
 }
+
+Future<void> main() => testClientInterceptors();

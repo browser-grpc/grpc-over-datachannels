@@ -9,6 +9,7 @@ import 'test_codec.dart';
 import 'test_dynamic.dart';
 import 'test_echo.dart';
 import 'test_struct_codec.dart';
+import 'test_client_interceptors.dart';
 import 'test_http2_oracle.dart';
 import 'test_interop.dart';
 import 'test_interop_server_oracle.dart';
@@ -43,6 +44,9 @@ Future<void> main(List<String> args) async {
         break;
       case 'TestStructCodec':
         await testStructCodec();
+        break;
+      case 'TestClientInterceptors':
+        await testClientInterceptors();
         break;
       case 'TestEcho':
         await testEcho();

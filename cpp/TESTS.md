@@ -24,6 +24,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`test_bdd.cpp`](tests/test_bdd.cpp) — BDD scenario suite (generated)
 - [`test_bdd_schemas.cpp`](tests/test_bdd_schemas.cpp) — BDD scenario suite (generated)
 - [`test_bdd_sidecar.cpp`](tests/test_bdd_sidecar.cpp) — BDD scenario suite (generated)
+- [`test_client_interceptors.cpp`](tests/test_client_interceptors.cpp) — Generated suite/example
 - [`test_codec.cpp`](tests/test_codec.cpp) — Wire codec vectors
 - [`test_connectmux_parity.cpp`](tests/test_connectmux_parity.cpp) — Generated suite/example
 - [`test_connectserver_generated.cpp`](tests/test_connectserver_generated.cpp) — Generated suite/example
