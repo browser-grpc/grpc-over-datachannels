@@ -12,9 +12,9 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { extname, join, normalize } from "node:path";
+import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromium, firefox, webkit } from "playwright";
@@ -387,7 +387,56 @@ async function runCase(name, engine) {
         assert.ok(actualMsg.equals(expectedMsg), `${name}: enum-corpus ${lang} ${base} messages differ from native plugin`);
       }
     }
-    console.log(`${name}: webapp parity OK (echo + shop byte-identical via Racket/Wasm plugins, params, per-file download, error surfaced, JS fallback identical, enum corpus identical)`);
+    // Case 7: the first-run demo makes real calls. Reload the
+    // plain app (echo.proto preloaded) and click through it.
+    await page.goto(`${baseUrl}/webapp/index.html`);
+    await page.waitForFunction(() => window.__webappReady, null, { timeout: 60000 });
+    await page.waitForSelector("#status.ok", { timeout: 60000 });
+    await page.click("#first-run");
+    await page.waitForFunction(() => (window.__firstRunOutput ?? "").length > 0, null, { timeout: 120000 });
+    const firstOut = await page.evaluate(() => window.__firstRunOutput);
+    assert.match(firstOut, /echo: hello/, "first-run unary output: " + firstOut);
+    assert.match(firstOut, /tick#0, tick#1, tick#2/, "first-run stream output: " + firstOut);
+    assert.match(await page.textContent("#first-run-status"), /It worked/, "first-run status");
+
+    // Case 8: the struct toggle passes struct_codec=true and
+    // the struct artifacts land in the zip.
+    await page.selectOption('select[data-struct="go"]', "on");
+    await page.selectOption('select[data-struct="js"]', "on");
+    entries = await downloadZip(page);
+    assert.ok(entries.has("gen/go/echo_structdc.go"), "struct zip missing gen/go/echo_structdc.go");
+    assert.match(entries.get("gen/js/echo_pb.js").toString(), /structdc/, "struct js pb carries the struct layout");
+    // The bundled JS runtime carries the Connect transport and
+    // the real-peer helpers.
+    for (const f of ["connectmux.js", "connectdc.js", "rendezvous.js", "signaling.js"]) {
+      assert.ok(entries.has("runtime/js/" + f), "zip missing runtime/js/" + f);
+    }
+
+    // Case 9: the starter kit downloads and its node project
+    // actually runs against the bundled runtime.
+    const [starter] = await Promise.all([
+      page.waitForEvent("download", { timeout: 240000 }),
+      page.click("#starter-kit"),
+    ]);
+    const starterEntries = readZip(await readFile(await starter.path()));
+    for (const p of ["projects/web/index.html", "projects/node/main.mjs", "projects/node/package.json", "projects/python/main.py", "RUN.md"]) {
+      assert.ok(starterEntries.has(p), "starter kit missing " + p);
+    }
+    const starterDir = await mkdtemp(join(tmpdir(), "grpcdc-starter-"));
+    try {
+      for (const [name, data] of starterEntries) {
+        const dest = join(starterDir, name);
+        await mkdir(dirname(dest), { recursive: true });
+        await writeFile(dest, data);
+      }
+      const { stdout } = await run("node", [join(starterDir, "projects/node/main.mjs")], { timeout: 60000 });
+      assert.match(stdout, /Echo\.Unary ->/, "node starter unary line: " + stdout);
+      assert.match(stdout, /Echo\.ServerStream ->/, "node starter stream line: " + stdout);
+    } finally {
+      await rm(starterDir, { recursive: true, force: true });
+    }
+
+    console.log(`${name}: webapp parity OK (echo + shop byte-identical via Racket/Wasm plugins, params, per-file download, error surfaced, JS fallback identical, enum corpus identical, first-run, struct zip, starter kit)`);
   } finally {
     await browser.close();
   }

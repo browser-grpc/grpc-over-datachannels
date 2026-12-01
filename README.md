@@ -112,7 +112,11 @@ edit `.proto` files, pick languages, and download a zip containing
 the schemas, generated stubs (`gen/<lang>/`), the matching runtimes
 (`runtime/<lang>/`), and a README. Schema compilation in the page is
 `protocompile` (the compiler library behind buf) built to
-WebAssembly (`webapp/compiler/`).
+WebAssembly (`webapp/compiler/`). Per language, a **struct: on**
+toggle adds the packed struct codec (`struct_codec=true`), and the
+JavaScript runtime in the zip includes the Connect transport
+(`connectmux.js`, for connect-es clients over a DataChannel) and
+the rendezvous/signaling helpers for real RTCPeerConnections.
 
 Generation itself runs the actual Racket protoc plugins: the 21
 assembled `bin/protoc-gen-grpc-dc-*` programs execute inside a
