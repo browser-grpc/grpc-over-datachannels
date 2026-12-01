@@ -831,8 +831,9 @@ func MetadataFromContext(ctx context.Context) map[string]string {
 
 // Channel is the client side of one Endpoint.
 type Channel struct {
-	ep          *Endpoint
-	structCodec bool
+	ep           *Endpoint
+	structCodec  bool
+	interceptors []ClientInterceptor
 }
 
 // SetStructCodec makes every call on this channel request the
@@ -981,7 +982,34 @@ func (s *ClientStream) Recv(resp Unmarshaler) error {
 	}
 }
 
+// ClientInterceptor runs before a call is opened (in
+// install order). It receives the call path and the
+// metadata map (mutate it in place to add/change
+// headers) and may return a status to reject the call
+// before any frame is sent, or a replacement context.
+// Mirrors the server Interceptor shape.
+type ClientInterceptor func(ctx context.Context, info CallInfo) (context.Context, *StatusError)
+
+// AddClientInterceptor installs a client interceptor
+// (see ClientInterceptor).
+func (ch *Channel) AddClientInterceptor(interceptor ClientInterceptor) {
+	ch.interceptors = append(ch.interceptors, interceptor)
+}
+
 func (ch *Channel) open(ctx context.Context, path string, metadata map[string]string) (*ClientStream, error) {
+	if metadata == nil {
+		metadata = map[string]string{}
+	}
+	for _, interceptor := range ch.interceptors {
+		var st *StatusError
+		ctx, st = interceptor(ctx, CallInfo{Path: path, Metadata: metadata})
+		if st != nil {
+			return nil, st
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+	}
 	var traceCtx *traceContext
 	_, hasDeadline := ctx.Deadline()
 	if hasDeadline || getTracer() != nil || ch.structCodec {
