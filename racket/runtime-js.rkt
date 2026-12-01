@@ -4819,10 +4819,26 @@ export function serveGeneratedService(frameChannel, serviceDef) {
  */
 export function createConnectMuxTransport(frameChannel, codec) {
   const mux = new MuxClient(frameChannel);
+  // A codec may declare its Connect content-type
+  // (e.g. "application/json" for a protobuf-JSON
+  // codec); signal it to gateways/servers as headers
+  // metadata so the far side answers in the same codec.
+  const codecMetadata = (header, streaming = false) => {
+    const md = headersToMetadata(header);
+    if (codec && codec.contentType) {
+      // Unary JSON is application/json; streaming JSON
+      // is application/connect+json.
+      const ct = streaming && codec.contentType === "application/json"
+        ? "application/connect+json"
+        : codec.contentType;
+      md.push(["content-type", ct]);
+    }
+    return md;
+  };
 
   return {
     async unary(method, signal, timeoutMs, header, input) {
-      const id = mux.open(`/${method.parent.typeName}/${method.name}`, "unary", headersToMetadata(header));
+      const id = mux.open(`/${method.parent.typeName}/${method.name}`, "unary", codecMetadata(header));
       mux.sendData(id, codec.serialize(method.input, input));
       mux.halfClose(id);
       let message;
@@ -4860,7 +4876,7 @@ export function createConnectMuxTransport(frameChannel, codec) {
     },
 
     async stream(method, signal, timeoutMs, header, input) {
-      const id = mux.open(`/${method.parent.typeName}/${method.name}`, "streaming", headersToMetadata(header));
+      const id = mux.open(`/${method.parent.typeName}/${method.name}`, "streaming", codecMetadata(header, true));
       // Request pump (independent task: conversational bidi).
       (async () => {
         try {

@@ -25,7 +25,7 @@ import test, { before, after } from "node:test";
 
 import { createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, fromJson, toBinary, toJson } from "@bufbuild/protobuf";
 import { fileDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import {
   FileDescriptorProtoSchema,
@@ -51,6 +51,12 @@ const ElizaService = serviceDesc(file, 0);
 const codec = {
   serialize: (desc, v) => toBinary(desc, create(desc, v)),
   deserialize: (desc, bytes) => fromBinary(desc, bytes),
+};
+
+const jsonCodec = {
+  contentType: "application/json",
+  serialize: (desc, v) => new TextEncoder().encode(JSON.stringify(toJson(desc, create(desc, v)))),
+  deserialize: (desc, bytes) => fromJson(desc, JSON.parse(new TextDecoder().decode(bytes))),
 };
 
 function freePort() {
@@ -124,6 +130,7 @@ let oracleProc;
 let gatewayProc;
 let httpClient;
 let muxClient;
+let muxJsonClient;
 let esOracleProc;
 let esGatewayProc;
 let httpEsClient;
@@ -151,7 +158,11 @@ async function spawnPair(backendCmd, backendWait) {
     ElizaService,
     createConnectMuxTransport(tcpFrameChannel(gatewayPort), codec),
   );
-  return { backend, gateway, http, mux };
+  const muxJson = createClient(
+    ElizaService,
+    createConnectMuxTransport(tcpFrameChannel(gatewayPort), jsonCodec),
+  );
+  return { backend, gateway, http, mux, muxJson };
 }
 
 before(async () => {
@@ -161,6 +172,7 @@ before(async () => {
   gatewayProc = go.gateway;
   httpClient = go.http;
   muxClient = go.mux;
+  muxJsonClient = go.muxJson;
   if (ES_ORACLE) {
     const es = await spawnPair(["node", ES_ORACLE, "{port}"], "eliza oracle (es)");
     esOracleProc = es.backend;
@@ -262,6 +274,18 @@ test("differential: Chat conversational identical", { skip }, async () => {
   const viaMux = await conversational(muxClient)(["first", "second"]);
   assert.deepEqual(viaMux, viaHttp);
   assert.deepEqual(viaMux, ['Eliza: you said "first"', 'Eliza: you said "second"']);
+});
+
+test("differential: Say unary with JSON codec identical", { skip }, async () => {
+  const viaMux = await muxJsonClient.say({ sentence: "hello json" });
+  assert.equal(viaMux.sentence, "You said: hello json");
+  const viaHttp = await httpClient.say({ sentence: "hello json" });
+  assert.deepEqual(viaMux, viaHttp);
+});
+
+test("differential: SayMany streaming with JSON codec identical", { skip }, async () => {
+  const viaMux = await collect(muxJsonClient.sayMany({ sentence: "one two three" }));
+  assert.deepEqual(viaMux, ["one", "two", "three"]);
 });
 
 test("differential: headers + trailers + forwarded metadata identical", { skip }, async () => {

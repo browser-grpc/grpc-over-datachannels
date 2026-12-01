@@ -163,8 +163,9 @@ async fn run_unary_h1(
     };
     let (mut brx, mut btx) = backend.into_split();
     let mut head = format!(
-        "POST {path} HTTP/1.1\r\nhost: {}\r\ncontent-type: application/proto\r\nconnect-protocol-version: 1\r\ncontent-length: {}\r\nconnection: close\r\n",
+        "POST {path} HTTP/1.1\r\nhost: {}\r\ncontent-type: {}\r\nconnect-protocol-version: 1\r\ncontent-length: {}\r\nconnection: close\r\n",
         gw.backend,
+        request_content_type(&metadata, false),
         request_body.len()
     );
     for (k, v) in &metadata {
@@ -298,6 +299,30 @@ fn decode_chunked(raw: &[u8]) -> Vec<u8> {
 /// Headers the gateway must not forward (hop-by-hop or
 /// Connect-protocol-owned). Everything else the client
 /// sent reaches the backend, and vice versa.
+
+/// The Connect content-type for a call: the client's
+/// signaled codec (mux headers metadata "content-type")
+/// when it is a Connect codec this gateway speaks,
+/// normalized per call shape (unary JSON is
+/// application/json, streaming JSON is
+/// application/connect+json); otherwise protobuf.
+fn request_content_type(metadata: &[(String, String)], streaming: bool) -> &'static str {
+    let signaled = metadata
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.to_ascii_lowercase());
+    match (signaled.as_deref(), streaming) {
+        (Some("application/json"), false) => "application/json",
+        (Some("application/connect+json"), false) => "application/json",
+        (Some("application/connect+json"), true) => "application/connect+json",
+        (Some("application/json"), true) => "application/connect+json",
+        (Some("application/proto"), false) => "application/proto",
+        (Some("application/connect+proto"), true) => "application/connect+proto",
+        _ if streaming => "application/connect+proto",
+        _ => "application/proto",
+    }
+}
+
 fn is_forwardable(lower_key: &str) -> bool {
     !matches!(
         lower_key,
@@ -360,7 +385,7 @@ async fn run_stream_h2(
     let mut builder = http::Request::builder()
         .method(http::Method::POST)
         .uri(format!("http://{}{}", gw.backend, path))
-        .header("content-type", "application/connect+proto")
+        .header("content-type", request_content_type(&metadata, true))
         .header("connect-protocol-version", "1")
         .header("te", "trailers");
     for (k, v) in &metadata {
@@ -656,7 +681,7 @@ async fn run_unary_h2(
     let mut builder = http::Request::builder()
         .method(http::Method::POST)
         .uri(format!("http://{}{}", gw.backend, path))
-        .header("content-type", "application/proto")
+        .header("content-type", request_content_type(&metadata, false))
         .header("connect-protocol-version", "1")
         .header("te", "trailers");
     for (k, v) in &metadata {
@@ -736,5 +761,40 @@ async fn run_unary_h2(
             drop(mux);
             gw.conn.send_frame(&frame).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::request_content_type;
+
+    fn md(ct: &str) -> Vec<(String, String)> {
+        vec![("content-type".to_string(), ct.to_string())]
+    }
+
+    #[test]
+    fn content_type_defaults_to_proto() {
+        assert_eq!(request_content_type(&[], false), "application/proto");
+        assert_eq!(request_content_type(&[], true), "application/connect+proto");
+    }
+
+    #[test]
+    fn content_type_json_normalizes_per_shape() {
+        assert_eq!(request_content_type(&md("application/json"), false), "application/json");
+        assert_eq!(request_content_type(&md("application/json"), true), "application/connect+json");
+        assert_eq!(
+            request_content_type(&md("application/connect+json"), false),
+            "application/json"
+        );
+        assert_eq!(
+            request_content_type(&md("application/connect+json"), true),
+            "application/connect+json"
+        );
+    }
+
+    #[test]
+    fn content_type_unknown_falls_back_to_proto() {
+        assert_eq!(request_content_type(&md("text/plain"), false), "application/proto");
+        assert_eq!(request_content_type(&md("text/plain"), true), "application/connect+proto");
     }
 }
