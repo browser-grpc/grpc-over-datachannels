@@ -1226,8 +1226,10 @@ GRPC_RUNTIME_EOF
 #pragma once
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "grpcdc/endpoint.hpp"
@@ -1235,6 +1237,13 @@ GRPC_RUNTIME_EOF
 namespace grpcdc {
 
 /// Channel: the client side of one Endpoint.
+/// Client interceptor: runs before every call (in install
+/// order). It may mutate the metadata in place or throw a
+/// StatusException to reject the call before any frame is
+/// sent. Mirrors addInterceptor in the other grpcdc runtimes.
+using ClientInterceptor =
+    std::function<void(const std::string& path, Metadata& metadata)>;
+
 class Channel {
  public:
   /// Make every call on this channel request the struct codec
@@ -1246,6 +1255,12 @@ class Channel {
 
   /// Whether this channel requests the struct codec on every call.
   bool struct_codec() const { return struct_codec_; }
+
+  /// Install a client interceptor (install order).
+  void AddInterceptor(ClientInterceptor interceptor) {
+    interceptors_.push_back(std::move(interceptor));
+  }
+
   /// Wrap a transport, allocating odd stream ids.
   explicit Channel(std::shared_ptr<Transport> transport)
       : endpoint_(std::make_shared<Endpoint>(std::move(transport), true)) {
@@ -1266,6 +1281,7 @@ class Channel {
     Channel ch(endpoint_);
     ch.trace_context_ = ctx;
     ch.struct_codec_ = struct_codec_;
+    ch.interceptors_ = interceptors_;
     return ch;
   }
 
@@ -1525,7 +1541,7 @@ class Channel {
     const Metadata* md = metadata;
     std::optional<std::chrono::steady_clock::time_point> deadline;
     std::optional<Tracing::TraceContext> trace_ctx;
-    if (timeout || Tracing::Enabled() || struct_codec_) {
+    if (timeout || Tracing::Enabled() || struct_codec_ || !interceptors_.empty()) {
       if (metadata) merged = *metadata;
       if (struct_codec_) {
         merged[Codec::kStructCodecHeader] = Codec::kStructCodecV1;
@@ -1542,6 +1558,14 @@ class Channel {
         if (trace_ctx) {
           merged["traceparent"] =
               Tracing::FormatTraceparent(trace_ctx->trace_id, trace_ctx->span_id, trace_ctx->sampled);
+        }
+      }
+      for (const auto& interceptor : interceptors_) {
+        try {
+          interceptor(path, merged);
+        } catch (const StatusException& se) {
+          Tracing::TraceEnd("client", path, trace_ctx, wire::StatusName(se.code()));
+          throw;
         }
       }
       md = &merged;
@@ -1582,6 +1606,7 @@ class Channel {
   std::shared_ptr<Endpoint> endpoint_;
   std::optional<Tracing::TraceContext> trace_context_;
   bool struct_codec_ = false;
+  std::vector<ClientInterceptor> interceptors_;
 };
 
 }  // namespace grpcdc

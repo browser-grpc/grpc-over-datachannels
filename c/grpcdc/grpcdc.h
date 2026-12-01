@@ -189,6 +189,19 @@ grpcdc_status grpcdc_parse_status_payload(const uint8_t *payload, size_t len);
 #define GRPCDC_STRUCT_CODEC_HEADER "dc-codec"
 #define GRPCDC_STRUCT_CODEC_V1 "struct-v1"
 
+/* Client interceptor: runs before every call (in install
+   order). It may mutate md in place — replace a value, or
+   append entries (the runtime reserves slack for 16 extra
+   entries beyond the caller's) — or return a non-OK status
+   to reject the call before any frame is sent. Mirrors
+   addInterceptor in the other grpcdc runtimes. */
+typedef grpcdc_status (*grpcdc_client_interceptor_fn)(void *ctx, const char *path,
+                                                       grpcdc_kv *md, size_t *md_count);
+typedef struct {
+    grpcdc_client_interceptor_fn fn;
+    void *ctx;
+} grpcdc_client_interceptor;
+
 typedef struct grpcdc_channel {
     grpcdc_transport *transport;
     uint32_t next_stream_id;
@@ -196,6 +209,9 @@ typedef struct grpcdc_channel {
     grpcdc_trace_context trace_parent;
     /* Request the struct codec on every call (grpcdc_channel_set_struct_codec). */
     bool struct_codec;
+    /* Client interceptors (grpcdc_channel_add_interceptor). */
+    grpcdc_client_interceptor interceptors[8];
+    size_t interceptor_count;
 } grpcdc_channel;
 
 /* Make every call on this channel request the struct codec
@@ -215,6 +231,10 @@ void grpcdc_channel_set_trace_parent(grpcdc_channel *ch,
                                      const grpcdc_trace_context *ctx);
 
 void grpcdc_channel_init(grpcdc_channel *ch, grpcdc_transport *transport);
+
+/* Install a client interceptor (install order; at most 8). */
+void grpcdc_channel_add_interceptor(grpcdc_channel *ch,
+                                    grpcdc_client_interceptor_fn fn, void *ctx);
 
 typedef struct grpcdc_stream grpcdc_stream;
 

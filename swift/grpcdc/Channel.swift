@@ -27,11 +27,18 @@ public func RunBlocking<T>(_ body: @escaping () async throws -> T) throws -> T {
 }
 #endif
 
+/// Client interceptor: runs before every call (in install
+/// order). It may mutate the metadata in place or throw a
+/// StatusException to reject the call before any frame is
+/// sent. Mirrors addInterceptor in the other grpcdc runtimes.
+public typealias ClientInterceptor = (String, inout [String: String]) throws -> Void
+
 /// Channel: the client side of one Endpoint.
 public final class Channel {
     private let endpointInstance: Endpoint
     private var traceContext: Tracing.TraceContext? = nil
     private var structCodecFlag: Bool = false
+    private var interceptors: [ClientInterceptor] = []
 
     /// Make every call on this channel request the struct codec
     /// (HEADERS marker dc-codec: struct-v1) and encode requests /
@@ -45,12 +52,18 @@ public final class Channel {
     /// Whether this channel requests the struct codec on every call.
     public var structCodec: Bool { structCodecFlag }
 
+    /// Install a client interceptor (install order).
+    public func AddInterceptor(_ interceptor: @escaping ClientInterceptor) {
+        interceptors.append(interceptor)
+    }
+
     /// A Channel view sharing this endpoint whose outbound spans
     /// are parented to ctx. Explicit call metadata still wins.
     public func WithTraceContext(_ ctx: Tracing.TraceContext?) -> Channel {
         let ch = Channel(endpoint: endpointInstance)
         ch.traceContext = ctx
         ch.structCodecFlag = structCodecFlag
+        ch.interceptors = interceptors
         return ch
     }
 
@@ -172,7 +185,7 @@ public final class Channel {
         var metadata = metadata
         var deadlineMs: Double? = nil
         var traceCtx: Tracing.TraceContext? = nil
-        if timeout != nil || Tracing.Enabled || structCodecFlag {
+        if timeout != nil || Tracing.Enabled || structCodecFlag || !interceptors.isEmpty {
             var merged = metadata ?? [:]
             if structCodecFlag {
                 merged[Codec.StructCodecHeader] = Codec.StructCodecV1
@@ -186,6 +199,14 @@ public final class Channel {
                 traceCtx = Tracing.TraceStart("client", path, parent)
                 if let traceCtx {
                     merged["traceparent"] = Tracing.FormatTraceparent(traceCtx.traceId, traceCtx.spanId, traceCtx.sampled)
+                }
+            }
+            for interceptor in interceptors {
+                do {
+                    try interceptor(path, &merged)
+                } catch let status as StatusException {
+                    Tracing.TraceEnd("client", path, traceCtx, Wire.StatusName(status.code))
+                    throw status
                 }
             }
             metadata = merged

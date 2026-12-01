@@ -9,6 +9,7 @@ if args.count < 2 {
 do {
     switch args[1] {
     case "TestStructCodec": try TestStructCodec()
+    case "TestClientInterceptors": try TestClientInterceptors()
     case "TestCodec": try TestCodec()
     case "TestEcho": try TestEcho()
     case "TestEventBus": try TestEventBus()

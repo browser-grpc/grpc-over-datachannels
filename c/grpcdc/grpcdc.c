@@ -726,6 +726,15 @@ void grpcdc_channel_set_struct_codec(grpcdc_channel *ch, bool enabled) {
     ch->struct_codec = enabled;
 }
 
+void grpcdc_channel_add_interceptor(grpcdc_channel *ch,
+                                    grpcdc_client_interceptor_fn fn, void *ctx) {
+    if (ch->interceptor_count < 8) {
+        ch->interceptors[ch->interceptor_count].fn = fn;
+        ch->interceptors[ch->interceptor_count].ctx = ctx;
+        ch->interceptor_count++;
+    }
+}
+
 bool grpcdc_stream_struct_codec(const grpcdc_stream *s) {
     return s ? s->struct_codec : false;
 }
@@ -806,8 +815,8 @@ grpcdc_status grpcdc_channel_open(grpcdc_channel *ch, const char *path,
     size_t merged_count = md_count;
     char *timeout = NULL;
     char tpbuf[56];
-    if (deadline_ms > 0 || s->trace.active || ch->struct_codec) {
-        merged = (grpcdc_kv *)malloc(sizeof(grpcdc_kv) * (md_count + 3));
+    if (deadline_ms > 0 || s->trace.active || ch->struct_codec || ch->interceptor_count > 0) {
+        merged = (grpcdc_kv *)malloc(sizeof(grpcdc_kv) * (md_count + 3 + (ch->interceptor_count > 0 ? 16 : 0)));
         if (md_count) memcpy(merged, md, sizeof(grpcdc_kv) * md_count);
         merged_count = md_count;
         if (ch->struct_codec) {
@@ -826,6 +835,17 @@ grpcdc_status grpcdc_channel_open(grpcdc_channel *ch, const char *path,
             merged[merged_count].key = "traceparent";
             merged[merged_count].value = tpbuf;
             merged_count++;
+        }
+        for (size_t i = 0; i < ch->interceptor_count; i++) {
+            grpcdc_status ist = ch->interceptors[i].fn(
+                ch->interceptors[i].ctx, path, merged, &merged_count);
+            if (!grpcdc_status_is_ok(ist)) {
+                stream_end_trace(s, grpcdc_status_name(ist.code));
+                free(merged);
+                free(timeout);
+                free(s);
+                return ist;
+            }
         }
     }
     grpcdc_bytes headers;

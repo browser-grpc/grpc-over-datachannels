@@ -519,12 +519,12 @@ CXXFLAGS ?= -std=c++17 -pthread -O1 -Icpp -I.
 test-cpp:
 	cd rust && cargo build --release
 	mkdir -p cpp/build
-	$(CXX) $(CXXFLAGS) cpp/tests/main.cpp cpp/tests/test_codec.cpp cpp/tests/test_echo.cpp cpp/tests/test_interop.cpp cpp/tests/test_interop_oracle.cpp cpp/tests/test_interop_server_oracle.cpp cpp/tests/test_oracle.cpp cpp/tests/test_dynamic.cpp cpp/tests/test_bdd.cpp cpp/tests/test_deadline.cpp cpp/tests/test_tracing.cpp cpp/tests/test_inline_pump.cpp cpp/tests/test_pb_messages.cpp cpp/tests/test_bdd_schemas.cpp cpp/tests/test_sidecar.cpp cpp/tests/test_bdd_sidecar.cpp cpp/tests/test_eventbus.cpp cpp/tests/test_kafka_e2e.cpp cpp/tests/test_struct_codec.cpp -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o cpp/build/tests
+	$(CXX) $(CXXFLAGS) cpp/tests/main.cpp cpp/tests/test_codec.cpp cpp/tests/test_echo.cpp cpp/tests/test_interop.cpp cpp/tests/test_interop_oracle.cpp cpp/tests/test_interop_server_oracle.cpp cpp/tests/test_oracle.cpp cpp/tests/test_dynamic.cpp cpp/tests/test_bdd.cpp cpp/tests/test_deadline.cpp cpp/tests/test_tracing.cpp cpp/tests/test_inline_pump.cpp cpp/tests/test_pb_messages.cpp cpp/tests/test_bdd_schemas.cpp cpp/tests/test_sidecar.cpp cpp/tests/test_bdd_sidecar.cpp cpp/tests/test_eventbus.cpp cpp/tests/test_kafka_e2e.cpp cpp/tests/test_struct_codec.cpp cpp/tests/test_client_interceptors.cpp -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o cpp/build/tests
 	$(CXX) $(CXXFLAGS) cpp/examples/echo_server_stdio.cpp -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o cpp/build/echo_server_stdio
 	$(CXX) $(CXXFLAGS) cpp/examples/echo_client_stdio.cpp -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o cpp/build/echo_client_stdio
 	$(CXX) $(CXXFLAGS) cpp/examples/dynamic_echo_server_stdio.cpp -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o cpp/build/dynamic_echo_server_stdio
 	$(CXX) $(CXXFLAGS) cpp/examples/interop_server_stdio.cpp -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o cpp/build/interop_server_stdio
-	cd cpp && ./build/tests TestStructCodec && ./build/tests TestCodec && ./build/tests TestEcho \
+	cd cpp && ./build/tests TestStructCodec && ./build/tests TestClientInterceptors && ./build/tests TestCodec && ./build/tests TestEcho \
 		&& ./build/tests TestInterop && ./build/tests TestInteropOracle && ./build/tests TestInteropServerOracle && ./build/tests TestOracle \
 		&& ./build/tests TestDynamic && ./build/tests TestBdd && ./build/tests TestDeadline && ./build/tests TestTracing \
 		&& ./build/tests TestEventBus \
@@ -545,7 +545,7 @@ test-swift:
 	$(SWIFTC) -swift-version 5 -O -L $(CURDIR)/rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $(CURDIR)/rust/target/release swift/grpcdc/*.swift swift/examples/Pb.swift swift/examples/EchoMessages.swift swift/examples/EchoRequestStruct.swift swift/examples/EchoResponseStruct.swift swift/examples/StructDcBridge.swift swift/examples/EchoGrpcDc.swift swift/examples/EchoServiceImpl.swift swift/examples/StdioTransport.swift swift/examples/EchoClientStdio/main.swift -o swift/build/echo_client_stdio
 	$(SWIFTC) -swift-version 5 -O swift/grpcdc/*.swift swift/examples/StdioTransport.swift swift/examples/DynamicEchoService.swift swift/examples/DynamicEchoServerStdio/main.swift -o swift/build/dynamic_echo_server_stdio
 	$(SWIFTC) -swift-version 5 -O -L $(CURDIR)/rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $(CURDIR)/rust/target/release swift/grpcdc/*.swift swift/examples/Pb.swift swift/examples/EchoMessages.swift swift/examples/EchoRequestStruct.swift swift/examples/EchoResponseStruct.swift swift/examples/StructDcBridge.swift swift/examples/EchoGrpcDc.swift swift/examples/EchoServiceImpl.swift swift/examples/StdioTransport.swift swift/examples/interop/*.swift swift/examples/InteropServerStdio/main.swift -o swift/build/interop_server_stdio
-	cd swift && LD_LIBRARY_PATH=$(CURDIR)/rust/target/release ./build/tests TestStructCodec && ./build/tests TestCodec && ./build/tests TestEcho \
+	cd swift && LD_LIBRARY_PATH=$(CURDIR)/rust/target/release ./build/tests TestStructCodec && ./build/tests TestClientInterceptors && ./build/tests TestCodec && ./build/tests TestEcho \
 		&& ./build/tests TestInterop && ./build/tests TestInteropOracle && ./build/tests TestInteropServerOracle && ./build/tests TestHttp2Oracle && ./build/tests TestOracle \
 		&& ./build/tests TestDynamic && ./build/tests TestBdd && ./build/tests TestDeadline && ./build/tests TestTracing \
 		&& ./build/tests TestEventBus \
@@ -590,7 +590,7 @@ ZIG ?= zig
 test-zig:
 	cd rust && cargo build --release
 	cd zig && rm -rf build .zig-cache && $(ZIG) build --prefix build
-	cd zig && LD_LIBRARY_PATH=$(CURDIR)/rust/target/release ./build/bin/tests TestStructCodec && ./build/bin/tests TestCodec && ./build/bin/tests TestEcho \
+	cd zig && LD_LIBRARY_PATH=$(CURDIR)/rust/target/release ./build/bin/tests TestStructCodec && ./build/bin/tests TestClientInterceptors && ./build/bin/tests TestCodec && ./build/bin/tests TestEcho \
 		&& ./build/bin/tests TestInterop && ./build/bin/tests TestInteropOracle && ./build/bin/tests TestInteropServerOracle && ./build/bin/tests TestHttp2Oracle && ./build/bin/tests TestOracle \
 		&& ./build/bin/tests TestDynamic && ./build/bin/tests TestBdd && ./build/bin/tests TestDeadline && ./build/bin/tests TestTracing \
 		&& ./build/bin/tests TestPbMessages && ./build/bin/tests TestBddSchemas && ./build/bin/tests TestSidecar \
@@ -608,12 +608,12 @@ test-c:
 	$(CC) $(CFLAGS_C) c/grpcdc/grpcdc.c c/grpcdc/memory_transport.c c/examples/stdio_transport.c c/examples/echo_server_stdio.c -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o c/build/echo_server_stdio
 	$(CC) $(CFLAGS_C) c/grpcdc/grpcdc.c c/grpcdc/memory_transport.c c/examples/stdio_transport.c c/examples/echo_client_stdio.c -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o c/build/echo_client_stdio
 	$(CC) $(CFLAGS_C) c/grpcdc/grpcdc.c c/grpcdc/memory_transport.c c/examples/stdio_transport.c c/examples/interop_server_stdio.c -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o c/build/interop_server_stdio
-	./c/build/tests TestStructCodec && ./c/build/tests TestCodec && ./c/build/tests TestEcho && ./c/build/tests TestPbMessages && ./c/build/tests TestBdd && ./c/build/tests TestBddSchemas && ./c/build/tests TestOracle && ./c/build/tests TestInteropOracle && ./c/build/tests TestInteropServerOracle && ./c/build/tests TestDynamic && ./c/build/tests TestTracing && ./c/build/tests TestSidecar && ./c/build/tests TestKafkaE2E && ./c/build/tests TestEventBus
+	./c/build/tests TestStructCodec && ./c/build/tests TestClientInterceptors && ./c/build/tests TestCodec && ./c/build/tests TestEcho && ./c/build/tests TestPbMessages && ./c/build/tests TestBdd && ./c/build/tests TestBddSchemas && ./c/build/tests TestOracle && ./c/build/tests TestInteropOracle && ./c/build/tests TestInteropServerOracle && ./c/build/tests TestDynamic && ./c/build/tests TestTracing && ./c/build/tests TestSidecar && ./c/build/tests TestKafkaE2E && ./c/build/tests TestEventBus
 
 LUA ?= lua
 
 test-lua:
-	LUA=$(LUA) $(LUA) lua/tests/main.lua TestStructCodec && $(LUA) lua/tests/main.lua TestCodec \
+	LUA=$(LUA) $(LUA) lua/tests/main.lua TestStructCodec && $(LUA) lua/tests/main.lua TestClientInterceptors && $(LUA) lua/tests/main.lua TestCodec \
 		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestEcho \
 		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestInterop \
 		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestInteropOracle \
