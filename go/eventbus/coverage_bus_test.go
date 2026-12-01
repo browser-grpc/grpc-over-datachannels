@@ -10,6 +10,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	grpcdc "github.com/browser-grpc/grpc-over-datachannels/go"
 )
 
 func TestCoverageBrokerLocal(t *testing.T) {
@@ -105,5 +107,49 @@ func TestCoverageMessageRoundtrips(t *testing.T) {
 		}
 		// Struct-codec transcode must also roundtrip via the
 		// generated MarshalStructDC/UnmarshalStructDC pair.
+	}
+}
+
+func TestCoverageBrokerService(t *testing.T) {
+	// The broker as a generated EventBus server over a
+	// loopback channel: Register + Publish + Subscribe.
+	a, b := grpcdc.MemoryTransportPair()
+	server := grpcdc.NewServer()
+	broker := NewEventBusBroker()
+	broker.Register(server)
+	server.ServeTransport(b)
+	client := NewEventBusClient(grpcdc.NewChannel(a))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := client.Subscribe(ctx, &SubscribeRequest{
+		Filter: []*TagValue{TagString(Tag_KIND, "greeting")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); broker.Stats().Subscribers != 1; {
+		if time.Now().After(deadline) {
+			t.Fatal("subscription never registered")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	reply, err := client.Publish(ctx, &PublishRequest{
+		Tags:        []*TagValue{TagString(Tag_KIND, "greeting")},
+		Payload:     []byte("via-grpc"),
+		PublisherId: "svc-test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.Seq != 1 {
+		t.Fatalf("seq = %d, want 1", reply.Seq)
+	}
+	ev, err := stream.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(ev.Payload) != "via-grpc" {
+		t.Fatalf("event payload = %q", ev.Payload)
 	}
 }

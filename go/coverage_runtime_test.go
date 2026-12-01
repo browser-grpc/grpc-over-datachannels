@@ -7,7 +7,12 @@ package grpcdc
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestCoverageTraceFilter(t *testing.T) {
@@ -96,5 +101,81 @@ func TestCoverageChannelEndpointAndClose(t *testing.T) {
 		// Some paths surface closure on first Recv instead; accept either
 		// signal but require that the stream is unusable.
 		t.Log("open on closed endpoint returned no immediate error (closure surfaces later)")
+	}
+}
+
+func TestCoverageHTTPSignalingHandler(t *testing.T) {
+	handler := HttpSignalingHandler(NewServer(), HttpSignalingOptions{})
+
+	// Wrong path -> 404; wrong method -> 405; bad JSON -> 400.
+	rec := httptest.NewRecorder()
+	handler(rec, httptest.NewRequest(http.MethodPost, "/other", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("wrong path = %d, want 404", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	handler(rec, httptest.NewRequest(http.MethodGet, DefaultSignalingPath, nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET = %d, want 405", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	handler(rec, httptest.NewRequest(http.MethodPost, DefaultSignalingPath, strings.NewReader("{not json")))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad json = %d, want 400", rec.Code)
+	}
+
+	// Standalone server binds and shuts down.
+	srv, err := ServeHttpSignaling("127.0.0.1:0", NewServer(), HttpSignalingOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv.Addr == "" {
+		t.Fatal("ServeHttpSignaling returned no address")
+	}
+	_ = srv.Close()
+}
+
+func TestCoverageSidecarStreamConn(t *testing.T) {
+	r, w := io.Pipe()
+	tr := NewStreamTransport(r, w)
+	defer tr.Close()
+	go func() {
+		_ = tr.Send([]byte("frame"))
+	}()
+	got, err := tr.Recv()
+	if err != nil || string(got) != "frame" {
+		t.Fatalf("sidecar roundtrip = %q, %v", got, err)
+	}
+	// net.Conn surface of the stdio stream adapter.
+	c := &streamConn{r: r, w: w}
+	if c.LocalAddr().Network() != "stdio" || c.RemoteAddr().String() != "stdio" {
+		t.Fatal("streamConn addresses")
+	}
+	if c.SetDeadline(time.Now()) != nil || c.SetReadDeadline(time.Now()) != nil || c.SetWriteDeadline(time.Now()) != nil {
+		t.Fatal("streamConn deadlines should be no-ops")
+	}
+	_ = NewStdioTransport()
+}
+
+func TestCoverageSignalingSessions(t *testing.T) {
+	core := &httpSignalingCore{}
+	session := core.addSession(nil)
+	if session == "" {
+		t.Fatal("addSession returned empty id")
+	}
+	if len(core.sessions) != 1 {
+		t.Fatalf("sessions = %d, want 1", len(core.sessions))
+	}
+	core.deleteSession(session)
+	if len(core.sessions) != 0 {
+		t.Fatalf("after delete sessions = %d, want 0", len(core.sessions))
+	}
+	// Candidate for an unknown session -> 404 (sessionPeer miss).
+	handler := HttpSignalingHandler(NewServer(), HttpSignalingOptions{})
+	rec := httptest.NewRecorder()
+	handler(rec, httptest.NewRequest(http.MethodPost, DefaultSignalingPath+"/candidate",
+		strings.NewReader(`{"session":"nope","candidate":"x"}`)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown session candidate = %d, want 404", rec.Code)
 	}
 }
