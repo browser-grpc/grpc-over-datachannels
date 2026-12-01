@@ -51,6 +51,20 @@ export async function startStaticServer(page, { isolated = false } = {}) {
   return { server, pageUrl: `http://127.0.0.1:${server.address().port}/${page}` };
 }
 
+// Wait for a spawned harness process to exit. The budget
+// is generous on purpose: these harnesses do real WebRTC
+// negotiation plus several RPCs, and under a full
+// `npm test` chain (28 suites back to back on a loaded CI
+// box) the previous 60s wall clock intermittently expired
+// while the suites pass standalone in seconds. 180s
+// matches the wasm matrix pair budget.
+export async function waitHarnessExit(exited, label = "client harness", timeoutMs = 180000) {
+  return Promise.race([
+    exited,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs)),
+  ]);
+}
+
 // Poll until `path` exists with non-blank content; return the text.
 export async function waitForFile(path, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
