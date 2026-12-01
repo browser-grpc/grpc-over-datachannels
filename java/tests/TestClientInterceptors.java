@@ -2,6 +2,7 @@
 // mutation reaching the server, rejection before frames.
 // Mirrors the other languages' client interceptor tests.
 // Prints TestClientInterceptors OK.
+package tests;
 
 import echo.EchoGrpcDc;
 import echo.EchoRequest;
