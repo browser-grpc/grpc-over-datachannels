@@ -21,6 +21,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`scenario_runner.dart`](tests/scenario_runner.dart) — Generated suite/example
 - [`test_bdd.dart`](tests/test_bdd.dart) — BDD scenario suite (generated)
 - [`test_bdd_schemas.dart`](tests/test_bdd_schemas.dart) — BDD scenario suite (generated)
+- [`test_client_interceptors.dart`](tests/test_client_interceptors.dart) — Generated suite/example
 - [`test_codec.dart`](tests/test_codec.dart) — Wire codec vectors
 - [`test_connectmux.dart`](tests/test_connectmux.dart) — Generated suite/example
 - [`test_connectmux_parity.dart`](tests/test_connectmux_parity.dart) — Generated suite/example

@@ -21,6 +21,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`ScenarioRunner.kt`](tests/ScenarioRunner.kt) — Generated suite/example
 - [`TestBdd.kt`](tests/TestBdd.kt) — BDD scenario suite (generated)
 - [`TestBddSchemas.kt`](tests/TestBddSchemas.kt) — BDD scenario suite (generated)
+- [`TestClientInterceptors.kt`](tests/TestClientInterceptors.kt) — Generated suite/example
 - [`TestCodec.kt`](tests/TestCodec.kt) — Wire codec vectors
 - [`TestConnectMux.kt`](tests/TestConnectMux.kt) — Generated suite/example
 - [`TestConnectMuxParity.kt`](tests/TestConnectMuxParity.kt) — Generated suite/example

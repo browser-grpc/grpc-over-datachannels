@@ -21,6 +21,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`ScenarioRunner.scala`](tests/ScenarioRunner.scala) — Generated suite/example
 - [`TestBdd.scala`](tests/TestBdd.scala) — BDD scenario suite (generated)
 - [`TestBddSchemas.scala`](tests/TestBddSchemas.scala) — BDD scenario suite (generated)
+- [`TestClientInterceptors.scala`](tests/TestClientInterceptors.scala) — Generated suite/example
 - [`TestCodec.scala`](tests/TestCodec.scala) — Wire codec vectors
 - [`TestConnectMux.scala`](tests/TestConnectMux.scala) — Generated suite/example
 - [`TestConnectMuxParity.scala`](tests/TestConnectMuxParity.scala) — Generated suite/example

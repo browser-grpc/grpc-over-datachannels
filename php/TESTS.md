@@ -19,6 +19,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`oracle_scenarios_generated.php`](tests/oracle_scenarios_generated.php) — Official-implementation oracle, via the proxy
 - [`test_bdd.php`](tests/test_bdd.php) — BDD scenario suite (generated)
 - [`test_bdd_schemas.php`](tests/test_bdd_schemas.php) — BDD scenario suite (generated)
+- [`test_client_interceptors.php`](tests/test_client_interceptors.php) — Generated suite/example
 - [`test_codec.php`](tests/test_codec.php) — Wire codec vectors
 - [`test_connectmux.php`](tests/test_connectmux.php) — Generated suite/example
 - [`test_connectmux_parity.php`](tests/test_connectmux_parity.php) — Generated suite/example

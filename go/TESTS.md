@@ -28,6 +28,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`coverage_bus_test.go`](eventbus/coverage_bus_test.go) — Generated suite/example
 - [`pb_bench_test.go`](eventbus/pb_bench_test.go) — Generated suite/example
 - [`eventbus_test.go`](eventbus_test.go) — Event bus end-to-end
+- [`coverage_examples_test.go`](examples/coverage_examples_test.go) — Generated suite/example
 - [`echo_pb_test.go`](examples/echo_pb_test.go) — Echo: all four call shapes
 - [`otlp_tracer_test.go`](examples/otlp_tracer_test.go) — Tracing: traceparent propagation, span observers, nested calls
 - [`http2_oracle_test.go`](http2_oracle_test.go) — Official-implementation oracle, via the proxy
@@ -58,6 +59,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 
 ## Examples
 
+- [`coverage_examples_test.go`](examples/coverage_examples_test.go) — Generated suite/example
 - [`main.go`](examples/direct_echo/main.go) — Generated suite/example
 - [`dynamic_echo.go`](examples/dynamic_echo.go) — Echo: all four call shapes
 - [`main.go`](examples/dynamic_echo_server_stdio/main.go) — Generated suite/example

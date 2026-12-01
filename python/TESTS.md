@@ -21,6 +21,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`test_bdd.py`](tests/test_bdd.py) — BDD scenario suite (generated)
 - [`test_bdd_schemas.py`](tests/test_bdd_schemas.py) — BDD scenario suite (generated)
 - [`test_bdd_sidecar.py`](tests/test_bdd_sidecar.py) — BDD scenario suite (generated)
+- [`test_client_interceptors.py`](tests/test_client_interceptors.py) — Generated suite/example
 - [`test_codec.py`](tests/test_codec.py) — Wire codec vectors
 - [`test_connectmux.py`](tests/test_connectmux.py) — Generated suite/example
 - [`test_connectmux_parity.py`](tests/test_connectmux_parity.py) — Generated suite/example
