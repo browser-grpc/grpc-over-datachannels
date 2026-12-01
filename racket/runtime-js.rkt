@@ -725,6 +725,7 @@ export class Channel {
     ch.#traceContext = traceContext ?? null;
     ch.#metadataProvider = this.#metadataProvider;
     ch.#structCodec = this.#structCodec;
+    ch.#interceptors = this.#interceptors;
     return ch;
   }
 
@@ -738,6 +739,7 @@ export class Channel {
     ch.#traceContext = this.#traceContext;
     ch.#metadataProvider = provider ?? null;
     ch.#structCodec = this.#structCodec;
+    ch.#interceptors = this.#interceptors;
     return ch;
   }
 

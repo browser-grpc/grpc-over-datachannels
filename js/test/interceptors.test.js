@@ -116,4 +116,20 @@ test("client interceptors run in order, mutate metadata, reject before frames", 
   }
   assert.deepEqual(got, [0, 1]);
   assert.deepEqual(order, ["first:/echo.Echo/ServerStream", "second"]);
+
+  // Channel views (withTraceContext/withMetadata) keep the
+  // interceptors installed on the parent channel.
+  for (const view of [base.withTraceContext(null), base.withMetadata(null)]) {
+    order.length = 0;
+    serverSawToken = null;
+    const viewClient = new EchoClient(view);
+    const vresp = await viewClient.unary(new EchoRequest({ message: "hi" }));
+    assert.equal(vresp.message, "echo: hi");
+    assert.equal(serverSawToken, "from-interceptor", "view keeps metadata mutation");
+    assert.deepEqual(order, ["first:/echo.Echo/Unary", "second"], "view keeps interceptor order");
+    await assert.rejects(
+      viewClient.unary(new EchoRequest({ message: "hi" }), { metadata: { "x-block": "yes" } }),
+      (err) => err.code === StatusCode.UNAUTHENTICATED,
+    );
+  }
 });
