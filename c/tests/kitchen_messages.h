@@ -187,7 +187,8 @@ static inline KitchenPbBytes Nested_marshal(const Nested *m) {
 }
 
 static inline void Nested_unmarshal(Nested *m, const uint8_t *data, size_t len) {
-    Nested_init(m);
+    memset(m, 0, sizeof(*m));
+    m->note = "";
     KitchenPbReader r; KitchenPb_reader_init(&r, data, len);
     KitchenPbField field;
     while (KitchenPb_reader_next(&r, &field)) {
@@ -264,7 +265,12 @@ static inline KitchenPbBytes Kitchen_marshal(const Kitchen *m) {
 }
 
 static inline void Kitchen_unmarshal(Kitchen *m, const uint8_t *data, size_t len) {
-    Kitchen_init(m);
+    memset(m, 0, sizeof(*m));
+    m->name = "";
+    m->blob = KitchenPb_bytes_empty();
+    m->color = Color_COLOR_UNSPECIFIED;
+    m->words = NULL;
+    m->text = "";
     KitchenPbReader r; KitchenPb_reader_init(&r, data, len);
     KitchenPbField field;
     while (KitchenPb_reader_next(&r, &field)) {

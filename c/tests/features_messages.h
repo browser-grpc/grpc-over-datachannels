@@ -164,7 +164,9 @@ static inline FeaturesPbBytes Outer_marshal(const Outer *m) {
 }
 
 static inline void Outer_unmarshal(Outer *m, const uint8_t *data, size_t len) {
-    Outer_init(m);
+    memset(m, 0, sizeof(*m));
+    m->text = "";
+    m->shade = Shade_SHADE_UNSPECIFIED;
     FeaturesPbReader r; FeaturesPb_reader_init(&r, data, len);
     FeaturesPbField field;
     while (FeaturesPb_reader_next(&r, &field)) {
@@ -241,7 +243,8 @@ static inline FeaturesPbBytes Outer_Middle_marshal(const Outer_Middle *m) {
 }
 
 static inline void Outer_Middle_unmarshal(Outer_Middle *m, const uint8_t *data, size_t len) {
-    Outer_Middle_init(m);
+    memset(m, 0, sizeof(*m));
+    m->kind = Outer_Middle_Kind_KIND_UNSPECIFIED;
     FeaturesPbReader r; FeaturesPb_reader_init(&r, data, len);
     FeaturesPbField field;
     while (FeaturesPb_reader_next(&r, &field)) {
@@ -280,7 +283,8 @@ static inline FeaturesPbBytes Outer_Middle_Inner_marshal(const Outer_Middle_Inne
 }
 
 static inline void Outer_Middle_Inner_unmarshal(Outer_Middle_Inner *m, const uint8_t *data, size_t len) {
-    Outer_Middle_Inner_init(m);
+    memset(m, 0, sizeof(*m));
+    m->v = "";
     FeaturesPbReader r; FeaturesPb_reader_init(&r, data, len);
     FeaturesPbField field;
     while (FeaturesPb_reader_next(&r, &field)) {
