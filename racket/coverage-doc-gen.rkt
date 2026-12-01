@@ -46,7 +46,12 @@
   (define out (open-output-string))
   (define ok
     (parameterize ([current-output-port out])
-      (system (format "git ls-files -- ~a" (path->string root)))))
+      ;; safe.directory=* so git also works in root containers
+      ;; with a bind-mounted checkout (dubious-ownership would
+      ;; otherwise fail ls-files and drop to the walk below,
+      ;; which sees untracked build artifacts and drifts the
+      ;; docs -- e.g. wasm/lua/modules.h after webapp-assets).
+      (system (format "git -c safe.directory='*' ls-files -- ~a" (path->string root)))))
   (and ok
        (let ([lines (filter (lambda (l) (not (string=? l "")))
                             (string-split (get-output-string out) "\n"))])
