@@ -477,6 +477,14 @@ ENV GRPC_DC_WEBKIT=1
 # (scripts/ci-run.sh sets HOME=/tmp) find them too.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 
+# Root runs with a bind-mounted checkout (the local gate)
+# must not trip git's dubious-ownership refusal: releasegen
+# and coverage-docs inventory via git ls-files and would
+# otherwise silently export an incomplete tree.
+ENV GIT_CONFIG_COUNT=1
+ENV GIT_CONFIG_KEY_0=safe.directory
+ENV GIT_CONFIG_VALUE_0=/work
+
 # The grpc-java / grpc-go oracle binaries are built above, so in
 # this image a missing-oracle skip is a build breakage, not a
 # legitimate skip: oracle tests hard-fail instead of skipping
