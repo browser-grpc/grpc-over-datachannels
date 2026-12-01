@@ -400,12 +400,23 @@ async function runCase(name, engine) {
     assert.match(await page.textContent("#first-run-status"), /It worked/, "first-run status");
 
     // Case 8: the struct toggle passes struct_codec=true and
-    // the struct artifacts land in the zip.
-    await page.selectOption('select[data-struct="go"]', "on");
+    // the struct artifacts land in the zip. The built-in
+    // fallback generators (the WebKit path) support the
+    // struct codec for JS only and reject it for other
+    // languages, so Go is toggled on the Racket path only.
     await page.selectOption('select[data-struct="js"]', "on");
+    if (name !== "webkit") {
+      await page.selectOption('select[data-struct="go"]', "on");
+    }
     entries = await downloadZip(page);
-    assert.ok(entries.has("gen/go/echo_structdc.go"), "struct zip missing gen/go/echo_structdc.go");
+    if (name !== "webkit") {
+      assert.ok(entries.has("gen/go/echo_structdc.go"), "struct zip missing gen/go/echo_structdc.go");
+    }
     assert.match(entries.get("gen/js/echo_pb.js").toString(), /structdc/, "struct js pb carries the struct layout");
+    await page.selectOption('select[data-struct="js"]', "off");
+    if (name !== "webkit") {
+      await page.selectOption('select[data-struct="go"]', "off");
+    }
     // The bundled JS runtime carries the Connect transport and
     // the real-peer helpers.
     for (const f of ["connectmux.js", "connectdc.js", "rendezvous.js", "signaling.js"]) {
