@@ -125,6 +125,25 @@ struct Parser {
       SkipWs();
       if (p < end && *p == '"') {
         out[key] = ParseString();
+      } else if (p < end && *p == '[') {
+        // Array value (Connect headers carry string
+        // arrays): keep the first element, skip the rest.
+        ++p;
+        SkipWs();
+        std::string first;
+        if (p < end && *p == '"') first = ParseString();
+        int depth = 1;
+        bool in_str = false;
+        while (p < end && depth > 0) {
+          char ch = *p++;
+          if (in_str) {
+            if (ch == '\\') { if (p < end) ++p; }
+            else if (ch == '"') in_str = false;
+          } else if (ch == '"') in_str = true;
+          else if (ch == '[') ++depth;
+          else if (ch == ']') --depth;
+        }
+        out[key] = first;
       } else if (p < end && *p == '{') {
         // Nested object (metadata): re-serialize flat string map.
         auto nested = ParseObject();
