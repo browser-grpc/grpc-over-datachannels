@@ -992,13 +992,13 @@ Channel.__index = Channel
 
 --- Wrap a transport, allocating odd stream ids.
 function Channel.new(transport)
-  local self = setmetatable({ endpoint = Endpoint.new(transport, true) }, Channel)
+  local self = setmetatable({ endpoint = Endpoint.new(transport, true), interceptors = {} }, Channel)
   return self
 end
 
 --- Wrap an existing endpoint (bidirectional use).
 function Channel.fromEndpoint(endpoint)
-  return setmetatable({ endpoint = endpoint }, Channel)
+  return setmetatable({ endpoint = endpoint, interceptors = {} }, Channel)
 end
 
 --- Parent this channel's outbound spans to ctx (usually
@@ -1017,7 +1017,22 @@ function Channel:setStructCodec(enabled)
   self.structCodec = enabled and true or false
 end
 
+--- Install a client interceptor: fn(path, metadata)
+--- runs before every call (in install order). It may
+--- mutate the metadata table in place (or return a
+--- replacement table) or raise a StatusError to
+--- reject the call before any frame is sent. Mirrors
+--- the server interceptor shape.
+function Channel:add_interceptor(fn)
+  self.interceptors[#self.interceptors + 1] = fn
+end
+
 function Channel:open(path, metadata, timeout)
+  if metadata == nil then metadata = {} end
+  for _, interceptor in ipairs(self.interceptors) do
+    local replaced = interceptor(path, metadata)
+    if replaced ~= nil then metadata = replaced end
+  end
   local deadline = nil
   local traceCtx = nil
   if timeout ~= nil or statusModule.tracer() ~= nil or self.structCodec then

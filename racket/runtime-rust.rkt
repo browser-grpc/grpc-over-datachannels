@@ -1576,10 +1576,19 @@ async fn next_with_deadline(
     }
 }
 
+/// Client interceptor: runs before every call (in
+/// install order). It may mutate the call metadata in
+/// place or return a Status to reject the call before
+/// any frame is sent. Mirrors the server interceptor
+/// shape.
+pub type ClientInterceptor =
+    Arc<dyn Fn(&str, &mut Metadata) -> Result<(), Status> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Channel {
     ep: Arc<Endpoint>,
     struct_codec: Arc<std::sync::atomic::AtomicBool>,
+    interceptors: Arc<std::sync::RwLock<Vec<ClientInterceptor>>>,
 }
 
 impl Channel {
@@ -1593,15 +1602,31 @@ impl Channel {
     pub fn with_parity(transport: Arc<dyn DcTransport>, parity: StreamIdParity) -> Self {
         let ep = Endpoint::new(transport, parity);
         crate::spawn_task(ep.clone().run());
-        Self { ep, struct_codec: Arc::new(std::sync::atomic::AtomicBool::new(false)) }
+        Self {
+            ep,
+            struct_codec: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            interceptors: Arc::new(std::sync::RwLock::new(Vec::new())),
+        }
     }
 
     pub fn from_endpoint(ep: Arc<Endpoint>) -> Self {
-        Self { ep, struct_codec: Arc::new(std::sync::atomic::AtomicBool::new(false)) }
+        Self {
+            ep,
+            struct_codec: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            interceptors: Arc::new(std::sync::RwLock::new(Vec::new())),
+        }
     }
 
     pub fn endpoint(&self) -> Arc<Endpoint> {
         self.ep.clone()
+    }
+
+    /// Register a client interceptor (install order).
+    /// Mirrors the other runtimes: interceptors may
+    /// mutate call metadata or reject the call with a
+    /// Status before any frame is sent.
+    pub fn add_client_interceptor(&self, interceptor: ClientInterceptor) {
+        self.interceptors.write().unwrap().push(interceptor);
     }
 
     /// Make every call on this channel request the struct codec
@@ -1631,6 +1656,12 @@ impl Channel {
             Instant::now() + timeout
         });
         let mut metadata = options.metadata;
+        {
+            let interceptors = self.interceptors.read().unwrap().clone();
+            for interceptor in &interceptors {
+                interceptor(path, &mut metadata)?;
+            }
+        }
         if self.use_struct_codec() {
             metadata.insert(
                 crate::structdc::STRUCT_CODEC_HEADER.to_string(),

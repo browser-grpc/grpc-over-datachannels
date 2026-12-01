@@ -43,6 +43,8 @@ local ok, err = pcall(function()
     require("test_kafka_native")()
   elseif name == "TestConnectMux" then
     require("test_connectmux")()
+  elseif name == "TestClientInterceptors" then
+    require("test_client_interceptors")()
   elseif name == "TestConnectServerGenerated" then
     require("test_connectserver_generated")()
   elseif name == "TestConnectMuxParity" then
