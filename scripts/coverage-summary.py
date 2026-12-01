@@ -20,7 +20,7 @@ skip appears (inside the CI image that is build breakage, not a
 skip); 0 otherwise. Kafka/EventBus skips are always reported but
 only fail the run when GRPC_DC_REQUIRE_KAFKA is set.
 """
-import os, re, sys
+import json, os, re, sys
 from collections import Counter, defaultdict
 
 PATTERNS = [
@@ -62,6 +62,35 @@ def main():
             reasons[cat][reason] += 1
     for m in PYTHON_SUMMARY.finditer(text):
         counts["python-unittest-skips"] += int(m.group(1))
+
+    # Per-language suite coverage: suites present in the
+    # generated corpus manifest vs exercised in this log
+    # (a suite counts as exercised when its file name or
+    # its OK/pass marker appears). Suite-level, not line
+    # coverage: it answers "how much of each language's
+    # suite ran in this lane", which is the number the
+    # env-gated skip counts alone cannot give.
+    try:
+        manifest_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..",
+            "webapp", "gen", "corpus-manifest.json")
+        with open(manifest_path) as f:
+            manifest = json.load(f)
+        print("\n== per-language suite coverage (exercised/present) ==")
+        for lang, info in sorted(manifest.get("languages", {}).items()):
+            tests = info.get("tests", [])
+            if not tests:
+                continue
+            exercised = 0
+            for t in tests:
+                base = os.path.basename(t)
+                stem = os.path.splitext(base)[0]
+                if base in text or stem in text:
+                    exercised += 1
+            pct = (100.0 * exercised / len(tests)) if tests else 0.0
+            print(f"{lang}: {exercised}/{len(tests)} ({pct:.0f}%)")
+    except (OSError, ValueError) as e:
+        print(f"suite coverage unavailable: {e}")
 
     print("\n== env-gated coverage summary ==")
     if not counts:

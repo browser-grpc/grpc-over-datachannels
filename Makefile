@@ -378,7 +378,7 @@ test-js:
 
 test-go:
 	cd rust && cargo build --release
-	cd go && GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so go test -race ./...
+	cd go && GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so go test -race -coverprofile=/tmp/grpc-dc-go-cover.out ./... && go tool cover -func=/tmp/grpc-dc-go-cover.out | tail -1
 
 test-webrtc-rust:
 	cd webrtc/rust && $(CARGO) test -- --test-threads=1
