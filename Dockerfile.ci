@@ -55,7 +55,7 @@
 
 ARG RUST_IMAGE=rust:1.96-bookworm
 ARG NODE_IMAGE=node:26-slim
-ARG GO_IMAGE=golang:1.24-bookworm
+ARG GO_IMAGE=golang:1.26-bookworm
 ARG DOTNET_IMAGE=mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim
 
 FROM ${NODE_IMAGE} AS node-src
