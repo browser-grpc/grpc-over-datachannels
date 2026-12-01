@@ -748,7 +748,18 @@ module Grpcdc
       @endpoint = endpoint || Endpoint.new(transport, creator: true)
       @trace_context = nil
       @struct_codec = false
+      @interceptors = []
       @endpoint.start
+    end
+
+    # Install a client interceptor: blk.call(path,
+    # metadata) runs before every call (in install
+    # order). It may mutate the metadata hash in place
+    # (or return a replacement hash) or raise
+    # StatusError to reject the call before any frame
+    # is sent. Mirrors the server interceptor shape.
+    def add_interceptor(&blk)
+      @interceptors << blk
     end
 
     # Make every call on this channel request the struct codec
@@ -772,6 +783,7 @@ module Grpcdc
       ch.instance_variable_set(:@endpoint, @endpoint)
       ch.instance_variable_set(:@trace_context, ctx)
       ch.instance_variable_set(:@struct_codec, @struct_codec)
+      ch.instance_variable_set(:@interceptors, @interceptors)
       ch
     end
 
@@ -848,6 +860,11 @@ module Grpcdc
     private
 
     def open_call(path, metadata, timeout = nil)
+      metadata = (metadata || {}).dup
+      @interceptors.each do |interceptor|
+        replaced = interceptor.call(path, metadata)
+        metadata = replaced if replaced.is_a?(Hash)
+      end
       deadline = nil
       trace_ctx = nil
       unless timeout.nil? && Grpcdc.tracer.nil? && !@struct_codec
