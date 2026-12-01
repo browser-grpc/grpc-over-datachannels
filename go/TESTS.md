@@ -21,9 +21,11 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`connectmux_parity_test.go`](connect/connectmux_parity_test.go) — Generated suite/example
 - [`connectmux_test.go`](connect/connectmux_test.go) — Generated suite/example
 - [`connectserver_test.go`](connect/connectserver_test.go) — Generated suite/example
+- [`coverage_runtime_test.go`](coverage_runtime_test.go) — Generated suite/example
 - [`deadline_test.go`](deadline_test.go) — Deadline propagation and enforcement
 - [`dynamic_test.go`](dynamic_test.go) — Generated suite/example
 - [`echo_e2e_test.go`](echo_e2e_test.go) — Echo: all four call shapes
+- [`coverage_bus_test.go`](eventbus/coverage_bus_test.go) — Generated suite/example
 - [`pb_bench_test.go`](eventbus/pb_bench_test.go) — Generated suite/example
 - [`eventbus_test.go`](eventbus_test.go) — Event bus end-to-end
 - [`echo_pb_test.go`](examples/echo_pb_test.go) — Echo: all four call shapes
