@@ -252,9 +252,24 @@ class Checker:
         with open(os.path.join(d, "Cargo.toml"), "w") as f:
             f.write('[package]\nname = "shapeprobe"\nversion = "0.0.0"\nedition = "2021"\n\n'
                     f'[dependencies]\ngrpc_dc = {{ package = "grpc-dc", path = "{os.path.join(ROOT, "rust")}" }}\n')
+        # Offline resolution of a lockless crate depends on
+        # the registry index cache's completeness, which
+        # varies with how the CI image's cargo home was
+        # populated (a GitHub-built image failed to select
+        # pin-project-lite offline while a local build
+        # passed). Pin the probe to the repo's own lock so
+        # resolution is deterministic everywhere.
+        repo_lock = os.path.join(ROOT, "rust", "Cargo.lock")
+        if os.path.exists(repo_lock):
+            shutil.copy(repo_lock, os.path.join(d, "Cargo.lock"))
+        # Versions stay pinned by the copied lock; the
+        # network is allowed only so a sparse registry index
+        # cache in the CI image cannot fail version
+        # selection (cargo --offline still needs index
+        # metadata even with a lock).
         env = {"CARGO_TARGET_DIR": os.path.join(self.td, "cargo-target"),
-               "CARGO_NET_OFFLINE": "true"}
-        rc, msg = run(["cargo", "check", "--offline"], cwd=d, env=env)
+               "CARGO_NET_OFFLINE": "false"}
+        rc, msg = run(["cargo", "check"], cwd=d, env=env)
         return ("ok", "") if rc == 0 else ("fail", errlines(msg))
 
     def javac_like(self, suffix, shape, out, files, tool, runtime_glob, extra):
