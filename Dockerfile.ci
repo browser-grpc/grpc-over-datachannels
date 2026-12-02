@@ -282,6 +282,14 @@ RUN cd browser-test && npm ci \
   && PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright npx playwright install --with-deps chromium firefox webkit \
   && chmod -R a+rX /opt/ms-playwright
 
+# JS package deps (@connectrpc/connect, @bufbuild/protobuf):
+# test-js and the test-connect JS legs import them, and the
+# baked tree must carry node_modules — a mounted workspace
+# hides the omission (host-installed deps), the GitHub
+# connect job exposed it.
+COPY js/package.json js/package-lock.json ./js/
+RUN cd js && npm ci --ignore-scripts --no-audit --no-fund
+
 # Racket/Wasm bootstrap: clones and builds the pinned tree
 # (host Chez + host Racket + Emscripten). Output is staged
 # outside the repo copy and merged in post-COPY below.
