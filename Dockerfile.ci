@@ -290,6 +290,11 @@ RUN cd browser-test && npm ci \
 COPY js/package.json js/package-lock.json ./js/
 RUN cd js && npm ci --ignore-scripts --no-audit --no-fund
 
+# Same provisioning for the connect-es Eliza oracle, whose
+# server.mjs the js-differential leg spawns.
+COPY oracle/connect-eliza-es/package.json oracle/connect-eliza-es/package-lock.json ./oracle/connect-eliza-es/
+RUN cd oracle/connect-eliza-es && npm ci --ignore-scripts --no-audit --no-fund
+
 # Racket/Wasm bootstrap: clones and builds the pinned tree
 # (host Chez + host Racket + Emscripten). Output is staged
 # outside the repo copy and merged in post-COPY below.
