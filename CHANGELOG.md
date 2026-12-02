@@ -3,6 +3,48 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
+## v0.51.0 — 2026-12-02
+
+- **buf/connect surface completed** (see CONNECT.md):
+  JSON codec on the generated Connect clients (codec
+  signaled via mux content-type metadata, normalized by
+  connect-gateway per call shape) and gzip compression
+  end to end (envelope compressed flag through mux and
+  gateway, compressed end-stream inflated at the edge),
+  both covered by oracle differentials (proto/JSON/gzip
+  byte-identical against connect-go and connect-es).
+  Deliberate non-goals, now documented in CONNECT.md:
+  drop-in protoc-gen-connect-* API compatibility,
+  protovalidate, conformance HTTP-server mode.
+- **Client interceptor parity**: a uniform client
+  interceptor hook (install order, metadata mutation,
+  rejection before frames; unary + streaming) in all
+  sixteen generated grpcdc runtimes, mirroring the server
+  interceptors, each with its own TestClientInterceptors
+  suite wired into `make test-*` and the generated-repo
+  CI lists. The Rust Channel gained its missing public
+  registration method.
+- **Browser app**: the stub-generator zip now bundles
+  the Connect transport (connectmux/connectdc) and the
+  rendezvous/signaling helpers for real RTCPeerConnections;
+  a per-language struct-codec toggle joins the trace
+  toggle; the first-run demo works again (blob module
+  assembly ordering bug, found by its new Playwright
+  case) and struct-on JS bundles load from the zip
+  layout. New Playwright coverage: first-run, starter
+  kit (its node project runs), and the Connect transport
+  in Chromium/Firefox/WebKit.
+- **CI hardening**: Dockerfile.ci builds from scratch
+  again (dc-connect manifest prefetch, Go 1.26, baked
+  C++/Swift test lists) and installs Playwright browsers
+  to a world-readable path so uid-pinned runs work;
+  generated-repo CI now runs the interceptor suites in
+  twelve languages and the full Connect differentials
+  (no skips) in the connect image.
+- **Support**: Bitcoin tips line in the README of every
+  exported repo and split package, npm `funding` fields,
+  and the Ruby gemspec `funding_uri` (see FUNDING.yml).
+
 ## v0.50.0 — 2026-11-29 (published to GitHub/npm/PyPI/GHCR/NuGet/Maven Central/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR)
 
 - **Connect over DataChannels** (see CONNECT.md): one
