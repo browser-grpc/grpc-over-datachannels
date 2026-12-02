@@ -53,6 +53,7 @@
     "@connectrpc/connect": "^2.3.0",
     "@connectrpc/connect-node": "^2.3.0"
   },
+  "funding": {"type": "bitcoin", "url": "bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln"},
   "license": "Apache-2.0",
   "dependencies": {
     "@connectrpc/connect-node": "^2.3.0"
