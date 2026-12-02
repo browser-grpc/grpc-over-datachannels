@@ -1,0 +1,4 @@
+# Funding platforms GitHub renders as Sponsor buttons.
+# Bitcoin is not a native platform, so the button links to
+# the README's Support section, which carries the address.
+custom: ["https://github.com/browser-grpc/grpc-over-datachannels#support"]

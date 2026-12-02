@@ -641,6 +641,12 @@ the collision-prone WebRTC suites in parallel copies and
 fails on any `EADDRINUSE`, the regression gate for the
 port-0 allocation discipline in tests and harnesses.
 
+## Support
+
+If this project saves you time, Bitcoin tips help keep it
+maintained — gratefully accepted at
+[bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln](bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln).
+
 ## License
 
 Licensed under the Apache License, Version 2.0 — see [LICENSE](LICENSE)
