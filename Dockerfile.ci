@@ -83,7 +83,7 @@ RUN apt-get update \
      libsqlite3-0 libstdc++-12-dev libxml2-dev libz3-dev openssl pkg-config \
      tzdata unzip zlib1g-dev \
   && case "$TARGETARCH" in arm64) SWIFT_PLATFORM=debian12-aarch64 ;; *) SWIFT_PLATFORM=debian12 ;; esac \
-  && curl -fsSL "https://download.swift.org/swift-6.4.0-release/${SWIFT_PLATFORM}/swift-6.4.0-RELEASE/swift-6.4.0-RELEASE-${SWIFT_PLATFORM}.tar.gz" \
+  && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 "https://download.swift.org/swift-6.4.0-release/${SWIFT_PLATFORM}/swift-6.4.0-RELEASE/swift-6.4.0-RELEASE-${SWIFT_PLATFORM}.tar.gz" \
      | tar xz -C /usr/local --strip-components=2 \
   && rm -rf /var/lib/apt/lists/*
 
@@ -91,15 +91,15 @@ RUN apt-get update \
 # coroutine support uses stdlib kotlin.coroutines, no kotlinx).
 # The Kotlin/Wasm stdlib is a separate pinned Maven artifact
 # (not in the compiler zip); test-kotlin-wasm-browser needs it.
-RUN curl -fsSL https://github.com/JetBrains/kotlin/releases/download/v2.2.0/kotlin-compiler-2.2.0.zip -o /tmp/kotlin-compiler.zip \
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 https://github.com/JetBrains/kotlin/releases/download/v2.2.0/kotlin-compiler-2.2.0.zip -o /tmp/kotlin-compiler.zip \
   && unzip -q /tmp/kotlin-compiler.zip -d /usr/local \
   && rm /tmp/kotlin-compiler.zip \
-  && curl -fsSL https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-wasm-js/2.2.0/kotlin-stdlib-wasm-js-2.2.0.klib \
+  && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-wasm-js/2.2.0/kotlin-stdlib-wasm-js-2.2.0.klib \
      -o /usr/local/kotlinc/lib/kotlin-stdlib-wasm-js.klib \
   && echo "51d111704eb3477248eb57203bed7467b068de49  /usr/local/kotlinc/lib/kotlin-stdlib-wasm-js.klib" | sha1sum -c -
 ENV PATH="/usr/local/kotlinc/bin:${PATH}"
 # Scala 3 (native JVM runtime + tests; JDK already installed above).
-RUN curl -fsSL https://github.com/scala/scala3/releases/download/3.3.6/scala3-3.3.6.tar.gz -o /tmp/scala3.tar.gz \
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 https://github.com/scala/scala3/releases/download/3.3.6/scala3-3.3.6.tar.gz -o /tmp/scala3.tar.gz \
   && mkdir -p /usr/local/scala3 \
   && tar -xzf /tmp/scala3.tar.gz -C /usr/local/scala3 --strip-components=1 \
   && rm /tmp/scala3.tar.gz
@@ -113,7 +113,7 @@ RUN case "$(uname -m)" in \
       aarch64) asset=scala-cli-aarch64-pc-linux.gz ;; \
       *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;; \
     esac \
-  && curl -fsSL "https://github.com/VirtusLab/scala-cli/releases/download/v1.11.0/$asset" -o /tmp/scala-cli.gz \
+  && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 "https://github.com/VirtusLab/scala-cli/releases/download/v1.11.0/$asset" -o /tmp/scala-cli.gz \
   && cd /tmp && gunzip -f scala-cli.gz \
   && install -m 0755 /tmp/scala-cli /usr/local/bin/scala-cli \
   && rm -f /tmp/scala-cli.gz
@@ -122,7 +122,7 @@ RUN case "$(uname -m)" in \
 # arch-aware like the Swift/Dart stages).
 ARG TARGETARCH
 RUN case "$TARGETARCH" in arm64) ZIG_ARCH=aarch64 ;; *) ZIG_ARCH=x86_64 ;; esac \
-  && curl -fsSL "https://ziglang.org/download/0.15.1/zig-${ZIG_ARCH}-linux-0.15.1.tar.xz" -o /tmp/zig.tar.xz \
+  && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 "https://ziglang.org/download/0.15.1/zig-${ZIG_ARCH}-linux-0.15.1.tar.xz" -o /tmp/zig.tar.xz \
   && mkdir -p /usr/local/zig-dist \
   && tar -xJf /tmp/zig.tar.xz -C /usr/local/zig-dist --strip-components=1 \
   && rm /tmp/zig.tar.xz
@@ -139,7 +139,7 @@ RUN case "$TARGETARCH" in \
       arm64) WASI_ARCH=arm64; WASI_SHA=4f98ee738c7abb45c81a94d1461fc53cc569d1cd01498951c8184d841a027844 ;; \
       *) WASI_ARCH=x86_64; WASI_SHA=0ba8b5bfaeb2adf3f29bab5841d76cf5318ab8e1642ea195f88baba1abd47bce ;; \
     esac \
-  && curl -fsSL "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/wasi-sdk-33.0-${WASI_ARCH}-linux.tar.gz" -o /tmp/wasi-sdk.tar.gz \
+  && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/wasi-sdk-33.0-${WASI_ARCH}-linux.tar.gz" -o /tmp/wasi-sdk.tar.gz \
   && echo "${WASI_SHA}  /tmp/wasi-sdk.tar.gz" | sha256sum -c - \
   && mkdir -p /usr/local/wasi-sdk-33 \
   && tar -xzf /tmp/wasi-sdk.tar.gz -C /usr/local/wasi-sdk-33 --strip-components=1 \
@@ -147,7 +147,7 @@ RUN case "$TARGETARCH" in \
 
 # Lua 5.4 sources for the browser WASM build (test-lua-wasm-browser
 # compiles the VM to wasm32-wasi with zig cc).
-RUN curl -fsSL https://www.lua.org/ftp/lua-5.4.7.tar.gz -o /tmp/lua.tar.gz \
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 https://www.lua.org/ftp/lua-5.4.7.tar.gz -o /tmp/lua.tar.gz \
   && mkdir -p /opt && tar -C /opt -xzf /tmp/lua.tar.gz && rm /tmp/lua.tar.gz
 ENV LUA_SRC=/opt/lua-5.4.7/src
 
@@ -177,7 +177,7 @@ ENV PHP=php
 # packages; arch-aware like the Swift stage).
 ARG TARGETARCH
 RUN case "$TARGETARCH" in arm64) DART_ARCH=arm64 ;; *) DART_ARCH=x64 ;; esac \
-  && curl -fsSL "https://storage.googleapis.com/dart-archive/channels/stable/release/3.13.5/sdk/dartsdk-linux-${DART_ARCH}-release.zip" -o /tmp/dartsdk.zip \
+  && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 "https://storage.googleapis.com/dart-archive/channels/stable/release/3.13.5/sdk/dartsdk-linux-${DART_ARCH}-release.zip" -o /tmp/dartsdk.zip \
   && unzip -q /tmp/dartsdk.zip -d /usr/local \
   && rm /tmp/dartsdk.zip
 ENV PATH="/usr/local/dart-sdk/bin:${PATH}"
@@ -227,7 +227,7 @@ RUN mkdir -p rust/src webrtc/rust/src wasm/rust/src crates/kafka-native/src crat
 RUN rustup target add wasm32-unknown-unknown thumbv7em-none-eabihf && rustup component add llvm-tools-preview
 ARG TARGETARCH
 RUN case "$TARGETARCH" in arm64) WBG_ARCH=aarch64-unknown-linux-gnu ;; *) WBG_ARCH=x86_64-unknown-linux-musl ;; esac \
-  && curl -fsSL "https://github.com/rustwasm/wasm-bindgen/releases/download/0.2.100/wasm-bindgen-0.2.100-${WBG_ARCH}.tar.gz" -o /tmp/wbg.tar.gz \
+  && curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 "https://github.com/rustwasm/wasm-bindgen/releases/download/0.2.100/wasm-bindgen-0.2.100-${WBG_ARCH}.tar.gz" -o /tmp/wbg.tar.gz \
   && mkdir -p /usr/local/wasm-bindgen \
   && tar -xzf /tmp/wbg.tar.gz -C /usr/local/wasm-bindgen --strip-components=1 \
   && rm /tmp/wbg.tar.gz
@@ -262,11 +262,11 @@ RUN cd oracle/java && mvn -q package -DskipTests
 # from the official apt repository. These are the broker versions
 # the proxy is developed against (Kafka 4.3.1; Redpanda latest
 # stable from its repo).
-RUN curl -fsSL https://downloads.apache.org/kafka/4.3.1/kafka_2.13-4.3.1.tgz -o /tmp/kafka.tgz \
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 https://downloads.apache.org/kafka/4.3.1/kafka_2.13-4.3.1.tgz -o /tmp/kafka.tgz \
   && mkdir -p /opt/kafka \
   && tar -xzf /tmp/kafka.tgz -C /opt/kafka --strip-components=1 \
   && rm /tmp/kafka.tgz
-RUN curl -fsSL https://linux.pkg.redpanda.com/setup-redpanda.deb.sh | bash \
+RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 https://linux.pkg.redpanda.com/setup-redpanda.deb.sh | bash \
   && apt-get update \
   && apt-get install -y --no-install-recommends redpanda \
   && rm -rf /var/lib/apt/lists/*
