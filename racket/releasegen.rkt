@@ -4905,7 +4905,7 @@
    "  \"type\": \"module\",\n  \"main\": \"index.js\",\n"
    "  \"files\": [\"index.js\", \"kafka_pb.js\", \"kafka_grpc_dc.js\"],\n"
    "  \"dependencies\": {\"" dep-name "\": \"^" npm-version "\"},\n"
-   "  \"funding\": {\"type\": \"bitcoin\", \"url\": \"bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln\"},\n"
+   "  \"funding\": {\"type\": \"bitcoin\", \"url\": \"https://github.com/browser-grpc/grpc-over-datachannels#support\"},\n"
    "  \"license\": \"Apache-2.0\",\n"
    "  \"repository\": {\"type\": \"git\", \"url\": \"git+https://github.com/browser-grpc/grpc-over-datachannels.git\"}\n}\n"))
 (emit-kafka-file "kafka-js/package.json" (kafka-npm-manifest "kafka-grpc" "grpc-dc"))
@@ -4955,7 +4955,7 @@
    "  \"exports\": {\".\": \"./index.js\", \"./connectdc\": \"./connectdc.js\", \"./connectmux\": \"./connectmux.js\"},\n"
    "  \"files\": [\"index.js\", \"connectdc.js\", \"connectmux.js\"],\n"
    "  \"dependencies\": {\"" dep-name "\": \"^" npm-version "\"},\n"
-   "  \"funding\": {\"type\": \"bitcoin\", \"url\": \"bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln\"},\n"
+   "  \"funding\": {\"type\": \"bitcoin\", \"url\": \"https://github.com/browser-grpc/grpc-over-datachannels#support\"},\n"
    "  \"license\": \"Apache-2.0\",\n"
    "  \"repository\": {\"type\": \"git\", \"url\": \"git+https://github.com/browser-grpc/grpc-over-datachannels.git\"}\n}\n"))
 (emit-kafka-file "connect-js/package.json" (connect-npm-manifest "connect-dc" "grpc-dc"))
@@ -5009,7 +5009,7 @@
    "  \"description\": \"Kafka native client for Node: in-process Kafka protocol via libkafka_native (direct, no gRPC/proxy), generated kafka_pb messages included\",\n"
    "  \"type\": \"module\",\n  \"main\": \"index.js\",\n"
    "  \"files\": [\"index.js\", \"kafka_native.js\", \"kafka_pb.js\", \"kafka_native_addon.c\", \"prebuilds\"],\n"
-   "  \"funding\": {\"type\": \"bitcoin\", \"url\": \"bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln\"},\n"
+   "  \"funding\": {\"type\": \"bitcoin\", \"url\": \"https://github.com/browser-grpc/grpc-over-datachannels#support\"},\n"
    "  \"license\": \"Apache-2.0\",\n"
    "  \"repository\": {\"type\": \"git\", \"url\": \"git+https://github.com/browser-grpc/grpc-over-datachannels.git\"}\n}\n"))
 (emit-kafka-file "kafka-native-js/package.json" (kafka-native-npm-manifest))
@@ -5388,7 +5388,7 @@
    "  \"type\": \"module\",\n  \"main\": \"index.js\",\n"
    "  \"files\": [\"index.js\", \"events_pb.js\", \"events_grpc_dc.js\"],\n"
    "  \"dependencies\": {\"" dep-name "\": \"^" npm-version "\"},\n"
-   "  \"funding\": {\"type\": \"bitcoin\", \"url\": \"bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln\"},\n"
+   "  \"funding\": {\"type\": \"bitcoin\", \"url\": \"https://github.com/browser-grpc/grpc-over-datachannels#support\"},\n"
    "  \"license\": \"Apache-2.0\",\n"
    "  \"repository\": {\"type\": \"git\", \"url\": \"git+https://github.com/browser-grpc/grpc-over-datachannels.git\"}\n}\n"))
 (emit-eventbus-file "eventbus-js/package.json" (eb-npm-manifest "eventbus-grpc" "grpc-dc"))
