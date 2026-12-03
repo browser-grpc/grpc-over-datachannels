@@ -1688,6 +1688,38 @@
       "        run: npm test\n")
      out)))
 
+;; GHCR retention for the source repo's shared CI image:
+;; emitted here so it lives on the default branch (main),
+;; where scheduled and dispatchable workflows must live.
+;; The image versions accumulate one sha-<commit> entry
+;; per source-repo CI run; keep the newest few.
+(call-with-output-file (build-path out-dir ".github/workflows/ghcr-retention.yml")
+  #:exists 'replace
+  (lambda (out)
+    (display
+     (string-append
+      "# Generated. DO NOT EDIT.\n"
+      "# Prune old versions of the source repo's shared CI\n"
+      "# image (ghcr.io/browser-grpc/grpc-dc-ci), which gains\n"
+      "# one sha-<commit> version per CI run.\n"
+      "name: GHCR retention\n"
+      "on:\n"
+      "  schedule:\n"
+      "    - cron: \"30 5 * * 1\"\n"
+      "  workflow_dispatch:\n"
+      "permissions:\n"
+      "  packages: write\n"
+      "jobs:\n"
+      "  prune-grpc-dc-ci:\n"
+      "    runs-on: ubuntu-latest\n"
+      "    steps:\n"
+      "      - uses: actions/delete-package-versions@v5\n"
+      "        with:\n"
+      "          package-name: grpc-dc-ci\n"
+      "          package-type: container\n"
+      "          min-versions-to-keep: 10\n")
+     out)))
+
 ;; Cross-language interop demo: Python + JS clients against
 ;; Go + Python stdio servers, pumped by the exported runner.
 (call-with-output-file (build-path out-dir "docker/interop.Dockerfile")
