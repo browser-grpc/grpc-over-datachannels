@@ -4668,7 +4668,7 @@
    "  spec.description = \"Generated, stdlib-only gRPC clients and servers for Ruby speaking the gRPC wire protocol over a WebRTC DataChannel. No grpc library underneath. Kafka stubs ship separately in the kafka-grpc gem.\"\n"
    "  spec.homepage = \"https://github.com/browser-grpc/grpc-over-datachannels\"\n"
    "  spec.license = \"Apache-2.0\"\n  spec.required_ruby_version = \">= 3.0\"\n"
-   "  spec.metadata = { \"homepage_uri\" => spec.homepage, \"source_code_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels/tree/main/packages/grpc-ruby\", \"changelog_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels/blob/main/CHANGELOG.md\", \"funding_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels#support\" }\n"
+   "  spec.metadata = { \"homepage_uri\" => spec.homepage, \"source_code_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels/tree/main/packages/grpc-ruby\", \"changelog_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels/blob/main/CHANGELOG.md\" }\n"
    "  spec.files = Dir[\"lib/**/*.rb\", \"README.md\", \"LICENSE\"]\n  spec.require_paths = [\"lib\"]\n"
    "end\n"))
 (emit-ruby-pub "grpc-ruby/README.md"
@@ -4905,7 +4905,6 @@
    "  \"type\": \"module\",\n  \"main\": \"index.js\",\n"
    "  \"files\": [\"index.js\", \"kafka_pb.js\", \"kafka_grpc_dc.js\"],\n"
    "  \"dependencies\": {\"" dep-name "\": \"^" npm-version "\"},\n"
-   "  \"funding\": {\"type\": \"bitcoin\", \"url\": \"https://github.com/browser-grpc/grpc-over-datachannels#support\"},\n"
    "  \"license\": \"Apache-2.0\",\n"
    "  \"repository\": {\"type\": \"git\", \"url\": \"git+https://github.com/browser-grpc/grpc-over-datachannels.git\"}\n}\n"))
 (emit-kafka-file "kafka-js/package.json" (kafka-npm-manifest "kafka-grpc" "grpc-dc"))
@@ -4955,7 +4954,6 @@
    "  \"exports\": {\".\": \"./index.js\", \"./connectdc\": \"./connectdc.js\", \"./connectmux\": \"./connectmux.js\"},\n"
    "  \"files\": [\"index.js\", \"connectdc.js\", \"connectmux.js\"],\n"
    "  \"dependencies\": {\"" dep-name "\": \"^" npm-version "\"},\n"
-   "  \"funding\": {\"type\": \"bitcoin\", \"url\": \"https://github.com/browser-grpc/grpc-over-datachannels#support\"},\n"
    "  \"license\": \"Apache-2.0\",\n"
    "  \"repository\": {\"type\": \"git\", \"url\": \"git+https://github.com/browser-grpc/grpc-over-datachannels.git\"}\n}\n"))
 (emit-kafka-file "connect-js/package.json" (connect-npm-manifest "connect-dc" "grpc-dc"))
@@ -5009,7 +5007,6 @@
    "  \"description\": \"Kafka native client for Node: in-process Kafka protocol via libkafka_native (direct, no gRPC/proxy), generated kafka_pb messages included\",\n"
    "  \"type\": \"module\",\n  \"main\": \"index.js\",\n"
    "  \"files\": [\"index.js\", \"kafka_native.js\", \"kafka_pb.js\", \"kafka_native_addon.c\", \"prebuilds\"],\n"
-   "  \"funding\": {\"type\": \"bitcoin\", \"url\": \"https://github.com/browser-grpc/grpc-over-datachannels#support\"},\n"
    "  \"license\": \"Apache-2.0\",\n"
    "  \"repository\": {\"type\": \"git\", \"url\": \"git+https://github.com/browser-grpc/grpc-over-datachannels.git\"}\n}\n"))
 (emit-kafka-file "kafka-native-js/package.json" (kafka-native-npm-manifest))
@@ -5047,7 +5044,7 @@
    "  spec.description = \"" kafka-desc " (Ruby).\"\n"
    "  spec.homepage = \"https://github.com/browser-grpc/grpc-over-datachannels\"\n"
    "  spec.license = \"Apache-2.0\"\n  spec.required_ruby_version = \">= 3.0\"\n"
-   "  spec.metadata = { \"homepage_uri\" => spec.homepage, \"source_code_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels/tree/main/packages/kafka-ruby\", \"funding_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels#support\" }\n"
+   "  spec.metadata = { \"homepage_uri\" => spec.homepage, \"source_code_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels/tree/main/packages/kafka-ruby\" }\n"
    "  spec.files = Dir[\"lib/**/*.rb\", \"README.md\", \"LICENSE\"]\n  spec.require_paths = [\"lib\"]\n"
    "  spec.add_runtime_dependency \"grpc-dc\", \"= " npm-version "\"\nend\n"))
 (emit-kafka-file "kafka-ruby/README.md"
@@ -5388,7 +5385,6 @@
    "  \"type\": \"module\",\n  \"main\": \"index.js\",\n"
    "  \"files\": [\"index.js\", \"events_pb.js\", \"events_grpc_dc.js\"],\n"
    "  \"dependencies\": {\"" dep-name "\": \"^" npm-version "\"},\n"
-   "  \"funding\": {\"type\": \"bitcoin\", \"url\": \"https://github.com/browser-grpc/grpc-over-datachannels#support\"},\n"
    "  \"license\": \"Apache-2.0\",\n"
    "  \"repository\": {\"type\": \"git\", \"url\": \"git+https://github.com/browser-grpc/grpc-over-datachannels.git\"}\n}\n"))
 (emit-eventbus-file "eventbus-js/package.json" (eb-npm-manifest "eventbus-grpc" "grpc-dc"))
@@ -5427,7 +5423,7 @@
    "  spec.description = \"" eb-desc " (Ruby).\"\n"
    "  spec.homepage = \"https://github.com/browser-grpc/grpc-over-datachannels\"\n"
    "  spec.license = \"Apache-2.0\"\n  spec.required_ruby_version = \">= 3.0\"\n"
-   "  spec.metadata = { \"homepage_uri\" => spec.homepage, \"source_code_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels/tree/main/packages/eventbus-ruby\", \"funding_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels#support\" }\n"
+   "  spec.metadata = { \"homepage_uri\" => spec.homepage, \"source_code_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels/tree/main/packages/eventbus-ruby\" }\n"
    "  spec.files = Dir[\"lib/**/*.rb\", \"README.md\", \"LICENSE\"]\n  spec.require_paths = [\"lib\"]\n"
    "  spec.add_runtime_dependency \"grpc-dc\", \"= " npm-version "\"\nend\n"))
 (emit-eventbus-file "eventbus-ruby/README.md"
@@ -5609,7 +5605,7 @@
      out)))
 
 ;; ---------------------------------------------------------------------------
-;; Support note: one funding line (Bitcoin tips), appended
+;; Support note: the Bitcoin tips section, inserted
 ;; post-emission to every exported repo's root README (and
 ;; the split JS package READMEs), so every generated tree
 ;; carries it from this single source.
