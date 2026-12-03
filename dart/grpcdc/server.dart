@@ -115,7 +115,17 @@ class Server {
   }
 
   Future<StatusException?> _dispatch(CallContext ctx, Headers headers,
-      StreamInput input, ResponseSink sink) async {
+      StreamInput input, ResponseSink sink) {
+    return dispatchCall(ctx, headers, input, sink.send);
+  }
+
+  /// Dispatch one call against the registered handler
+  /// table with a caller-supplied response sink (raw
+  /// payloads). This is the seam generated non-gRPC
+  /// servers (Connect mux) dispatch through, reusing the
+  /// exact handler table this Server serves as gRPC-DC.
+  Future<StatusException?> dispatchCall(CallContext ctx, Headers headers,
+      StreamInput input, ServerSink send) async {
     final method = _methods[headers.path];
     if (method == null) {
       return StatusException(
@@ -138,7 +148,7 @@ class Server {
     ctx.traceContext = traceCtx;
     StatusException? result;
     try {
-      await method.handler(ctx, RequestStream(input, useStruct), sink.send);
+      await method.handler(ctx, RequestStream(input, useStruct), send);
     } catch (e) {
       result = StatusException.toStatus(e);
     }

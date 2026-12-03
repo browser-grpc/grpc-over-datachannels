@@ -161,12 +161,22 @@ pub const ClientStream = struct {
 
 pub const StreamResult = status_mod.CallResult(ClientStream);
 
+/// Client interceptor: runs before every call (in install
+/// order). It may mutate the call metadata in place or
+/// return a non-OK Status to reject the call before any
+/// frame is sent. Mirrors addInterceptor in the other
+/// grpcdc runtimes.
+pub const ClientInterceptor = *const fn (ctx: ?*anyopaque, path: []const u8, metadata: *Metadata) Status;
+
+const InterceptorEntry = struct { func: ClientInterceptor, ctx: ?*anyopaque };
+
 /// Channel: the client side of one Endpoint.
 pub const Channel = struct {
     endpoint: *Endpoint,
     owns_endpoint: bool,
     trace_context: ?status_mod.TraceContext = null,
     struct_codec: bool = false,
+    interceptors: std.ArrayList(InterceptorEntry) = .empty,
 
     /// Make every call on this channel request the struct codec
     /// (HEADERS marker dc-codec: struct-v1) and encode requests /
@@ -175,6 +185,12 @@ pub const Channel = struct {
     /// Unimplemented. Mirrors the Go Channel.SetStructCodec.
     pub fn setStructCodec(self: *Channel, enabled: bool) void {
         self.struct_codec = enabled;
+    }
+
+    /// Install a client interceptor (install order); ctx is
+    /// passed back to it verbatim on every call.
+    pub fn addInterceptor(self: *Channel, ctx: ?*anyopaque, interceptor: ClientInterceptor) void {
+        self.interceptors.append(self.endpoint.alloc, .{ .func = interceptor, .ctx = ctx }) catch @panic("out of memory");
     }
 
     /// Parent this channel's outbound spans to ctx (usually
@@ -200,6 +216,7 @@ pub const Channel = struct {
     }
 
     pub fn deinit(self: *Channel) void {
+        self.interceptors.deinit(self.endpoint.alloc);
         if (self.owns_endpoint) {
             const alloc = self.endpoint.alloc;
             self.endpoint.deinit();
@@ -217,7 +234,7 @@ pub const Channel = struct {
         var md = metadata;
         var trace_ctx: ?status_mod.TraceContext = null;
         var tp_buf: [55]u8 = undefined;
-        if (timeout_ms != null or status_mod.tracingEnabled() or self.struct_codec) {
+        if (timeout_ms != null or status_mod.tracingEnabled() or self.struct_codec or self.interceptors.items.len > 0) {
             merged = Metadata.init(alloc);
             if (metadata) |source| {
                 var it = source.iterator();
@@ -246,6 +263,15 @@ pub const Channel = struct {
                 }
             }
             md = &merged.?;
+        }
+        if (merged) |*m| {
+            for (self.interceptors.items) |entry| {
+                const st = entry.func(entry.ctx, path, m);
+                if (!st.isOk()) {
+                    status_mod.traceEnd("client", path, trace_ctx, wire.statusName(alloc, st.code));
+                    return .{ .status = st };
+                }
+            }
         }
         const opened = self.endpoint.openStream();
         const frame = switch (Codec.headersFrame(alloc, opened.id, path, md)) {

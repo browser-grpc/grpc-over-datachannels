@@ -16,4 +16,4 @@ COPY webapp/testdata ./webapp/testdata
 COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
-CMD ["sh", "-c", "lua lua/tests/main.lua TestCodec && lua lua/tests/main.lua TestEcho && lua lua/tests/main.lua TestBdd && lua lua/tests/main.lua TestCoro && lua lua/tests/main.lua TestBddSchemas && lua lua/tests/main.lua TestPbMessages"]
+CMD ["sh", "-c", "lua lua/tests/main.lua TestCodec && lua lua/tests/main.lua TestClientInterceptors && lua lua/tests/main.lua TestEcho && lua lua/tests/main.lua TestBdd && lua lua/tests/main.lua TestCoro && lua lua/tests/main.lua TestBddSchemas && lua lua/tests/main.lua TestPbMessages"]

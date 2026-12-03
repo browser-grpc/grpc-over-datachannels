@@ -103,4 +103,165 @@ ConnectMux.code_string = core.code_string
 ConnectMux.code_from_string = core.code_from_string
 ConnectMux.code_http_status = core.code_http_status
 
+--- Serve a grpcdc Server's registered methods over
+--- Connect mux framing on a transport (whole mux
+--- frames). This is the generated Connect server: the
+--- same handler table also serves gRPC-DC when the
+--- server is attached to an endpoint (dual
+--- registration). Concurrency mirrors the grpc-dc
+--- runtime: handlers run inline, and a handler waiting
+--- for input pumps this server (reentrantly) until its
+--- stream's input arrives. pump() processes one frame;
+--- serve() loops until the transport closes.
+function ConnectMux.serve(server, transport)
+  local Codec = require("grpcdc.codec")
+  local endpointModule = require("grpcdc.endpoint")
+  local statusModule = require("grpcdc.status")
+  local wire = require("grpcdc.wire")
+  local Status = statusModule.Status
+
+  local mux = ConnectMux.new(false)
+  local calls = {} -- stream -> { input=, co=, done= }
+  local self = { mux = mux, closed = false }
+
+  local function resumeCall(call)
+    if call.co and coroutine.status(call.co) == "suspended" then
+      local ok, err = coroutine.resume(call.co)
+      if not ok then
+        -- Dispatch raised outside its own pcall: end the
+        -- stream with INTERNAL so the client is not left
+        -- hanging.
+        local endJson = Codec.jsonEncode({
+          error = { code = ConnectMux.code_string(13), message = tostring(err) },
+        })
+        pcall(function() transport:send(mux:end_stream(call.stream, endJson)) end)
+        call.done = true
+        calls[call.stream] = nil
+      end
+    end
+    if call.co and coroutine.status(call.co) == "dead" then
+      call.done = true
+      calls[call.stream] = nil
+    end
+  end
+
+  -- Input pump for one call's handler: while the input
+  -- is empty, yield the dispatch coroutine back to the
+  -- serve loop (this is what lets a single-threaded
+  -- caller interleave bidi: send one, pump, receive,
+  -- send next). Outside a coroutine, keep the endpoint
+  -- semantics (pump the transport / peer, else fail).
+  local function makePumpWhile(call)
+    return function(fn)
+      while not fn() do
+        if coroutine.isyieldable() then
+          coroutine.yield()
+        elseif self.pump() then
+          -- progress
+        elseif transport.peerPump and transport:peerPump() then
+          -- peer progress
+        else
+          statusModule.raise(Status.new(wire.CODE_UNAVAILABLE, "data channel closed"))
+        end
+      end
+    end
+  end
+
+  local function runCall(call, headers, metadata)
+    local sink = {}
+    function sink:send(p)
+      transport:send(mux:data(call.stream, p))
+    end
+    function sink:flushHeaders() end
+    function sink:sendHeaders(_) end
+    function sink:sendTrailers(_) end
+    sink.respHeaders = {}
+    sink.respTrailers = {}
+    local ctx = endpointModule.newCallContext(metadata)
+    local status = server:dispatch(ctx, headers, call.input, sink, makePumpWhile(call))
+    local endJson = "{}"
+    if status ~= nil and status.code ~= 0 then
+      endJson = Codec.jsonEncode({
+        error = {
+          code = ConnectMux.code_string(status.code),
+          message = status.message,
+        },
+      })
+    end
+    pcall(function() transport:send(mux:end_stream(call.stream, endJson)) end)
+  end
+
+  function self.pump()
+    if self.closed then return false end
+    local data = transport:recvMessage()
+    if data == nil then return false end
+    local kind, stream, payload = mux:on_message(data)
+    if kind == "headers" then
+      local ok, doc = pcall(Codec.jsonDecode, payload)
+      if not ok or type(doc) ~= "table" then doc = {} end
+      local metadata = {}
+      for k, values in pairs(doc) do
+        if k ~= ":path" then
+          if type(values) == "table" then
+            metadata[k] = values[1]
+          else
+            metadata[k] = values
+          end
+        end
+      end
+      local headers = { path = doc[":path"], metadata = metadata }
+      local call = { stream = stream, input = endpointModule.StreamInput.new() }
+      calls[stream] = call
+      call.co = coroutine.create(function()
+        runCall(call, headers, metadata)
+      end)
+      resumeCall(call)
+    elseif kind == "data" then
+      local call = calls[stream]
+      if call then
+        call.input:put({ kind = "data", payload = payload })
+        resumeCall(call)
+      end
+    elseif kind == "end" then
+      local call = calls[stream]
+      if call then
+        call.input:put({ kind = "half_close" })
+        resumeCall(call)
+      end
+    elseif kind == "reset" then
+      local call = calls[stream]
+      if call then
+        local code, message = 1, "stream reset"
+        local ok, doc = pcall(Codec.jsonDecode, payload)
+        if ok and type(doc) == "table" then
+          local parsed = ConnectMux.code_from_string(doc.code or "canceled")
+          if parsed >= 0 then code = parsed end
+          message = doc.message or message
+        end
+        call.input:put({ kind = "rst", status = Status.new(code, message) })
+        call.input:close()
+        resumeCall(call)
+      end
+    end
+    return true
+  end
+
+  function self.serve()
+    while not self.closed do
+      if self.pump() then
+        -- progress
+      elseif transport.gone then
+        break
+      elseif transport.peerPump and transport:peerPump() then
+        -- peer progress
+      else
+        break
+      end
+    end
+    mux:close()
+  end
+
+  return self
+end
+
 return ConnectMux

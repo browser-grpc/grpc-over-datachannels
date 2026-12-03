@@ -35,6 +35,8 @@ pub mod message;
 pub mod http2;
 pub mod link_stats;
 pub mod server;
+#[cfg(feature = "connect")]
+pub mod connect_server;
 pub mod status;
 pub mod transport;
 #[cfg(feature = "webrtc")]

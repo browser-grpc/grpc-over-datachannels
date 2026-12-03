@@ -98,9 +98,22 @@ class Server {
         [shared](const Endpoint::CallContext& ctx, const Codec::Headers& headers,
                  const std::shared_ptr<Endpoint::StreamInput>& input,
                  Endpoint::ResponseSink& sink) {
-          return Dispatch(shared, ctx, headers, input, sink);
+          return Dispatch(shared, ctx, headers, input,
+                          [&sink](const Bytes& payload) { sink.Send(payload); });
         });
     endpoint->Start();
+  }
+
+  /// Dispatch one call against the registered handler
+  /// table with a caller-supplied response sink. This is
+  /// the seam generated non-gRPC servers (Connect mux)
+  /// dispatch through, reusing the exact handler table
+  /// this Server serves as gRPC-DC (dual registration).
+  StatusException DispatchCall(const Endpoint::CallContext& ctx,
+                               const Codec::Headers& headers,
+                               const std::shared_ptr<Endpoint::StreamInput>& input,
+                               ServerSink sink) {
+    return Dispatch(shared_, ctx, headers, input, std::move(sink));
   }
 
  private:
@@ -125,7 +138,7 @@ class Server {
       const std::shared_ptr<Shared>& shared, const Endpoint::CallContext& ctx,
       const Codec::Headers& headers,
       const std::shared_ptr<Endpoint::StreamInput>& input,
-      Endpoint::ResponseSink& sink) {
+      ServerSink sink) {
     auto it = shared->methods.find(headers.path);
     if (it == shared->methods.end()) {
       return StatusException(wire::kCodeUnimplemented,
@@ -153,8 +166,7 @@ class Server {
     StatusException result(wire::kCodeOk, "");
     try {
       RequestStream reqs(input, use_struct);
-      ServerSink sink_fn = [&sink](const Bytes& payload) { sink.Send(payload); };
-      it->second.handler(ctx, reqs, sink_fn);
+      it->second.handler(ctx, reqs, sink);
     } catch (...) {
       result = StatusException::ToStatus(std::current_exception());
     }

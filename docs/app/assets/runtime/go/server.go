@@ -60,6 +60,36 @@ type sinkAdapter struct{ sink *responseSink }
 
 func (a sinkAdapter) Send(payload []byte) error { return a.sink.SendData(payload) }
 
+// funcSink adapts a send function to ServerSink.
+type funcSink struct{ send func([]byte) error }
+
+func (s *funcSink) Send(payload []byte) error { return s.send(payload) }
+
+// InvokeMethod runs a MethodHandler against caller-supplied
+// message sources: recv yields request payloads (io.EOF at
+// half-close), send emits response payloads. This is the
+// seam generated non-gRPC servers (e.g. Connect mux
+// servers) dispatch through, reusing the exact handler
+// table a grpc-dc Server serves.
+func InvokeMethod(ctx context.Context, handler MethodHandler, recv func() ([]byte, error), send func([]byte) error) error {
+	in := newStreamInput()
+	go func() {
+		for {
+			payload, err := recv()
+			if err == io.EOF {
+				in.deliver(streamEvent{kind: eventHalfClose})
+				return
+			}
+			if err != nil {
+				in.deliver(streamEvent{kind: eventRST, status: NewStatus(CodeUnavailable, err.Error())})
+				return
+			}
+			in.deliver(streamEvent{kind: eventData, payload: payload})
+		}
+	}()
+	return handler(ctx, &RequestStream{in: in}, &funcSink{send: send})
+}
+
 // MethodHandler implements one method against raw payloads; the
 // generated stubs adapt it to typed handlers.
 type MethodHandler func(ctx context.Context, req *RequestStream, sink ServerSink) error
@@ -115,6 +145,20 @@ func (s *Server) UnregisterService(name string) {
 			delete(s.methods, path)
 		}
 	}
+}
+
+// MethodsSnapshot returns a copy of the registered
+// method table (path -> Method). Generated non-gRPC
+// servers (Connect mux) dispatch from this snapshot —
+// the same handler table this Server serves.
+func (s *Server) MethodsSnapshot() map[string]Method {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]Method, len(s.methods))
+	for path, m := range s.methods {
+		out[path] = m
+	}
+	return out
 }
 
 // RegisteredServices lists services with at least one

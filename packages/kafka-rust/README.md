@@ -6,7 +6,11 @@ What this is: generated gRPC **client stubs** for the `grpcdc.kafka.v1` service 
 
 ```toml
 [dependencies]
-kafka-grpc = "0.50.0"
+kafka-grpc = "0.51.0"
 ```
 
 (depends on the `grpc-dc` crate).
+
+## Support
+
+If this project saves you time, Bitcoin tips help keep it maintained — gratefully accepted at [bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln](bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln).

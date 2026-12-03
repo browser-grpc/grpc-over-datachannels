@@ -17,7 +17,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ROOT, launchBrowser, runEngines, startStaticServer, waitForFile } from "./harness.mjs";
+import { ROOT, launchBrowser, runEngines, startStaticServer, waitForFile, waitHarnessExit } from "./harness.mjs";
 
 import { Peer } from "../webrtc/js/peer.js";
 import { Channel } from "../js/index.js";
@@ -68,10 +68,7 @@ async function runGoLeg(name, browser) {
     const answer = await answerOffer(page, offer);
     writeFileSync(`${signalBase}.answer.tmp`, answer);
     renameSync(`${signalBase}.answer.tmp`, `${signalBase}.answer`);
-    const code = await Promise.race([
-      exited,
-      new Promise((_, reject) => setTimeout(() => reject(new Error("client harness timed out")), 60000)),
-    ]);
+    const code = await waitHarnessExit(exited);
     assert.equal(code, 0, `client harness exit ${code}:\n${stderrText}`);
     assert.match(stderrText, /unary=echo: hello/);
     assert.match(stderrText, /server_stream=tick#0,tick#1,tick#2/);

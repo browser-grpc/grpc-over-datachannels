@@ -103,7 +103,8 @@ static inline CommonPbBytes Item_marshal(const Item *m) {
 }
 
 static inline void Item_unmarshal(Item *m, const uint8_t *data, size_t len) {
-    Item_init(m);
+    memset(m, 0, sizeof(*m));
+    m->sku = "";
     CommonPbReader r; CommonPb_reader_init(&r, data, len);
     CommonPbField field;
     while (CommonPb_reader_next(&r, &field)) {
@@ -140,7 +141,8 @@ static inline CommonPbBytes GetRequest_marshal(const GetRequest *m) {
 }
 
 static inline void GetRequest_unmarshal(GetRequest *m, const uint8_t *data, size_t len) {
-    GetRequest_init(m);
+    memset(m, 0, sizeof(*m));
+    m->sku = "";
     CommonPbReader r; CommonPb_reader_init(&r, data, len);
     CommonPbField field;
     while (CommonPb_reader_next(&r, &field)) {
@@ -172,7 +174,7 @@ static inline CommonPbBytes Ack_marshal(const Ack *m) {
 }
 
 static inline void Ack_unmarshal(Ack *m, const uint8_t *data, size_t len) {
-    Ack_init(m);
+    memset(m, 0, sizeof(*m));
     CommonPbReader r; CommonPb_reader_init(&r, data, len);
     CommonPbField field;
     while (CommonPb_reader_next(&r, &field)) {

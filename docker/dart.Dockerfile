@@ -16,4 +16,4 @@ COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
 RUN mkdir -p dart/build && dart compile exe dart/tests/main.dart -o dart/build/tests && dart compile exe dart/examples/EchoServerStdio/main.dart -o dart/build/echo_server_stdio && dart compile exe dart/examples/EchoClientStdio/main.dart -o dart/build/echo_client_stdio && dart compile exe dart/examples/DynamicEchoServerStdio/main.dart -o dart/build/dynamic_echo_server_stdio
-CMD ["sh", "-c", "cd dart && ./build/tests TestCodec && ./build/tests TestEcho && ./build/tests TestBdd && ./build/tests TestBddSchemas && ./build/tests TestPbMessages"]
+CMD ["sh", "-c", "cd dart && ./build/tests TestCodec && ./build/tests TestClientInterceptors && ./build/tests TestEcho && ./build/tests TestBdd && ./build/tests TestBddSchemas && ./build/tests TestPbMessages"]

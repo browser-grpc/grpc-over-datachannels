@@ -117,6 +117,8 @@ class Channel {
   final Endpoint endpoint;
   TraceContext? _traceContext;
   bool _structCodec = false;
+  final List<FutureOr<Map<String, String>?> Function(String, Map<String, String>)>
+      _interceptors = [];
 
   /// Make every call on this channel request the struct codec
   /// (HEADERS marker dc-codec: struct-v1) and encode requests /
@@ -136,7 +138,21 @@ class Channel {
     final ch = Channel.fromEndpoint(endpoint);
     ch._traceContext = ctx;
     ch._structCodec = _structCodec;
+    ch._interceptors.addAll(_interceptors);
     return ch;
+  }
+
+  /// Install a client interceptor:
+  /// fn(path, metadata) runs before every call (in
+  /// install order). It may mutate the metadata map in
+  /// place (or return a replacement map) or throw a
+  /// StatusException to reject the call before any
+  /// frame is sent. Mirrors the server interceptor
+  /// shape.
+  void addInterceptor(
+      FutureOr<Map<String, String>?> Function(String, Map<String, String>)
+          fn) {
+    _interceptors.add(fn);
   }
 
   /// Wrap a transport, allocating odd stream ids.
@@ -151,10 +167,15 @@ class Channel {
 
   Future<ClientStream> _open(String path, Map<String, String>? metadata,
       {Duration? timeout}) async {
+    var md = <String, String>{if (metadata != null) ...metadata};
+    for (final interceptor in _interceptors) {
+      final replaced = await interceptor(path, md);
+      if (replaced != null) md = replaced;
+    }
+    metadata = md;
     DateTime? deadline;
     TraceContext? traceCtx;
     if (timeout != null || tracingEnabled || _structCodec) {
-      metadata = {if (metadata != null) ...metadata};
       if (_structCodec) {
         metadata[Codec.structCodecHeader] = Codec.structCodecV1;
       }

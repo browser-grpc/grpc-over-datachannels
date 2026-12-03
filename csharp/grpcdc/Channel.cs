@@ -5,9 +5,21 @@ namespace Grpcdc;
 /// <summary>Channel: the client side of one Endpoint.</summary>
 public class Channel
 {
+    /// <summary>
+    /// Client interceptor: runs before every call (in
+    /// install order). It may mutate the metadata
+    /// dictionary in place (or return a replacement) or
+    /// throw StatusException to reject the call before
+    /// any frame is sent. Mirrors the server
+    /// interceptor shape.
+    /// </summary>
+    public delegate IDictionary<string, string> ClientInterceptor(
+        string path, IDictionary<string, string> metadata);
+
     private readonly Endpoint _endpoint;
     private Tracing.TraceContext _traceContext;
     private bool _structCodec;
+    private readonly List<ClientInterceptor> _interceptors = new();
 
     /// <summary>
     /// Make every call on this channel request the struct codec
@@ -28,7 +40,14 @@ public class Channel
         var ch = new Channel(_endpoint);
         ch._traceContext = ctx;
         ch._structCodec = _structCodec;
+        ch._interceptors.AddRange(_interceptors);
         return ch;
+    }
+
+    /// <summary>Install a client interceptor (see ClientInterceptor).</summary>
+    public void AddInterceptor(ClientInterceptor interceptor)
+    {
+        _interceptors.Add(interceptor);
     }
 
     /// <summary>Wrap a transport, allocating odd stream ids.</summary>
@@ -189,6 +208,18 @@ public class Channel
 
     private ClientStream Open(string path, IDictionary<string, string> metadata, TimeSpan? timeout = null)
     {
+        var md = metadata == null
+            ? new Dictionary<string, string>()
+            : new Dictionary<string, string>(metadata);
+        foreach (var interceptor in _interceptors)
+        {
+            var replaced = interceptor(path, md);
+            if (replaced != null)
+            {
+                md = new Dictionary<string, string>(replaced);
+            }
+        }
+        metadata = md;
         long deadline = -1;
         Tracing.TraceContext traceCtx = null;
         if (timeout != null || Tracing.Enabled || _structCodec)

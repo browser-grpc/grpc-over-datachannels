@@ -15,6 +15,9 @@
 
 namespace Grpcdc;
 
+require_once __DIR__ . "/endpoint.php";
+require_once __DIR__ . "/server.php";
+
 use FFI;
 
 final class ConnectMuxException extends \RuntimeException {}
@@ -165,5 +168,214 @@ final class ConnectMux {
 
     public static function codeHttpStatus(int $code): int {
         return self::lib()->dc_connect_code_http_status($code);
+    }
+}
+
+/** Response sink for one mux stream: handler payloads
+ *  become mux data frames; headers/trailers fold into the
+ *  end-stream (Connect has no separate header frames). */
+final class ConnectSink extends ResponseSink {
+    public function __construct(
+        private ConnectMux $mux,
+        private Transport $transport,
+        private int $stream,
+    ) {}
+
+    public function send(string $payload): void {
+        $this->transport->send($this->mux->data($this->stream, $payload));
+    }
+
+    public function flushHeaders(): void {
+        $this->headersSent = true;
+    }
+
+    public function sendHeaders(?array $metadata = null): void {
+        $this->headersSent = true;
+    }
+
+    public function sendTrailers(StatusError $status): void {
+    }
+}
+
+/** Generated Connect server: serves a Server's registered
+ *  methods over Connect mux framing on a Transport (whole
+ *  mux frames). The same handler table also serves gRPC-DC
+ *  when the server is attached to an endpoint (dual
+ *  registration). Concurrency mirrors the grpc-dc Endpoint:
+ *  each call runs in a Fiber, suspended while its input is
+ *  empty, resumed by pump() as frames arrive. */
+final class ConnectMuxServer {
+    private ConnectMux $mux;
+    /** @var array<int, StreamInput> */
+    private array $inputs = [];
+    /** @var array<int, array{fiber: \Fiber, input: StreamInput}> */
+    private array $fibers = [];
+    /** @var array<int, bool> fibers suspended waiting for input, by object id */
+    private array $waiting = [];
+    private bool $scheduling = false;
+    public bool $closed = false;
+
+    public function __construct(
+        private Server $server,
+        private Transport $transport,
+    ) {
+        $this->mux = new ConnectMux(false);
+    }
+
+    /** Serve until the transport closes. */
+    public function serve(): void {
+        while (!$this->closed) {
+            if ($this->pump()) {
+                continue;
+            }
+            if ($this->closed || $this->transport->gone) {
+                break;
+            }
+            usleep(200);
+        }
+    }
+
+    /** Process at most one inbound frame; true when one was. */
+    public function pump(): bool {
+        if ($this->closed) {
+            return false;
+        }
+        try {
+            $data = $this->transport->recvMessage();
+        } catch (\Throwable $e) {
+            $this->transport->gone = true;
+            $this->closed = true;
+            return false;
+        }
+        if ($data === null) {
+            $this->resumeFibers();
+            return false;
+        }
+        $ev = $this->mux->onMessage($data);
+        switch ($ev->kind) {
+            case "headers":
+                $doc = json_decode($ev->payload, true);
+                if (!is_array($doc)) {
+                    $doc = [];
+                }
+                $metadata = [];
+                foreach ($doc as $key => $values) {
+                    if ($key === ":path") {
+                        continue;
+                    }
+                    $metadata[$key] = is_array($values) ? ($values[0] ?? "") : $values;
+                }
+                $headers = new Headers($doc[":path"] ?? null, $metadata);
+                $input = new StreamInput();
+                $this->inputs[$ev->stream] = $input;
+                $stream = $ev->stream;
+                $fiber = new \Fiber(function () use ($stream, $headers, $input) {
+                    $sink = new ConnectSink($this->mux, $this->transport, $stream);
+                    $status = $this->server->dispatchCall(
+                        new CallContext($headers->metadata),
+                        $headers,
+                        $input,
+                        $sink,
+                        function (\Closure $ready) use ($stream) {
+                            while (!$ready()) {
+                                $fiber = \Fiber::getCurrent();
+                                if ($fiber === null) {
+                                    if ($this->pump()) {
+                                        continue;
+                                    }
+                                    if ($this->closed || $this->transport->gone) {
+                                        throw new StatusError(Wire::CODE_UNAVAILABLE, "data channel closed");
+                                    }
+                                    usleep(200);
+                                    continue;
+                                }
+                                $oid = spl_object_id($fiber);
+                                $this->waiting[$oid] = true;
+                                try {
+                                    \Fiber::suspend();
+                                } finally {
+                                    unset($this->waiting[$oid]);
+                                }
+                            }
+                        }
+                    );
+                    $endJson = "{}";
+                    if ($status !== null && $status->statusCode !== 0) {
+                        $endJson = json_encode([
+                            "error" => [
+                                "code" => ConnectMux::codeString($status->statusCode),
+                                "message" => $status->statusMessage,
+                            ],
+                        ]);
+                    }
+                    try {
+                        $this->transport->send($this->mux->end($stream, $endJson));
+                    } catch (\Throwable $ignored) {
+                    }
+                });
+                $this->fibers[$stream] = ["fiber" => $fiber, "input" => $input];
+                $fiber->start();
+                break;
+            case "data":
+                $input = $this->inputs[$ev->stream] ?? null;
+                if ($input !== null) {
+                    $input->put(new StreamEvent("data", null, $ev->payload));
+                }
+                break;
+            case "end":
+                $input = $this->inputs[$ev->stream] ?? null;
+                if ($input !== null) {
+                    $input->put(new StreamEvent("half_close"));
+                }
+                break;
+            case "reset":
+                $input = $this->inputs[$ev->stream] ?? null;
+                if ($input !== null) {
+                    $doc = json_decode($ev->payload, true);
+                    $code = ConnectMux::codeFromString(is_array($doc) ? ($doc["code"] ?? "canceled") : "canceled");
+                    $message = is_array($doc) ? ($doc["message"] ?? "stream reset") : "stream reset";
+                    $input->put(new StreamEvent("rst", null, null,
+                        new StatusError($code >= 0 ? $code : Wire::CODE_CANCELLED, $message)));
+                    $input->close();
+                }
+                break;
+        }
+        $this->resumeFibers();
+        return true;
+    }
+
+    private function resumeFibers(): void {
+        if ($this->scheduling) {
+            return;
+        }
+        $this->scheduling = true;
+        try {
+            foreach (array_keys($this->fibers) as $streamId) {
+                $entry = $this->fibers[$streamId] ?? null;
+                if ($entry === null) {
+                    continue;
+                }
+                $fiber = $entry["fiber"];
+                if ($fiber->isTerminated()) {
+                    unset($this->fibers[$streamId]);
+                    continue;
+                }
+                if (!$fiber->isSuspended()) {
+                    continue;
+                }
+                if (isset($this->waiting[spl_object_id($fiber)])) {
+                    $input = $entry["input"];
+                    if (!$input->hasData() && !$input->closedFlag) {
+                        continue;
+                    }
+                }
+                $fiber->resume();
+                if ($fiber->isTerminated()) {
+                    unset($this->fibers[$streamId]);
+                }
+            }
+        } finally {
+            $this->scheduling = false;
+        }
     }
 }

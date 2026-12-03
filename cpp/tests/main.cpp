@@ -6,6 +6,7 @@
 
 namespace tests {
 void TestStructCodec();
+void TestClientInterceptors();
 void TestCodec();
 void TestEcho();
 void TestEventBus();
@@ -36,6 +37,8 @@ int main(int argc, char** argv) {
   try {
     if (name == "TestStructCodec") {
       tests::TestStructCodec();
+    } else if (name == "TestClientInterceptors") {
+      tests::TestClientInterceptors();
     } else if (name == "TestCodec") {
       tests::TestCodec();
     } else if (name == "TestEcho") {

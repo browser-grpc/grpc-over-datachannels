@@ -258,6 +258,29 @@ object Codec {
         return when (text[pos[0]]) {
             '"' -> parseString(text, pos)
             '{' -> parseObject(text, pos)
+            '[' -> {
+                pos[0]++
+                val list = mutableListOf<Any?>()
+                skipWs(text, pos)
+                if (pos[0] < text.length && text[pos[0]] == ']') {
+                    pos[0]++
+                    list
+                } else {
+                    while (true) {
+                        list.add(parseValue(text, pos))
+                        skipWs(text, pos)
+                        if (pos[0] >= text.length) {
+                            throw StatusException(Wire.CODE_INVALID_ARGUMENT, "unterminated JSON array")
+                        }
+                        val sep = text[pos[0]++]
+                        if (sep == ']') break
+                        if (sep != ',') {
+                            throw StatusException(Wire.CODE_INVALID_ARGUMENT, "expected ',' or ']' in JSON")
+                        }
+                    }
+                    list
+                }
+            }
             't' -> {
                 expectLiteral(text, pos, "true")
                 true

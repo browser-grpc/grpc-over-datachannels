@@ -92,13 +92,19 @@ module Grpcdc
         @lib = ConnectMux.lib
         @handle = @lib["dc_connect_mux_new"].call(client_side ? 1 : 0)
         raise "dc_connect_mux_new failed" if @handle.null?
+
+        # The Rust mux is single-threaded; serialize FFI
+        # calls so server threads can share one mux.
+        @lock = Mutex.new
       end
 
       def close
-        return if @handle.nil? || @handle.null?
+        @lock.synchronize do
+          return if @handle.nil? || @handle.null?
 
-        @lib["dc_connect_mux_free"].call(@handle)
-        @handle = nil
+          @lib["dc_connect_mux_free"].call(@handle)
+          @handle = nil
+        end
       end
 
       def open_stream(path, kind: "streaming", metadata: nil)
@@ -106,39 +112,49 @@ module Grpcdc
         doc["metadata"] = metadata if metadata
         raw = JSON.generate(doc)
         stream = Fiddle::Pointer.malloc(4)
-        frame = ConnectMux.write_call("open_stream") do |buf, cap|
-          @lib["dc_connect_mux_open_stream"].call(@handle, raw, stream, buf, cap)
+        frame = @lock.synchronize do
+          ConnectMux.write_call("open_stream") do |buf, cap|
+            @lib["dc_connect_mux_open_stream"].call(@handle, raw, stream, buf, cap)
+          end
         end
         [stream[0, 4].unpack1("V"), frame]
       end
 
       def data(stream, payload)
-        ConnectMux.write_call("data") do |buf, cap|
-          @lib["dc_connect_mux_data"].call(@handle, stream, payload, payload.bytesize, buf, cap)
+        @lock.synchronize do
+          ConnectMux.write_call("data") do |buf, cap|
+            @lib["dc_connect_mux_data"].call(@handle, stream, payload, payload.bytesize, buf, cap)
+          end
         end
       end
 
       def half_close(stream)
-        ConnectMux.write_call("half_close") do |buf, cap|
-          @lib["dc_connect_mux_half_close"].call(@handle, stream, buf, cap)
+        @lock.synchronize do
+          ConnectMux.write_call("half_close") do |buf, cap|
+            @lib["dc_connect_mux_half_close"].call(@handle, stream, buf, cap)
+          end
         end
       end
 
       def end(stream, end_json = "{}")
-        ConnectMux.write_call("end") do |buf, cap|
-          @lib["dc_connect_mux_end"].call(@handle, stream, end_json, buf, cap)
+        @lock.synchronize do
+          ConnectMux.write_call("end") do |buf, cap|
+            @lib["dc_connect_mux_end"].call(@handle, stream, end_json, buf, cap)
+          end
         end
       end
 
       def reset(stream, code, message)
-        ConnectMux.write_call("reset") do |buf, cap|
-          @lib["dc_connect_mux_reset"].call(@handle, stream, code, message, buf, cap)
+        @lock.synchronize do
+          ConnectMux.write_call("reset") do |buf, cap|
+            @lib["dc_connect_mux_reset"].call(@handle, stream, code, message, buf, cap)
+          end
         end
       end
 
       def on_close
         ids = Fiddle::Pointer.malloc(4 * 1024)
-        n = @lib["dc_connect_mux_on_close"].call(@handle, ids, 1024)
+        n = @lock.synchronize { @lib["dc_connect_mux_on_close"].call(@handle, ids, 1024) }
         raise "dc_connect on_close failed: #{n}" if n.negative?
 
         ids[0, 4 * n].unpack("V*")
@@ -147,10 +163,12 @@ module Grpcdc
       def on_message(frame)
         stream = Fiddle::Pointer.malloc(4)
         kind = Fiddle::Pointer.malloc(1)
-        payload = ConnectMux.write_call("on_message") do |buf, cap|
-          @lib["dc_connect_mux_on_message"].call(
-            @handle, frame, frame.bytesize, stream, kind, buf, cap
-          )
+        payload = @lock.synchronize do
+          ConnectMux.write_call("on_message") do |buf, cap|
+            @lib["dc_connect_mux_on_message"].call(
+              @handle, frame, frame.bytesize, stream, kind, buf, cap
+            )
+          end
         end
         Event.new(
           EVENT_KINDS.fetch(kind[0, 1].unpack1("C"), :unknown),
@@ -171,6 +189,128 @@ module Grpcdc
 
     def self.code_http_status(code)
       lib["dc_connect_code_http_status"].call(code)
+    end
+
+    # Response sink for one mux stream: handler payloads
+    # become mux data frames; headers/trailers fold into
+    # the end-stream (Connect has no separate header frames).
+    class ConnectSink
+      attr_accessor :resp_headers, :resp_trailers
+
+      def initialize(mux, transport, stream, send_lock)
+        @mux = mux
+        @transport = transport
+        @stream = stream
+        @send_lock = send_lock
+        @resp_headers = {}
+        @resp_trailers = {}
+        @headers_sent = false
+      end
+
+      def send(payload)
+        frame = @mux.data(@stream, payload)
+        @send_lock.synchronize { @transport.send(frame) }
+      end
+
+      def flush_headers
+        @headers_sent = true
+      end
+
+      def send_headers(_metadata = nil)
+        @headers_sent = true
+      end
+
+      def send_trailers(_status)
+        nil
+      end
+    end
+
+    # Serve a Grpcdc::Server's registered methods over
+    # Connect mux framing on a Transport (whole mux
+    # frames). The generated Connect server: the same
+    # handler table also serves gRPC-DC when the server is
+    # attached to an endpoint (dual registration). Runs
+    # until the transport closes; run it in a Thread to
+    # serve in the background.
+    def self.serve(server, transport)
+      mux = Mux.new(client_side: false)
+      inputs = {}
+      send_lock = Mutex.new
+      send_frame = lambda do |frame|
+        send_lock.synchronize { transport.send(frame) }
+      end
+      begin
+        loop do
+          begin
+            frame = transport.recv
+          rescue EOFError
+            break
+          end
+          ev = mux.on_message(frame)
+          case ev.kind
+          when :headers
+            begin
+              doc = JSON.parse(ev.payload)
+            rescue StandardError
+              doc = {}
+            end
+            metadata = {}
+            doc.each do |key, values|
+              next if key == ":path"
+
+              metadata[key] = values.is_a?(Array) ? values.first : values
+            end
+            headers = Headers.new(doc[":path"], metadata)
+            input = StreamInput.new
+            inputs[ev.stream] = input
+            Thread.new do
+              sink = ConnectSink.new(mux, transport, ev.stream, send_lock)
+              ctx = CallContext.new(headers.metadata)
+              status = server.send(:dispatch, ctx, headers, input, sink)
+              end_json =
+                if status.nil? || status.code.zero?
+                  "{}"
+                else
+                  JSON.generate({
+                    "error" => {
+                      "code" => ConnectMux.code_string(status.code),
+                      "message" => status.message,
+                    },
+                  })
+                end
+              begin
+                send_frame.call(mux.end(ev.stream, end_json))
+              rescue StandardError
+                nil
+              end
+            end
+          when :data
+            input = inputs[ev.stream]
+            input&.put(StreamEvent.new(EVENT_DATA, payload: ev.payload))
+          when :end
+            input = inputs[ev.stream]
+            input&.put(StreamEvent.new(EVENT_HALF_CLOSE))
+          when :reset
+            input = inputs[ev.stream]
+            if input
+              begin
+                doc = JSON.parse(ev.payload)
+                code = ConnectMux.code_from_string(doc["code"] || "canceled")
+                message = doc["message"] || "stream reset"
+              rescue StandardError
+                code = 1
+                message = "stream reset"
+              end
+              input.put(StreamEvent.new(
+                EVENT_RST,
+                status: StatusError.new(code >= 0 ? code : 1, message)
+              ))
+            end
+          end
+        end
+      ensure
+        mux.close
+      end
     end
   end
 end

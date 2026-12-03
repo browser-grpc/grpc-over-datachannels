@@ -1,0 +1,15 @@
+[package]
+name = "dc-connect-ffi"
+version = "0.1.0"
+edition = "2021"
+description = "C ABI over the dc-connect core (Connect envelope codec + stream mux): the shared Rust component for generated Connect shims in other languages"
+license = "Apache-2.0"
+
+[lib]
+name = "dc_connect"
+path = "src/lib.rs"
+crate-type = ["lib", "cdylib"]
+
+[dependencies]
+dc-connect = { path = "../dc-connect" }
+serde_json = "1"

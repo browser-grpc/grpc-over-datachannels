@@ -7,7 +7,7 @@ the gRPC wire protocol over WebRTC DataChannels.
 ## First run
 
 ```sh
-    cd swift && mkdir -p build && swiftc -swift-version 5 -O -L ../rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $PWD/../rust/target/release grpcdc/*.swift examples/Pb.swift examples/EchoMessages.swift examples/EchoRequestStruct.swift examples/EchoResponseStruct.swift examples/StructDcBridge.swift examples/EchoGrpcDc.swift examples/EchoServiceImpl.swift examples/StdioTransport.swift examples/DynamicEchoService.swift examples/interop/*.swift $(ls tests/*.swift | grep -v -e TestKafkaNative.swift -e TestConnectMux.swift -e TestConnectMuxParity.swift) -o build/tests && ./build/tests TestEcho
+    cd swift && mkdir -p build && swiftc -swift-version 5 -O -L ../rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $PWD/../rust/target/release grpcdc/*.swift examples/Pb.swift examples/EchoMessages.swift examples/EchoRequestStruct.swift examples/EchoResponseStruct.swift examples/StructDcBridge.swift examples/EchoGrpcDc.swift examples/EchoServiceImpl.swift examples/StdioTransport.swift examples/DynamicEchoService.swift examples/interop/*.swift $(ls tests/*.swift | grep -v -e TestKafkaNative.swift -e TestConnectMux.swift -e TestConnectMuxParity.swift -e TestConnectServerGenerated.swift) -o build/tests && ./build/tests TestEcho
 ```
 
 ## Use it in your project

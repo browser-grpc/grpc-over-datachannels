@@ -189,6 +189,19 @@ grpcdc_status grpcdc_parse_status_payload(const uint8_t *payload, size_t len);
 #define GRPCDC_STRUCT_CODEC_HEADER "dc-codec"
 #define GRPCDC_STRUCT_CODEC_V1 "struct-v1"
 
+/* Client interceptor: runs before every call (in install
+   order). It may mutate md in place — replace a value, or
+   append entries (the runtime reserves slack for 16 extra
+   entries beyond the caller's) — or return a non-OK status
+   to reject the call before any frame is sent. Mirrors
+   addInterceptor in the other grpcdc runtimes. */
+typedef grpcdc_status (*grpcdc_client_interceptor_fn)(void *ctx, const char *path,
+                                                       grpcdc_kv *md, size_t *md_count);
+typedef struct {
+    grpcdc_client_interceptor_fn fn;
+    void *ctx;
+} grpcdc_client_interceptor;
+
 typedef struct grpcdc_channel {
     grpcdc_transport *transport;
     uint32_t next_stream_id;
@@ -196,6 +209,9 @@ typedef struct grpcdc_channel {
     grpcdc_trace_context trace_parent;
     /* Request the struct codec on every call (grpcdc_channel_set_struct_codec). */
     bool struct_codec;
+    /* Client interceptors (grpcdc_channel_add_interceptor). */
+    grpcdc_client_interceptor interceptors[8];
+    size_t interceptor_count;
 } grpcdc_channel;
 
 /* Make every call on this channel request the struct codec
@@ -215,6 +231,10 @@ void grpcdc_channel_set_trace_parent(grpcdc_channel *ch,
                                      const grpcdc_trace_context *ctx);
 
 void grpcdc_channel_init(grpcdc_channel *ch, grpcdc_transport *transport);
+
+/* Install a client interceptor (install order; at most 8). */
+void grpcdc_channel_add_interceptor(grpcdc_channel *ch,
+                                    grpcdc_client_interceptor_fn fn, void *ctx);
 
 typedef struct grpcdc_stream grpcdc_stream;
 
@@ -323,6 +343,33 @@ void grpcdc_server_add_service(grpcdc_server *srv, const char *full_name,
 grpcdc_status grpcdc_server_serve(grpcdc_server *srv,
                                   grpcdc_transport *transport);
 void grpcdc_server_free(grpcdc_server *srv);
+
+/* ---- Connect mux dispatch seam ----
+   Dispatch one call against the registered handler
+   table with raw-message IO supplied by the caller:
+   recv yields request payloads (1 = message in *out,
+   0 = half-close, -1 = stream error), send emits one
+   response payload. Generated non-gRPC servers (the
+   Connect mux server in connect_server.c) dispatch
+   through this, reusing the exact handler table
+   grpcdc_server_serve serves as gRPC-DC (dual
+   registration). Returns the call's terminal status. */
+typedef int (*grpcdc_connect_recv_fn)(void *ctx, grpcdc_bytes *out);
+typedef grpcdc_status (*grpcdc_connect_send_fn)(void *ctx,
+                                                const uint8_t *msg,
+                                                size_t len);
+/* Method kind for a path (0 unary, 1 server-streaming,
+   2 client-streaming, 3 bidi), or -1 when unknown. The
+   Connect server uses it to pick a dispatch point: unary
+   and server-streaming dispatch after half-close (the
+   grpc-dc serve loop pre-buffers their request), the
+   streaming kinds dispatch at headers and pump. */
+int grpcdc_server_method_kind(grpcdc_server *srv, const char *path);
+
+grpcdc_status grpcdc_server_dispatch_connect(
+    grpcdc_server *srv, const char *path, const grpcdc_kv *md,
+    size_t md_count, grpcdc_connect_recv_fn recv_fn,
+    grpcdc_connect_send_fn send_fn, void *io_ctx);
 
 #ifdef __cplusplus
 }

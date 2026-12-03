@@ -113,14 +113,27 @@ public final class Server {
         endpointRef = endpoint
         let shared = self.shared
         endpoint.SetDispatcher { ctx, headers, input, sink in
-            Server.Dispatch(shared, ctx, headers, input, sink)
+            Server.Dispatch(shared, ctx, headers, input) { payload in
+                try sink.Send(payload)
+            }
         }
         endpoint.Start()
     }
 
+    /// Dispatch one call against the registered handler
+    /// table with a caller-supplied response sink. This is
+    /// the seam generated non-gRPC servers (Connect mux)
+    /// dispatch through, reusing the exact handler table
+    /// this Server serves as gRPC-DC (dual registration).
+    public func DispatchCall(_ ctx: Endpoint.CallContext,
+                      _ headers: Codec.Headers, _ input: Endpoint.StreamInput,
+                      _ sink: @escaping ServerSink) -> StatusException {
+        Server.Dispatch(shared, ctx, headers, input, sink)
+    }
+
     private static func Dispatch(_ shared: Shared, _ ctx: Endpoint.CallContext,
                                  _ headers: Codec.Headers, _ input: Endpoint.StreamInput,
-                                 _ sink: Endpoint.ResponseSink) -> StatusException {
+                                 _ sink: @escaping ServerSink) -> StatusException {
         guard let path = headers.path, let method = shared.methods[path] else {
             return StatusException(Wire.CodeUnimplemented, "unknown method \(headers.path ?? "")")
         }
@@ -139,9 +152,7 @@ public final class Server {
         var result = StatusException(Wire.CodeOk, "")
         do {
             let reqs = RequestStream(input, useStruct)
-            try method.handler(ctx, reqs) { payload in
-                try sink.Send(payload)
-            }
+            try method.handler(ctx, reqs, sink)
         } catch {
             result = StatusException.ToStatus(error)
         }

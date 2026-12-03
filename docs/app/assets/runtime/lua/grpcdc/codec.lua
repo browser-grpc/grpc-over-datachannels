@@ -203,6 +203,9 @@ function Codec.encodeFrame(frameType, streamId, payload)
 end
 
 --- Parse a HEADERS payload: {path=string|nil, metadata={}}.
+Codec.jsonEncode = json.encode
+Codec.jsonDecode = json.decode
+
 function Codec.parseHeaders(payload)
   local ok, root = pcall(json.decode, payload)
   if not ok or type(root) ~= "table" then

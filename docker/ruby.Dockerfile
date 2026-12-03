@@ -15,4 +15,4 @@ COPY webapp/testdata ./webapp/testdata
 COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
-CMD ["sh", "-c", "ruby ruby/tests/main.rb TestCodec && ruby ruby/tests/main.rb TestEcho && ruby ruby/tests/main.rb TestBdd && ruby ruby/tests/main.rb TestFiber && ruby ruby/tests/main.rb TestBddSchemas && ruby ruby/tests/main.rb TestPbMessages"]
+CMD ["sh", "-c", "ruby ruby/tests/main.rb TestCodec && ruby ruby/tests/main.rb TestClientInterceptors && ruby ruby/tests/main.rb TestEcho && ruby ruby/tests/main.rb TestBdd && ruby ruby/tests/main.rb TestFiber && ruby ruby/tests/main.rb TestBddSchemas && ruby ruby/tests/main.rb TestPbMessages"]

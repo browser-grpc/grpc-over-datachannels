@@ -50,6 +50,7 @@ class Channel:
             self.endpoint = Endpoint(transport, creator=True)
         self._trace_context = None
         self._struct_codec = False
+        self._interceptors = []
         self.endpoint.start()
 
     def set_struct_codec(self, enabled):
@@ -61,6 +62,15 @@ class Channel:
         Channel.SetStructCodec."""
         self._struct_codec = bool(enabled)
 
+    def add_interceptor(self, fn):
+        """Install a client interceptor: fn(path, metadata)
+        runs before every call (in install order). It may
+        mutate the metadata dict in place (or return a
+        replacement dict) or raise StatusError to reject
+        the call before any frame is sent. Mirrors the
+        server interceptor shape."""
+        self._interceptors.append(fn)
+
     def with_trace_context(self, ctx):
         """A Channel view sharing this endpoint, whose outbound
         spans are parented to ctx (a server span context or a root
@@ -69,9 +79,16 @@ class Channel:
         ch.endpoint = self.endpoint
         ch._trace_context = ctx
         ch._struct_codec = self._struct_codec
+        ch._interceptors = self._interceptors
         return ch
 
     def _open(self, path, metadata, timeout=None):
+        if metadata is None:
+            metadata = {}
+        for interceptor in self._interceptors:
+            replaced = interceptor(path, metadata)
+            if replaced is not None:
+                metadata = replaced
         deadline = None
         trace_ctx = None
         if timeout is not None or get_tracer() is not None or self._struct_codec:

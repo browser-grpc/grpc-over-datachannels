@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lang: [rust, go, js, python, java, csharp, cpp, swift, kotlin, dart, zig, c, lua, ruby, php, scala]
+        lang: [rust, go, js, python, java, csharp, cpp, swift, kotlin, dart, zig, c, lua, ruby, php, scala, connect]
     steps:
       - uses: actions/checkout@v4
       - name: Build ${{ matrix.lang }} image

@@ -42,7 +42,7 @@ const PLANNED_LANGS = [];
 
 // Runtime files bundled per language, relative to assets/runtime/.
 const RUNTIME_FILES = {
-  js: ["codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js"],
+  js: ["codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js", "connectmux.js", "connectdc.js", "rendezvous.js", "signaling.js"],
   go: ["channel.go", "codec.go", "dynamic.go", "endpoint.go", "loopback.go", "server.go", "wire_gen.go", "webrtc_transport.go"],
   python: ["__init__.py", "channel.py", "codec.py", "dynamic.py", "endpoint.py", "http2.py", "loopback.py", "server.py", "sidecar.py", "structdc.py", "wire_gen.py"],
   rust: ["Cargo.toml", "src/channel.rs", "src/codec.rs", "src/dynamic.rs", "src/endpoint.rs", "src/lib.rs", "src/message.rs", "src/server.rs", "src/status.rs", "src/transport.rs", "src/webrtc_transport.rs", "src/wire_gen.rs"],
@@ -335,6 +335,17 @@ function renderLangs() {
       trace.appendChild(opt);
     }
     wrap.appendChild(trace);
+    const struct = document.createElement("select");
+    struct.className = "lang-struct";
+    struct.dataset.struct = id;
+    struct.title = "struct codec plugin parameter (struct_codec=true: also generate the Cap'n-Proto-style packed struct layout per message; calls then negotiate dc-codec: struct-v1, see SPEC.md)";
+    for (const [value, text] of [["off", "struct: off"], ["on", "struct: on"]]) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = text;
+      struct.appendChild(opt);
+    }
+    wrap.appendChild(struct);
     box.appendChild(wrap);
   }
   for (const label of PLANNED_LANGS) {
@@ -428,6 +439,16 @@ function zipReadme(langs) {
     "- gen/      generated client/server stubs per language",
     "- runtime/  the dependency-free grpc-dc runtime per language",
     "",
+    "The JavaScript runtime also carries the Connect transport",
+    "(runtime/js/connectmux.js + connectdc.js: a connect-es client",
+    "over a DataChannel — via connect-gateway to an existing Connect",
+    "backend, or serveGeneratedService for handlers living in the",
+    "page) and the real-peer helpers (rendezvous.js, signaling.js:",
+    "rendezvousChannel / httpSignalingChannel return a Channel over",
+    "a real RTCPeerConnection, so generated clients move off the",
+    "loopback pair unchanged). With the struct toggle on, gen/ also",
+    "has the packed struct layout per message (struct_codec=true).",
+    "",
     "Every language also gets generated, dependency-free message",
     "types next to its stubs (gen/js/<base>_pb.js, gen/python/",
     "<base>_pb.py, gen/go/<base>_pb.go, gen/cpp/<base>_messages.hpp,",
@@ -452,6 +473,13 @@ function langParams() {
       const lang = select.dataset.trace;
       const typed = params.get(lang);
       params.set(lang, typed ? typed + ",trace=hooks" : "trace=hooks");
+    }
+  }
+  for (const select of $("langs").querySelectorAll("select[data-struct]")) {
+    if (select.value === "on") {
+      const lang = select.dataset.struct;
+      const typed = params.get(lang);
+      params.set(lang, typed ? typed + ",struct_codec=true" : "struct_codec=true");
     }
   }
   return params;
@@ -666,6 +694,19 @@ async function buildBundle(langs) {
   } else {
     setStatus("generated via " + generatedVia, "ok");
   }
+  // Generated JS assumes the repo layout (../src/<runtime>.js;
+  // struct-on message modules import ../src/structdc.js). The
+  // zip keeps runtimes in runtime/js/, so repoint those imports
+  // or the bundled code cannot load.
+  const dec = new TextDecoder();
+  for (const entry of generated) {
+    if (entry.name.startsWith("gen/js/") && entry.name.endsWith(".js")) {
+      const text = dec.decode(entry.data);
+      if (text.includes("../src/")) {
+        entry.data = enc.encode(text.replaceAll("../src/", "../../runtime/js/"));
+      }
+    }
+  }
   for (const lang of langs) {
     entries.push(...(await fetchRuntime(lang)));
   }
@@ -801,15 +842,25 @@ async function previewJsBundle(generated) {
   for (const e of jsEntries) {
     urls.set(e.name.split("/").pop(), URL.createObjectURL(new Blob([e.data], { type: "text/javascript" })));
   }
+  // Runtime modules the generated code may import (struct-on
+  // bundles import the struct codec): blob them in dependency
+  // order so their own relative imports resolve by basename.
+  const runtimeOrder = ["wire_gen.js", "codec.js", "endpoint.js", "dynamic.js", "structdc.js", "channel.js", "server.js", "loopback.js", "connectmux.js", "connectdc.js", "rendezvous.js", "signaling.js"];
+  const repoint = (text) => text.replace(/(from\s+")(?:\.\/|\.\.\/)(?:src\/)?([^"]+)(")/g, (m, a, spec, q) => {
+    const target = urls.get(spec.split("/").pop());
+    return target ? a + target + q : m;
+  });
+  for (const name of runtimeOrder) {
+    const resp = await fetch(name === "wire_gen.js" ? "assets/runtime/wire_gen.js" : "assets/runtime/js/" + name);
+    if (resp.ok) {
+      urls.set(name, URL.createObjectURL(new Blob([repoint(await resp.text())], { type: "text/javascript" })));
+    }
+  }
   const lines = [];
   let classCount = 0;
   try {
     for (const e of pbEntries) {
-      let src = dec.decode(e.data);
-      src = src.replace(/from\s+"(\.\/[^"]+)"/g, (m, rel) => {
-        const target = urls.get(rel.slice(2));
-        return target ? `from "${target}"` : m;
-      });
+      let src = repoint(dec.decode(e.data));
       const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
       const mod = await import(url);
       URL.revokeObjectURL(url);
@@ -1642,9 +1693,16 @@ async function firstRun() {
     // needs codec's Blob URL to exist when its source text is
     // rewritten. resolve() creates leaf URLs lazily, and the
     // explicit order below covers the rest.
+    // Dependencies first (codec <- endpoint/dynamic <-
+    // structdc <- channel/server <- connect/rendezvous):
+    // a blob module embeds the blob URLs of its imports, so
+    // every dependency must already have its final URL when
+    // a module is rewritten, and embedded URLs are never
+    // revoked afterwards.
     const order = ["wire_gen.js", "codec.js", "endpoint.js",
-      "channel.js", "server.js", "loopback.js", "dynamic.js",
-      "wasm_bridge.js", "index.js", pb.name, stub.name, "z-run.mjs"];
+      "dynamic.js", "structdc.js", "channel.js", "server.js",
+      "loopback.js", "connectmux.js", "connectdc.js", "rendezvous.js",
+      "signaling.js", "wasm_bridge.js", "index.js", pb.name, stub.name, "z-run.mjs"];
     const names0 = [...sources.keys()]
       .sort((a, b) => order.indexOf(a) - order.indexOf(b));
     for (const name of names0) {
@@ -1657,10 +1715,8 @@ async function firstRun() {
           (m, a, spec, q) => a + resolve(spec) + q)
         .replace(/(import\s+["'])\.\/([^"']+)(["'])/g,
           (m, a, spec, q) => a + resolve(spec) + q);
-      const prev = urls.get(name);
       const blob = new Blob([enc.encode(content)], { type: "text/javascript" });
       urls.set(name, URL.createObjectURL(blob));
-      if (prev) URL.revokeObjectURL(prev);
     }
     status.textContent = "Serving Echo in-page and calling it…";
     const mod = await import(urls.get("z-run.mjs"));

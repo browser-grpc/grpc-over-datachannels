@@ -20,9 +20,11 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`OracleScenarios.java`](tests/OracleScenarios.java) — Official-implementation oracle, via the proxy
 - [`TestBdd.java`](tests/TestBdd.java) — BDD scenario suite (generated)
 - [`TestBddSchemas.java`](tests/TestBddSchemas.java) — BDD scenario suite (generated)
+- [`TestClientInterceptors.java`](tests/TestClientInterceptors.java) — Generated suite/example
 - [`TestCodec.java`](tests/TestCodec.java) — Wire codec vectors
 - [`TestConnectMux.java`](tests/TestConnectMux.java) — Generated suite/example
 - [`TestConnectMuxParity.java`](tests/TestConnectMuxParity.java) — Generated suite/example
+- [`TestConnectServerGenerated.java`](tests/TestConnectServerGenerated.java) — Generated suite/example
 - [`TestDeadline.java`](tests/TestDeadline.java) — Deadline propagation and enforcement
 - [`TestDynamic.java`](tests/TestDynamic.java) — Generated suite/example
 - [`TestEcho.java`](tests/TestEcho.java) — Echo: all four call shapes

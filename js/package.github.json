@@ -1,6 +1,6 @@
 {
   "name": "@browser-grpc/grpc-dc",
-  "version": "0.50.0",
+  "version": "0.51.0",
   "description": "gRPC in the browser over WebRTC DataChannels: dependency-free generated gRPC clients & servers for JavaScript — no grpc-web proxy, no external runtime",
   "keywords": [
     "grpc",
@@ -79,6 +79,7 @@
     "@connectrpc/connect": "^2.3.0",
     "@connectrpc/connect-node": "^2.3.0"
   },
+  "funding": {"type": "bitcoin", "url": "bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln"},
   "license": "Apache-2.0",
   "dependencies": {
     "@connectrpc/connect-node": "^2.3.0"

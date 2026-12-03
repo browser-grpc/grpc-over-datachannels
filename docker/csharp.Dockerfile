@@ -16,4 +16,4 @@ COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
 RUN cd csharp && dotnet build tests/Tests.csproj --nologo -v q && dotnet build examples/EchoServerStdio/EchoServerStdio.csproj --nologo -v q && dotnet build examples/EchoClientStdio/EchoClientStdio.csproj --nologo -v q && dotnet build examples/DynamicEchoServerStdio/DynamicEchoServerStdio.csproj --nologo -v q
-CMD ["sh", "-c", "cd csharp && dotnet run --project tests --no-build -- TestCodec && dotnet run --project tests --no-build -- TestEcho && dotnet run --project tests --no-build -- TestBdd && dotnet run --project tests --no-build -- TestBddSchemas && dotnet run --project tests --no-build -- TestPbMessages"]
+CMD ["sh", "-c", "cd csharp && dotnet run --project tests --no-build -- TestCodec && dotnet run --project tests --no-build -- TestClientInterceptors && dotnet run --project tests --no-build -- TestEcho && dotnet run --project tests --no-build -- TestBdd && dotnet run --project tests --no-build -- TestBddSchemas && dotnet run --project tests --no-build -- TestPbMessages"]

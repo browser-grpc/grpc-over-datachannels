@@ -15,6 +15,8 @@ class Channel
     /** Span context outbound calls are parented to (withTraceContext). */
     public ?array $traceContext = null;
     private bool $structCodec = false;
+    /** @var list<callable(string, array): ?array> */
+    private array $interceptors = [];
 
     /** Make every call on this channel request the struct codec
      *  (HEADERS marker dc-codec: struct-v1) and encode requests /
@@ -38,7 +40,20 @@ class Channel
         $ch = new Channel(null, $this->endpoint);
         $ch->traceContext = $ctx;
         $ch->structCodec = $this->structCodec;
+        $ch->interceptors = $this->interceptors;
         return $ch;
+    }
+
+    /** Install a client interceptor:
+     *  fn(string $path, array $metadata): ?array runs
+     *  before every call (in install order). It may
+     *  mutate the metadata array (arrays are by-value:
+     *  return the replacement) or throw StatusError to
+     *  reject the call before any frame is sent.
+     *  Mirrors the server interceptor shape. */
+    public function addInterceptor(callable $fn): void
+    {
+        $this->interceptors[] = $fn;
     }
 
     public function __construct(?Transport $transport = null, ?Endpoint $endpoint = null)
@@ -121,6 +136,13 @@ class Channel
 
     private function openCall(string $path, ?array $metadata, ?float $timeout): ClientStream
     {
+        $metadata = $metadata ?? [];
+        foreach ($this->interceptors as $interceptor) {
+            $replaced = $interceptor($path, $metadata);
+            if ($replaced !== null) {
+                $metadata = $replaced;
+            }
+        }
         $deadline = null;
         $traceCtx = null;
         if ($timeout !== null || Status::tracer() !== null || $this->structCodec) {

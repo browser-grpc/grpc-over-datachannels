@@ -18,6 +18,7 @@ GRPC_DC_CONNECT_LIB, else the usual library search.
 import ctypes
 import json
 import os
+import threading
 
 _EVENT_KINDS = {1: "headers", 2: "data", 3: "end", 4: "reset", 5: "unknown"}
 
@@ -131,11 +132,15 @@ class ConnectMux:
         self._handle = self._lib.dc_connect_mux_new(1 if client_side else 0)
         if not self._handle:
             raise RuntimeError("dc_connect_mux_new failed")
+        # The Rust mux is single-threaded; serialize FFI
+        # calls so one mux can be shared by server threads.
+        self._lock = threading.Lock()
 
     def close(self):
-        if self._handle:
-            self._lib.dc_connect_mux_free(self._handle)
-            self._handle = None
+        with self._lock:
+            if self._handle:
+                self._lib.dc_connect_mux_free(self._handle)
+                self._handle = None
 
     def __enter__(self):
         return self
@@ -154,7 +159,8 @@ class ConnectMux:
             return self._lib.dc_connect_mux_open_stream(
                 self._handle, raw, ctypes.byref(stream), buf, cap)
 
-        frame = _write_call("open_stream", call)
+        with self._lock:
+            frame = _write_call("open_stream", call)
         return stream.value, frame
 
     def data(self, stream, payload):
@@ -162,14 +168,16 @@ class ConnectMux:
             return self._lib.dc_connect_mux_data(
                 self._handle, stream, payload, len(payload), buf, cap)
 
-        return _write_call("data", call)
+        with self._lock:
+            return _write_call("data", call)
 
     def half_close(self, stream):
         def call(buf, cap):
             return self._lib.dc_connect_mux_half_close(
                 self._handle, stream, buf, cap)
 
-        return _write_call("half_close", call)
+        with self._lock:
+            return _write_call("half_close", call)
 
     def end(self, stream, end_json="{}"):
         raw = end_json.encode()
@@ -178,7 +186,8 @@ class ConnectMux:
             return self._lib.dc_connect_mux_end(
                 self._handle, stream, raw, buf, cap)
 
-        return _write_call("end", call)
+        with self._lock:
+            return _write_call("end", call)
 
     def reset(self, stream, code, message):
         raw = message.encode() if isinstance(message, str) else message
@@ -187,11 +196,13 @@ class ConnectMux:
             return self._lib.dc_connect_mux_reset(
                 self._handle, stream, code, raw, buf, cap)
 
-        return _write_call("reset", call)
+        with self._lock:
+            return _write_call("reset", call)
 
     def on_close(self):
         ids = (ctypes.c_uint32 * 1024)()
-        n = self._lib.dc_connect_mux_on_close(self._handle, ids, 1024)
+        with self._lock:
+            n = self._lib.dc_connect_mux_on_close(self._handle, ids, 1024)
         if n < 0:
             raise RuntimeError(f"dc_connect on_close failed: {n}")
         return list(ids[:n])
@@ -205,7 +216,8 @@ class ConnectMux:
                 self._handle, frame, len(frame),
                 ctypes.byref(stream), ctypes.byref(kind), buf, cap)
 
-        payload = _write_call("on_message", call)
+        with self._lock:
+            payload = _write_call("on_message", call)
         return MuxEvent(_EVENT_KINDS.get(kind.value, "unknown"), stream.value, payload)
 
 
@@ -219,3 +231,142 @@ def code_from_string(s):
 
 def code_http_status(code):
     return _lib_once().dc_connect_code_http_status(code)
+
+
+class _ConnectSink:
+    """ResponseSink for one mux stream: handler payloads
+    become mux data frames; headers/trailers fold into the
+    end-stream (Connect has no separate header frames)."""
+
+    def __init__(self, mux, transport, stream, send_lock):
+        self._mux = mux
+        self._transport = transport
+        self._stream = stream
+        self._send_lock = send_lock
+        self.resp_headers = {}
+        self.resp_trailers = {}
+        self.headers_sent = False
+
+    def send(self, payload):
+        frame = self._mux.data(self._stream, bytes(payload))
+        with self._send_lock:
+            self._transport.send(frame)
+
+    # The endpoint's lazy-header machinery is a no-op here.
+    def flush_headers(self):
+        self.headers_sent = True
+
+    def send_headers(self, metadata=None):
+        self.headers_sent = True
+
+    def send_trailers(self, status):
+        pass
+
+
+def serve_connect_mux(server, transport):
+    """Serve a grpcdc.Server's registered methods over
+    Connect mux framing on a Transport (whole mux frames).
+
+    This is the generated Connect server: the same handler
+    table also serves gRPC-DC when the server is attached
+    to an endpoint (dual registration). Runs until the
+    transport closes; call from a thread to serve in the
+    background.
+    """
+    from .codec import Headers, StatusError
+    from .endpoint import (
+        EVENT_DATA,
+        EVENT_HALF_CLOSE,
+        EVENT_RST,
+        CallContext,
+        StreamEvent,
+        StreamInput,
+    )
+    from .wire_gen import CODE_UNIMPLEMENTED
+
+    mux = ConnectMux(client_side=False)
+    inputs = {}
+    send_lock = threading.Lock()
+
+    def send_frame(frame):
+        with send_lock:
+            transport.send(frame)
+
+    def run_call(stream, headers, stream_input):
+        sink = _ConnectSink(mux, transport, stream, send_lock)
+        ctx = CallContext(headers.metadata)
+        status = server._dispatch(ctx, headers, stream_input, sink)
+        if status is None or status.code == 0:
+            end_json = "{}"
+        else:
+            end_json = json.dumps({
+                "error": {
+                    "code": code_string(status.code),
+                    "message": status.message,
+                },
+            })
+        try:
+            send_frame(mux.end(stream, end_json))
+        except Exception:
+            pass
+
+    try:
+        while True:
+            try:
+                frame = transport.recv()
+            except EOFError:
+                break
+            ev = mux.on_message(frame)
+            if ev.kind == "headers":
+                try:
+                    doc = json.loads(ev.payload.decode())
+                except Exception:
+                    doc = {}
+                metadata = {}
+                for key, values in doc.items():
+                    if key == ":path":
+                        continue
+                    if isinstance(values, list) and values:
+                        metadata[key] = values[0]
+                    elif isinstance(values, str):
+                        metadata[key] = values
+                headers = Headers(doc.get(":path"), metadata)
+                stream_input = StreamInput()
+                inputs[ev.stream] = stream_input
+                if headers.path not in server._methods:
+                    end_json = json.dumps({
+                        "error": {
+                            "code": code_string(CODE_UNIMPLEMENTED),
+                            "message": f"unknown method {headers.path}",
+                        },
+                    })
+                    send_frame(mux.end(ev.stream, end_json))
+                    continue
+                threading.Thread(
+                    target=run_call,
+                    args=(ev.stream, headers, stream_input),
+                    daemon=True,
+                ).start()
+            elif ev.kind == "data":
+                stream_input = inputs.get(ev.stream)
+                if stream_input is not None:
+                    stream_input.put(StreamEvent(EVENT_DATA, payload=ev.payload))
+            elif ev.kind == "end":
+                stream_input = inputs.get(ev.stream)
+                if stream_input is not None:
+                    stream_input.put(StreamEvent(EVENT_HALF_CLOSE))
+            elif ev.kind == "reset":
+                stream_input = inputs.get(ev.stream)
+                if stream_input is not None:
+                    try:
+                        doc = json.loads(ev.payload.decode())
+                        code = code_from_string(doc.get("code", "canceled"))
+                        message = doc.get("message", "stream reset")
+                    except Exception:
+                        code, message = 1, "stream reset"
+                    stream_input.put(StreamEvent(
+                        EVENT_RST,
+                        status=StatusError(code if code >= 0 else 1, message),
+                    ))
+    finally:
+        mux.close()

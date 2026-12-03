@@ -2,7 +2,7 @@
 #   docker build -f docker/interop.Dockerfile -t grpc-dc-interop .
 #   docker run --rm grpc-dc-interop
 FROM node:24-bookworm-slim AS node
-FROM golang:1.24-bookworm
+FROM golang:1.26-bookworm
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 WORKDIR /src

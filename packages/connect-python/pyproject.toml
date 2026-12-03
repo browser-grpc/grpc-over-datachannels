@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "connect-dc"
-version = "0.50.0"
+version = "0.51.0"
 description = "Connect over WebRTC DataChannels — Connect-ES transports and the dc-connect mux runtime (browser + Node), via the grpc-dc runtime (Python)"
 readme = "README.md"
 requires-python = ">=3.9"

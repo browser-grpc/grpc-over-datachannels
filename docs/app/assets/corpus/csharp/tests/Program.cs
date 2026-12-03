@@ -32,6 +32,8 @@ public static class Program
                 case "TestSidecar": TestSidecar.Run(); break;
                 case "TestKafkaE2E": TestKafkaE2E.Run(); break;
                 case "TestKafkaShareE2E": TestKafkaShareE2E.Run(); break;
+                case "TestConnectServerGenerated": TestConnectServerGenerated.Run(); break;
+                case "TestClientInterceptors": TestClientInterceptors.Run(); break;
                 case "TestKafkaNative": TestKafkaNative.Run(); break;
                 case "TestConnectMux": TestConnectMux.Run(); break;
                 case "TestConnectMuxParity": TestConnectMuxParity.Run(); break;

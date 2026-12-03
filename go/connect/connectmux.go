@@ -30,10 +30,15 @@ package connectmux
 import "C"
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"sync"
 	"unsafe"
+
+	grpcdc "github.com/browser-grpc/grpc-over-datachannels/go"
 )
 
 // Event kinds from dc_connect_mux_on_message.
@@ -72,7 +77,10 @@ func writeCall(what string, f func(out *C.uint8_t, cap C.size_t) C.int64_t) ([]b
 }
 
 // Mux is a dc-connect stream multiplexer handle.
+// The Rust mux is single-threaded; every method locks,
+// so a Mux may be shared by a server's stream goroutines.
 type Mux struct {
+	mu     sync.Mutex
 	handle *C.dc_connect_mux_t
 }
 
@@ -88,6 +96,8 @@ func NewMux(clientSide bool) *Mux {
 
 // Close frees the Rust handle.
 func (m *Mux) Close() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.handle != nil {
 		C.dc_connect_mux_free(m.handle)
 		m.handle = nil
@@ -98,6 +108,8 @@ func (m *Mux) Close() {
 // headers frame to send. kind is "unary" or "streaming";
 // metadata may be nil.
 func (m *Mux) OpenStream(path, kind string, metadata map[string][]string) (uint32, []byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	doc := map[string]any{"path": path, "kind": kind}
 	if metadata != nil {
 		doc["metadata"] = metadata
@@ -120,6 +132,8 @@ func (m *Mux) OpenStream(path, kind string, metadata map[string][]string) (uint3
 
 // Data returns a data frame for stream.
 func (m *Mux) Data(stream uint32, payload []byte) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var ptr *C.uint8_t
 	if len(payload) > 0 {
 		ptr = (*C.uint8_t)(unsafe.Pointer(&payload[0]))
@@ -131,6 +145,8 @@ func (m *Mux) Data(stream uint32, payload []byte) ([]byte, error) {
 
 // HalfClose returns the client's end-of-input frame.
 func (m *Mux) HalfClose(stream uint32) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return writeCall("half_close", func(out *C.uint8_t, cap C.size_t) C.int64_t {
 		return C.dc_connect_mux_half_close(m.handle, C.uint32_t(stream), out, cap)
 	})
@@ -140,6 +156,8 @@ func (m *Mux) HalfClose(stream uint32) ([]byte, error) {
 // endJSON is an EndStreamResponse JSON object; "{}" is a
 // clean end.
 func (m *Mux) End(stream uint32, endJSON string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	cs := C.CString(endJSON)
 	defer C.free(unsafe.Pointer(cs))
 	return writeCall("end", func(out *C.uint8_t, cap C.size_t) C.int64_t {
@@ -149,6 +167,8 @@ func (m *Mux) End(stream uint32, endJSON string) ([]byte, error) {
 
 // Reset returns a stream reset frame.
 func (m *Mux) Reset(stream uint32, code uint8, message string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	cs := C.CString(message)
 	defer C.free(unsafe.Pointer(cs))
 	return writeCall("reset", func(out *C.uint8_t, cap C.size_t) C.int64_t {
@@ -158,6 +178,8 @@ func (m *Mux) Reset(stream uint32, code uint8, message string) ([]byte, error) {
 
 // OnMessage consumes one peer mux frame.
 func (m *Mux) OnMessage(frame []byte) (Event, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if len(frame) == 0 {
 		return Event{}, errors.New("dc_connect: empty frame")
 	}
@@ -191,4 +213,130 @@ func CodeFromString(s string) int {
 // CodeHTTPStatus returns the Connect HTTP status for a code.
 func CodeHTTPStatus(code uint8) uint16 {
 	return uint16(C.dc_connect_code_http_status(C.uint8_t(code)))
+}
+
+// FrameConn moves whole mux frames (one per message on
+// a DataChannel; u32 length-prefixed over TCP).
+type FrameConn interface {
+	SendFrame([]byte) error
+	RecvFrame() ([]byte, error)
+}
+
+type muxStreamQueue struct {
+	events chan Event
+}
+
+// ServeConnectMux serves a generated grpc-dc service
+// (grpcdc.ServiceDesc — the same handler table a
+// grpc-dc Server serves) over Connect mux framing.
+// Dual registration is literal: register the desc here
+// and on a grpcdc.Server. Runs until the conn fails.
+func ServeConnectMux(desc grpcdc.ServiceDesc, conn FrameConn) error {
+	mux := NewMux(false)
+	defer mux.Close()
+	methods := map[string]grpcdc.Method{}
+	for _, m := range desc.Methods {
+		methods[m.Path] = m
+	}
+	queues := map[uint32]chan Event{}
+	var sendMu sync.Mutex
+	sendFrame := func(frame []byte) {
+		sendMu.Lock()
+		defer sendMu.Unlock()
+		_ = conn.SendFrame(frame)
+	}
+	for {
+		frame, err := conn.RecvFrame()
+		if err != nil {
+			return err
+		}
+		ev, err := mux.OnMessage(frame)
+		if err != nil {
+			continue
+		}
+		switch ev.Kind {
+		case EventHeaders:
+			var headers struct {
+				Path string `json:":path"`
+			}
+			_ = json.Unmarshal(ev.Payload, &headers)
+			method, ok := methods[headers.Path]
+			queue := make(chan Event, 256)
+			queues[ev.Stream] = queue
+			if !ok {
+				frame, _ := mux.End(ev.Stream, `{"error":{"code":"unimplemented","message":"unknown method"}}`)
+				sendFrame(frame)
+				continue
+			}
+			go runConnectStream(mux, method, ev.Stream, queue, sendFrame)
+		case EventData, EventEnd, EventReset:
+			if q, ok := queues[ev.Stream]; ok {
+				q <- ev
+			}
+		}
+	}
+}
+
+// ServeConnectMuxServer serves every method registered
+// on a grpcdc.Server (dual registration: the same
+// handler table also serves gRPC-DC via that Server).
+func ServeConnectMuxServer(server *grpcdc.Server, conn FrameConn) error {
+	methods := server.MethodsSnapshot()
+	return ServeConnectMux(grpcdc.ServiceDesc{Methods: mapsValues(methods)}, conn)
+}
+
+func mapsValues(m map[string]grpcdc.Method) []grpcdc.Method {
+	out := make([]grpcdc.Method, 0, len(m))
+	for _, v := range m {
+		out = append(out, v)
+	}
+	return out
+}
+
+func runConnectStream(mux *Mux, method grpcdc.Method, stream uint32, queue chan Event, sendFrame func([]byte)) {
+	recv := func() ([]byte, error) {
+		for {
+			ev, ok := <-queue
+			if !ok {
+				return nil, io.EOF
+			}
+			switch ev.Kind {
+			case EventData:
+				return ev.Payload, nil
+			case EventEnd:
+				return nil, io.EOF
+			case EventReset:
+				return nil, errors.New("stream reset")
+			}
+		}
+	}
+	send := func(payload []byte) error {
+		frame, err := mux.Data(stream, payload)
+		if err != nil {
+			return err
+		}
+		sendFrame(frame)
+		return nil
+	}
+	err := grpcdc.InvokeMethod(context.Background(), method.Handler, recv, send)
+	endJSON := "{}"
+	if err != nil {
+		code := uint8(2)
+		message := err.Error()
+		var statusErr *grpcdc.StatusError
+		if errors.As(err, &statusErr) {
+			code = uint8(statusErr.Code)
+			message = statusErr.Message
+		}
+		doc, _ := json.Marshal(map[string]any{
+			"error": map[string]any{
+				"code":    CodeString(code),
+				"message": message,
+			},
+		})
+		endJSON = string(doc)
+	}
+	if frame, err := mux.End(stream, endJSON); err == nil {
+		sendFrame(frame)
+	}
 }

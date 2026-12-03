@@ -9,6 +9,7 @@ FROM rust:1-bookworm
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs && rm -rf /var/lib/apt/lists/*
 COPY rust ./rust
+COPY crates/dc-connect ./crates/dc-connect
 COPY conformance ./conformance
 COPY crates/kafka-native ./crates/kafka-native
 COPY crates/kafka-service ./crates/kafka-service

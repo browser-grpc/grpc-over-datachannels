@@ -16,4 +16,4 @@ COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
 RUN cd java && mkdir -p build && javac -encoding UTF-8 -d build $(find grpcdc examples tests -name '*.java')
-CMD ["sh", "-c", "cd java && java -cp build tests.TestCodec && java -cp build tests.TestEcho && java -cp build tests.TestBdd && java -cp build tests.TestBddSchemas && java -cp build tests.TestPbMessages"]
+CMD ["sh", "-c", "cd java && java -cp build tests.TestCodec && java -cp build tests.TestClientInterceptors && java -cp build tests.TestEcho && java -cp build tests.TestBdd && java -cp build tests.TestBddSchemas && java -cp build tests.TestPbMessages"]

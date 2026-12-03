@@ -333,4 +333,5 @@ return {
   Endpoint = Endpoint,
   StreamInput = StreamInput,
   ResponseSink = ResponseSink,
+  newCallContext = newCallContext,
 }

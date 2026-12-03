@@ -1,6 +1,6 @@
 module wasmecho
 
-go 1.24
+go 1.26.0
 
 require github.com/browser-grpc/grpc-over-datachannels/go v0.33.0
 

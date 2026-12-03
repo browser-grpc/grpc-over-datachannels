@@ -210,8 +210,10 @@ export class MuxClient {
     return id;
   }
 
-  sendData(id, payload) {
-    this.#channel.send(encodeMuxFrame(id, encodeEnvelope(0, payload)));
+  sendData(id, payload, compressed = false) {
+    this.#channel.send(
+      encodeMuxFrame(id, encodeEnvelope(compressed ? MuxFlag.Compressed : 0, payload)),
+    );
   }
 
   halfClose(id) {
@@ -356,8 +358,9 @@ export class ConnectMuxServer {
       const inputPayloads = {
         async *[Symbol.asyncIterator]() {
           for await (const item of input) {
-            if (item.kind === "data") yield item.payload;
-            else return;
+            if (item.kind === "data") {
+              yield item.compressed ? await gzipDecompress(item.payload) : item.payload;
+            } else return;
           }
         },
       };
@@ -464,15 +467,16 @@ export function serveConnectService(frameChannel, serviceDesc, impl, codec) {
         }
       },
     };
+    const ctx = { method };
     if (method.methodKind === "unary") {
       const first = await requests[Symbol.asyncIterator]().next();
-      const res = await handler(first.value, { method });
+      const res = await handler(first.value, ctx);
       return (async function* () {
         yield codec.serialize(method.output, res);
       })();
     }
     if (method.methodKind === "client_streaming") {
-      const res = await handler(requests, { method });
+      const res = await handler(requests, ctx);
       return (async function* () {
         yield codec.serialize(method.output, res);
       })();
@@ -480,15 +484,80 @@ export function serveConnectService(frameChannel, serviceDesc, impl, codec) {
     // server_streaming: single request in, iterable out.
     if (method.methodKind === "server_streaming") {
       const first = await requests[Symbol.asyncIterator]().next();
-      const out = handler(first.value, { method });
+      const out = handler(first.value, ctx);
       return (async function* () {
         for await (const msg of out) yield codec.serialize(method.output, msg);
       })();
     }
     // bidi_streaming: iterable in, iterable out.
-    const out = handler(requests, { method });
+    const out = handler(requests, ctx);
     return (async function* () {
       for await (const msg of out) yield codec.serialize(method.output, msg);
+    })();
+  });
+}
+
+/**
+ * Feed a GENERATED grpc-dc service (createXService
+ * definition: methods with requestType/responseType
+ * classes and handlers) from mux streams. This is the
+ * generated Connect server: the same handler table a
+ * grpc-dc Server serves (Server.addService) can be
+ * registered here too — dual registration, one handler
+ * served as gRPC-DC and as Connect-DC.
+ */
+export function serveGeneratedService(frameChannel, serviceDef) {
+  const byPath = new Map();
+  for (const method of Object.values(serviceDef.methods)) {
+    byPath.set(method.path, method);
+  }
+  return new ConnectMuxServer(frameChannel, async ({ path, metadata, input }) => {
+    const method = byPath.get(path);
+    if (!method) {
+      throw new MuxConnectError(`unknown method ${path}`, 12);
+    }
+    // Generated handlers expect the grpc-dc ctx shape
+    // (ctx.metadata as a plain object); build it from
+    // the mux headers metadata.
+    const md = {};
+    for (const [k, v] of metadata ?? []) {
+      if (md[k] === undefined) md[k] = v;
+      else if (Array.isArray(md[k])) md[k].push(v);
+      else md[k] = [md[k], v];
+    }
+    const ctx = { metadata: md, method };
+    const { requestType, responseType, handler, kind } = method;
+    const requests = {
+      async *[Symbol.asyncIterator]() {
+        for await (const bytes of input) {
+          yield requestType.decode(bytes);
+        }
+      },
+    };
+    if (kind === "unary") {
+      const first = await requests[Symbol.asyncIterator]().next();
+      const res = await handler(first.value, ctx);
+      return (async function* () {
+        yield responseType.encode(res);
+      })();
+    }
+    if (kind === "client-streaming") {
+      const res = await handler(requests, ctx);
+      return (async function* () {
+        yield responseType.encode(res);
+      })();
+    }
+    if (kind === "server-streaming") {
+      const first = await requests[Symbol.asyncIterator]().next();
+      const out = handler(first.value, ctx);
+      return (async function* () {
+        for await (const msg of out) yield responseType.encode(msg);
+      })();
+    }
+    // bidi
+    const out = handler(requests, ctx);
+    return (async function* () {
+      for await (const msg of out) yield responseType.encode(msg);
     })();
   });
 }
@@ -497,13 +566,50 @@ export function serveConnectService(frameChannel, serviceDesc, impl, codec) {
  * Connect-ES Transport speaking dc-connect mux framing.
  * Same codec contract as createConnectDcTransport.
  */
-export function createConnectMuxTransport(frameChannel, codec) {
+/** gzip (de)compression via CompressionStream (browsers + Node 18+). */
+export async function gzipCompress(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+export async function gzipDecompress(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+export function createConnectMuxTransport(frameChannel, codec, options = {}) {
   const mux = new MuxClient(frameChannel);
+  // A codec may declare its Connect content-type
+  // (e.g. "application/json" for a protobuf-JSON
+  // codec); signal it to gateways/servers as headers
+  // metadata so the far side answers in the same codec.
+  const compress = options.compress ?? null;
+  if (compress !== null && compress !== "gzip") {
+    throw new Error(`createConnectMuxTransport: unsupported compress "${compress}"`);
+  }
+  const codecMetadata = (header, streaming = false) => {
+    const md = headersToMetadata(header);
+    if (compress) {
+      md.push(["connect-content-encoding", "gzip"]);
+      md.push(["connect-accept-encoding", "gzip"]);
+    }
+    if (codec && codec.contentType) {
+      // Unary JSON is application/json; streaming JSON
+      // is application/connect+json.
+      const ct = streaming && codec.contentType === "application/json"
+        ? "application/connect+json"
+        : codec.contentType;
+      md.push(["content-type", ct]);
+    }
+    return md;
+  };
 
   return {
     async unary(method, signal, timeoutMs, header, input) {
-      const id = mux.open(`/${method.parent.typeName}/${method.name}`, "unary", headersToMetadata(header));
-      mux.sendData(id, codec.serialize(method.input, input));
+      const id = mux.open(`/${method.parent.typeName}/${method.name}`, "unary", codecMetadata(header));
+      let reqPayload = codec.serialize(method.input, input);
+      if (compress) reqPayload = await gzipCompress(reqPayload);
+      mux.sendData(id, reqPayload, Boolean(compress));
       mux.halfClose(id);
       let message;
       const responseHeader = new Headers();
@@ -515,7 +621,8 @@ export function createConnectMuxTransport(frameChannel, codec) {
             for (const v of Array.isArray(vs) ? vs : [vs]) responseHeader.append(k, v);
           }
         } else if (ev.kind === "data") {
-          message = codec.deserialize(method.output, ev.payload);
+          const payload = ev.compressed ? await gzipDecompress(ev.payload) : ev.payload;
+          message = codec.deserialize(method.output, payload);
         } else if (ev.kind === "end") {
           trailer = metadataToHeaders(
             Object.entries(ev.end.metadata).flatMap(([k, vs]) => vs.map((v) => [k, v])),
@@ -540,12 +647,14 @@ export function createConnectMuxTransport(frameChannel, codec) {
     },
 
     async stream(method, signal, timeoutMs, header, input) {
-      const id = mux.open(`/${method.parent.typeName}/${method.name}`, "streaming", headersToMetadata(header));
+      const id = mux.open(`/${method.parent.typeName}/${method.name}`, "streaming", codecMetadata(header, true));
       // Request pump (independent task: conversational bidi).
       (async () => {
         try {
           for await (const req of input) {
-            mux.sendData(id, codec.serialize(method.input, req));
+            let reqPayload = codec.serialize(method.input, req);
+            if (compress) reqPayload = await gzipCompress(reqPayload);
+            mux.sendData(id, reqPayload, Boolean(compress));
           }
           mux.halfClose(id);
         } catch {
@@ -585,7 +694,8 @@ export function createConnectMuxTransport(frameChannel, codec) {
           if (ev.kind === "headers") {
             fillHeaders(ev.headers);
           } else if (ev.kind === "data") {
-            yield codec.deserialize(method.output, ev.payload);
+            const payload = ev.compressed ? await gzipDecompress(ev.payload) : ev.payload;
+            yield codec.deserialize(method.output, payload);
           } else if (ev.kind === "end") {
             for (const [k, vs] of Object.entries(ev.end.metadata)) {
               for (const v of vs) trailer.append(k, v);

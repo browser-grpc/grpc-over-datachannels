@@ -62,3 +62,46 @@ func TestInterceptors(t *testing.T) {
 		t.Fatalf("blocked err = %v", err)
 	}
 }
+
+func TestClientInterceptors(t *testing.T) {
+	clientTransport, serverTransport := grpcdc.MemoryTransportPair()
+	server := grpcdc.NewServer()
+	echo.RegisterEchoServer(server, echo.EchoService{})
+	server.ServeTransport(serverTransport)
+
+	channel := grpcdc.NewChannel(clientTransport)
+	var order []string
+	channel.AddClientInterceptor(func(ctx context.Context, info grpcdc.CallInfo) (context.Context, *grpcdc.StatusError) {
+		order = append(order, "first:"+info.Path)
+		return ctx, nil
+	})
+	channel.AddClientInterceptor(func(ctx context.Context, info grpcdc.CallInfo) (context.Context, *grpcdc.StatusError) {
+		order = append(order, "second")
+		if info.Metadata["x-block"] == "yes" {
+			return ctx, grpcdc.NewStatus(grpcdc.CodeUnauthenticated, "blocked by client interceptor")
+		}
+		info.Metadata["x-token"] = "from-interceptor"
+		return ctx, nil
+	})
+	client := echo.NewEchoClient(channel)
+	resp, err := client.Unary(context.Background(), &echo.EchoRequest{Message: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Message != "echo: hi" {
+		t.Fatalf("resp = %q", resp.Message)
+	}
+	if len(order) != 2 || order[0] != "first:/echo.Echo/Unary" || order[1] != "second" {
+		t.Fatalf("order = %v", order)
+	}
+
+	resp2 := new(echo.EchoResponse)
+	err = channel.UnaryWithMetadata(context.Background(), "/echo.Echo/Unary",
+		&echo.EchoRequest{Message: "hi"}, resp2, map[string]string{"x-block": "yes"})
+	if err == nil {
+		t.Fatal("expected client interceptor rejection")
+	}
+	if st := grpcdc.Status(err); st == nil || st.Code != grpcdc.CodeUnauthenticated {
+		t.Fatalf("err = %v, want UNAUTHENTICATED", err)
+	}
+}

@@ -21,9 +21,11 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`scenario_runner.zig`](tests/scenario_runner.zig) — Generated suite/example
 - [`test_bdd.zig`](tests/test_bdd.zig) — BDD scenario suite (generated)
 - [`test_bdd_schemas.zig`](tests/test_bdd_schemas.zig) — BDD scenario suite (generated)
+- [`test_client_interceptors.zig`](tests/test_client_interceptors.zig) — Generated suite/example
 - [`test_codec.zig`](tests/test_codec.zig) — Wire codec vectors
 - [`test_connectmux.zig`](tests/test_connectmux.zig) — Generated suite/example
 - [`test_connectmux_parity.zig`](tests/test_connectmux_parity.zig) — Generated suite/example
+- [`test_connectserver_generated.zig`](tests/test_connectserver_generated.zig) — Generated suite/example
 - [`test_deadline.zig`](tests/test_deadline.zig) — Deadline propagation and enforcement
 - [`test_dynamic.zig`](tests/test_dynamic.zig) — Generated suite/example
 - [`test_echo.zig`](tests/test_echo.zig) — Echo: all four call shapes

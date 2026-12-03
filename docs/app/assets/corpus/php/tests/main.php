@@ -15,6 +15,9 @@ try {
             require_once __DIR__ . "/test_struct_codec.php";
             TestStructCodec::run();
             break;
+        case "TestClientInterceptors":
+            require_once __DIR__ . "/test_client_interceptors.php";
+            break;
         case "TestCodec":
             require_once __DIR__ . "/test_codec.php";
             TestCodec::run();

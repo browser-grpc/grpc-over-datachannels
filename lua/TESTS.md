@@ -23,9 +23,12 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`sidecar_server.lua`](tests/sidecar_server.lua) — Sidecar transport
 - [`test_bdd.lua`](tests/test_bdd.lua) — BDD scenario suite (generated)
 - [`test_bdd_schemas.lua`](tests/test_bdd_schemas.lua) — BDD scenario suite (generated)
+- [`test_client_interceptors.lua`](tests/test_client_interceptors.lua) — Generated suite/example
 - [`test_codec.lua`](tests/test_codec.lua) — Wire codec vectors
 - [`test_connectmux.lua`](tests/test_connectmux.lua) — Generated suite/example
 - [`test_connectmux_parity.lua`](tests/test_connectmux_parity.lua) — Generated suite/example
+- [`test_connectserver.lua`](tests/test_connectserver.lua) — Generated suite/example
+- [`test_connectserver_generated.lua`](tests/test_connectserver_generated.lua) — Generated suite/example
 - [`test_coro.lua`](tests/test_coro.lua) — Generated suite/example
 - [`test_deadline.lua`](tests/test_deadline.lua) — Deadline propagation and enforcement
 - [`test_dynamic.lua`](tests/test_dynamic.lua) — Generated suite/example

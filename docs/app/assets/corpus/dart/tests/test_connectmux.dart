@@ -8,7 +8,15 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'dart:async';
+
+import '../examples/echo_grpc_dc.dart';
+import '../examples/echo_messages.dart';
+import '../examples/echo_service_impl.dart';
+import '../grpcdc/channel.dart';
 import '../grpcdc/connectmux.dart';
+import '../grpcdc/memory_transport.dart';
+import '../grpcdc/server.dart';
 
 void check(bool ok, String what) {
   if (!ok) {

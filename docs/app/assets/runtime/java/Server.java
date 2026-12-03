@@ -100,12 +100,22 @@ public class Server {
 
     /** Attach to an existing endpoint (starts its read loop). */
     public void serveEndpoint(Endpoint endpoint) {
-        endpoint.setDispatcher(this::dispatch);
+        endpoint.setDispatcher((ctx, headers, in, sink) -> dispatch(ctx, headers, in, sink::send));
         endpoint.start();
     }
 
+    /** Dispatch one call against the registered handler
+     *  table with a caller-supplied response sink. This is
+     *  the seam generated non-gRPC servers (Connect mux)
+     *  dispatch through, reusing the exact handler table
+     *  this Server serves as gRPC-DC (dual registration). */
+    public StatusException dispatchCall(Endpoint.CallContext ctx, Codec.Headers headers,
+            Endpoint.StreamInput in, ServerSink sink) {
+        return dispatch(ctx, headers, in, sink);
+    }
+
     private StatusException dispatch(Endpoint.CallContext ctx, Codec.Headers headers,
-            Endpoint.StreamInput in, Endpoint.ResponseSink sink) {
+            Endpoint.StreamInput in, ServerSink sink) {
         Method method = methods.get(headers.path);
         if (method == null) {
             return new StatusException(Wire.CODE_UNIMPLEMENTED, "unknown method " + headers.path);
@@ -126,7 +136,7 @@ public class Server {
         ctx.traceContext = traceCtx;
         StatusException result = null;
         try {
-            method.handler().handle(ctx, new RequestStream(in, useStruct), sink::send);
+            method.handler().handle(ctx, new RequestStream(in, useStruct), sink);
         } catch (Exception e) {
             result = StatusException.toStatus(e);
         }

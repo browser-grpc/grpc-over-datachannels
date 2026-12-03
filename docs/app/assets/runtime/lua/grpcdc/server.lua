@@ -14,8 +14,8 @@ local Endpoint = endpointModule.Endpoint
 local RequestStream = {}
 RequestStream.__index = RequestStream
 
-function RequestStream.new(endpoint, input, structCodec)
-  return setmetatable({ endpoint = endpoint, input = input, structCodec = structCodec }, RequestStream)
+function RequestStream.new(pumpWhile, input, structCodec)
+  return setmetatable({ pumpWhile = pumpWhile, input = input, structCodec = structCodec }, RequestStream)
 end
 
 --- Next request payload; raises EndOfStream at half-close. Pumps the
@@ -28,7 +28,7 @@ function RequestStream:recvRaw()
       if self.input.closedFlag then
         raise(Status.new(wire.CODE_UNAVAILABLE, "data channel closed"))
       end
-      self.endpoint:pumpWhile(function()
+      self.pumpWhile(function()
         return self.input:hasData() or self.input.closedFlag
       end)
     elseif event.kind == "data" then
@@ -94,11 +94,18 @@ end
 function Server:serveEndpoint(endpoint)
   self.endpointRef = endpoint
   endpoint.dispatcher = function(ctx, headers, input, sink)
-    return self:dispatch(endpoint, ctx, headers, input, sink)
+    return self:dispatch(ctx, headers, input, sink, function(fn)
+      endpoint:pumpWhile(fn)
+    end)
   end
 end
 
-function Server:dispatch(endpoint, ctx, headers, input, sink)
+--- Dispatch one call against the registered handler
+--- table with a caller-supplied sink and input pump.
+--- This is the seam generated non-gRPC servers (Connect
+--- mux) dispatch through, reusing the exact handler
+--- table this Server serves as gRPC-DC (dual registration).
+function Server:dispatch(ctx, headers, input, sink, pumpWhile)
   local method = self.methods[headers.path]
   if method == nil then
     return Status.new(wire.CODE_UNIMPLEMENTED, "unknown method " .. tostring(headers.path))
@@ -117,7 +124,7 @@ function Server:dispatch(endpoint, ctx, headers, input, sink)
   ctx.encodeMessage = function(resp) return Codec.marshalForCodec(useStruct, resp) end
   local traceCtx = statusModule.traceStart("server", headers.path, statusModule.parseTraceparent((headers.metadata or {})["traceparent"]))
   ctx.traceContext = traceCtx
-  local reqs = RequestStream.new(endpoint, input, useStruct)
+  local reqs = RequestStream.new(pumpWhile, input, useStruct)
   local ok, err = pcall(method.handler, ctx, reqs, function(payload)
     sink:send(payload)
   end)

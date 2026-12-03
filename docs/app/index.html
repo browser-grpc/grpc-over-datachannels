@@ -58,7 +58,10 @@
   <pre id="first-run-out" class="first-run-out"></pre>
   <p class="first-run-note">Next step: replace the loopback pair with two
      <code>RTCPeerConnection</code>s (or a native peer) — <code>Channel</code>
-     and the generated client do not change. See
+     and the generated client do not change; the zip's
+     <code>rendezvous.js</code>/<code>signaling.js</code> helpers build that
+     Channel for you, and <code>connectmux.js</code> speaks Connect the same
+     way. See
      <a href="https://github.com/browser-grpc/grpc-over-datachannels/blob/main/QUICKSTART.md">QUICKSTART</a>.</p>
 </section>
 <main id="generator-view">
@@ -99,6 +102,13 @@
     <p class="hint">Stubs land in <code>gen/&lt;lang&gt;/</code>, the matching runtime in
        <code>runtime/&lt;lang&gt;/</code>, schemas in <code>proto/</code>.
        Generated message classes (<code>&lt;base&gt;_pb</code>) are included — see the zip's README.</p>
+    <p class="hint">Per language: <code>trace</code> wires tracing hooks, and
+       <code>struct: on</code> adds the packed struct codec
+       (<code>struct_codec=true</code>; see SPEC.md). The JavaScript runtime in
+       the zip also includes the Connect transport (<code>connectmux.js</code>:
+       a connect-es client over a DataChannel, via connect-gateway or in-page
+       handlers) and <code>rendezvous.js</code>/<code>signaling.js</code> for
+       real RTCPeerConnections.</p>
   </section>
 </main>
 <main id="browse-view" hidden>
@@ -129,6 +139,7 @@
   </section>
   <div class="pane browse-results" id="browse-results" hidden></div>
 </main>
-<footer><p>This generator is also reachable at <a href="https://grpc-dc.lunchgamer.com/">grpc-dc.lunchgamer.com</a>.</p></footer>
+<footer><p>This generator is also reachable at <a href="https://grpc-dc.lunchgamer.com/">grpc-dc.lunchgamer.com</a>.
+Bitcoin tips gratefully accepted at <a href="bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln">bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln</a>.</p></footer>
 <script type="module" src="app.js"></script>
 </body>

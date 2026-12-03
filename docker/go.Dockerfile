@@ -5,7 +5,7 @@
 # docker/interop.Dockerfile for cross-language runs.
 #   docker build -f docker/go.Dockerfile -t grpc-dc-go .
 #   docker run --rm grpc-dc-go
-FROM golang:1.24-bookworm
+FROM golang:1.26-bookworm
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs curl && rm -rf /var/lib/apt/lists/*
 COPY go ./go
@@ -18,6 +18,7 @@ COPY proto ./proto
 COPY webrtc/go ./webrtc/go
 COPY webrtc/rust ./webrtc/rust
 COPY rust ./rust
+COPY crates/dc-connect ./crates/dc-connect
 COPY crates/kafka-native ./crates/kafka-native
 COPY crates/kafka-service ./crates/kafka-service
 COPY crates/dc-sctp-ffi ./crates/dc-sctp-ffi

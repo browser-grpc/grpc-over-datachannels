@@ -1,0 +1,109 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>webapp Connect transport check</title>
+<script type="module">
+// Connect in the browser app: the Connect transport bundled
+// into the webapp's JS runtime (webapp/assets/runtime/js/
+// connectmux.js) speaks the dc-connect mux protocol to
+// generated handlers served in-page by serveGeneratedService.
+// No connect-es dependency: MuxClient drives raw envelopes
+// with the generated message codec.
+import { MuxClient, serveGeneratedService } from "/webapp/assets/runtime/js/connectmux.js";
+import { createEchoService } from "/js/examples/echo_grpc_dc.js";
+import { EchoRequest, EchoResponse } from "/js/examples/echo_pb.js";
+
+function framePair() {
+  const mk = () => ({ cb: null, closeCb: null, peer: null });
+  const a = mk();
+  const b = mk();
+  a.peer = b;
+  b.peer = a;
+  const api = (side) => ({
+    send(bytes) {
+      const copy = new Uint8Array(bytes);
+      queueMicrotask(() => side.peer.cb?.(copy));
+    },
+    onMessage(cb) {
+      side.cb = cb;
+    },
+    onClose(cb) {
+      side.closeCb = cb;
+    },
+  });
+  return [api(a), api(b)];
+}
+
+const handlers = {
+  async unary(req) {
+    if (req.message === "fail") {
+      const err = new Error("asked to fail");
+      err.code = 3;
+      throw err;
+    }
+    return new EchoResponse({ message: "echo: " + req.message, index: 0 });
+  },
+  async *serverStream(req) {
+    for (let i = 0; i < req.count; i++) {
+      yield new EchoResponse({ message: req.message, index: i });
+    }
+  },
+  async clientStream(reqs) {
+    const parts = [];
+    for await (const r of reqs) parts.push(r.message);
+    return new EchoResponse({ message: parts.join("+"), index: parts.length });
+  },
+  async *bidi(reqs) {
+    let index = 0;
+    for await (const r of reqs) {
+      yield new EchoResponse({ message: r.message, index: index++ });
+    }
+  },
+};
+
+async function callUnary(client, message) {
+  const id = client.open("/echo.Echo/Unary", "unary", []);
+  client.sendData(id, EchoRequest.encode(new EchoRequest({ message, count: 0 })));
+  client.halfClose(id);
+  const out = [];
+  for await (const ev of client.events(id)) {
+    if (ev.kind === "data") out.push(EchoResponse.decode(ev.payload));
+    if (ev.kind === "error") throw ev.error;
+  }
+  return out;
+}
+
+try {
+  const [clientSide, serverSide] = framePair();
+  serveGeneratedService(serverSide, createEchoService(handlers));
+  const client = new MuxClient(clientSide);
+
+  const unary = await callUnary(client, "hello");
+  if (unary.length !== 1 || unary[0].message !== "echo: hello") {
+    throw new Error("unary mismatch: " + JSON.stringify(unary));
+  }
+
+  const sid = client.open("/echo.Echo/ServerStream", "server-streaming", []);
+  client.sendData(sid, EchoRequest.encode(new EchoRequest({ message: "tick", count: 3 })));
+  client.halfClose(sid);
+  const ticks = [];
+  for await (const ev of client.events(sid)) {
+    if (ev.kind === "data") ticks.push(EchoResponse.decode(ev.payload).index);
+    if (ev.kind === "error") throw ev.error;
+  }
+  if (ticks.join(",") !== "0,1,2") throw new Error("stream mismatch: " + ticks);
+
+  let endError = null;
+  const fid = client.open("/echo.Echo/Unary", "unary", []);
+  client.sendData(fid, EchoRequest.encode(new EchoRequest({ message: "fail", count: 0 })));
+  client.halfClose(fid);
+  for await (const ev of client.events(fid)) {
+    if (ev.kind === "end" && ev.end?.error) endError = ev.end.error;
+    if (ev.kind === "error") endError = { code: String(ev.error.code), message: ev.error.message };
+  }
+  if (!endError) throw new Error("expected end-stream error for fail");
+
+  window.__connectResult = "connect OK unary+stream+error";
+} catch (e) {
+  window.__connectResult = "ERROR: " + (e?.message ?? e);
+}
+</script>

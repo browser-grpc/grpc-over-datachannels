@@ -65,7 +65,7 @@ public final class ConnectMux implements AutoCloseable {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
         if (handle != 0) {
             nativeFree(handle);
             handle = 0;
@@ -73,7 +73,7 @@ public final class ConnectMux implements AutoCloseable {
     }
 
     /** Returns {streamId, headersFrameBytes-as-Object} via OpenResult. */
-    public OpenResult openStream(String headersJson) {
+    public synchronized OpenResult openStream(String headersJson) {
         byte[] frame = nativeOpenStream(handle, headersJson);
         if (frame == null) {
             throw new ConnectMuxException("dc_connect_mux_open_stream failed");
@@ -93,37 +93,37 @@ public final class ConnectMux implements AutoCloseable {
         }
     }
 
-    public byte[] data(int stream, byte[] payload) {
+    public synchronized byte[] data(int stream, byte[] payload) {
         byte[] frame = nativeData(handle, stream, payload);
         if (frame == null) throw new ConnectMuxException("dc_connect_mux_data failed");
         return frame;
     }
 
-    public byte[] halfClose(int stream) {
+    public synchronized byte[] halfClose(int stream) {
         byte[] frame = nativeHalfClose(handle, stream);
         if (frame == null) throw new ConnectMuxException("dc_connect_mux_half_close failed");
         return frame;
     }
 
-    public byte[] end(int stream, String endJson) {
+    public synchronized byte[] end(int stream, String endJson) {
         byte[] frame = nativeEnd(handle, stream, endJson);
         if (frame == null) throw new ConnectMuxException("dc_connect_mux_end failed");
         return frame;
     }
 
-    public byte[] reset(int stream, int code, String message) {
+    public synchronized byte[] reset(int stream, int code, String message) {
         byte[] frame = nativeReset(handle, stream, code, message);
         if (frame == null) throw new ConnectMuxException("dc_connect_mux_reset failed");
         return frame;
     }
 
-    public int[] onClose() {
+    public synchronized int[] onClose() {
         int[] ids = nativeOnClose(handle);
         if (ids == null) throw new ConnectMuxException("dc_connect_mux_on_close failed");
         return ids;
     }
 
-    public Event onMessage(byte[] frame) {
+    public synchronized Event onMessage(byte[] frame) {
         int[] streamKind = new int[2];
         byte[] payload = nativeOnMessage(handle, frame, streamKind);
         if (payload == null) throw new ConnectMuxException("dc_connect_mux_on_message failed");

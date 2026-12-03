@@ -10,6 +10,7 @@ WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs curl ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY c ./c
 COPY rust ./rust
+COPY crates/dc-connect ./crates/dc-connect
 COPY webrtc/rust ./webrtc/rust
 COPY crates/kafka-native ./crates/kafka-native
 COPY crates/kafka-service ./crates/kafka-service
@@ -21,4 +22,4 @@ COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
 RUN mkdir -p c/build && gcc -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -pthread -O1 -Ic -Ic/examples -Ic/tests c/grpcdc/grpcdc.c c/grpcdc/memory_transport.c c/grpcdc/sidecar_transport.c c/grpcdc/dynamic.c c/examples/stdio_transport.c c/tests/main.c -L rust/target/release -lgrpc_dc -Wl,-rpath,$PWD/rust/target/release -o c/build/tests && gcc -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -pthread -O1 -Ic -Ic/examples -Ic/tests c/grpcdc/grpcdc.c c/grpcdc/memory_transport.c c/examples/stdio_transport.c c/examples/echo_server_stdio.c -L rust/target/release -lgrpc_dc -Wl,-rpath,$PWD/rust/target/release -o c/build/echo_server_stdio && gcc -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -pthread -O1 -Ic -Ic/examples -Ic/tests c/grpcdc/grpcdc.c c/grpcdc/memory_transport.c c/examples/stdio_transport.c c/examples/echo_client_stdio.c -L rust/target/release -lgrpc_dc -Wl,-rpath,$PWD/rust/target/release -o c/build/echo_client_stdio
-CMD ["sh", "-c", "./c/build/tests TestCodec && ./c/build/tests TestEcho && ./c/build/tests TestBdd && ./c/build/tests TestBddSchemas && ./c/build/tests TestPbMessages"]
+CMD ["sh", "-c", "./c/build/tests TestCodec && ./c/build/tests TestClientInterceptors && ./c/build/tests TestEcho && ./c/build/tests TestBdd && ./c/build/tests TestBddSchemas && ./c/build/tests TestPbMessages"]

@@ -63,12 +63,18 @@ pub const RequestStream = struct {
     }
 };
 
-/// Sends response payloads of one inbound call.
+/// Sends response payloads of one inbound call. Either
+/// an endpoint ResponseSink (gRPC-DC serving) or a
+/// caller-supplied send function (generated non-gRPC
+/// servers such as Connect mux).
 pub const Sink = struct {
-    sink: ResponseSink,
+    sink: ?ResponseSink = null,
+    send_ctx: ?*anyopaque = null,
+    send_fn: ?*const fn (ctx: *anyopaque, payload: []const u8) Status = null,
 
     pub fn send(self: Sink, payload: []const u8) Status {
-        return self.sink.send(payload);
+        if (self.send_fn) |f| return f(self.send_ctx.?, payload);
+        return self.sink.?.send(payload);
     }
 };
 
@@ -154,12 +160,23 @@ pub const Server = struct {
 
     fn dispatchEntry(ctx: *anyopaque, call_ctx: endpoint_mod.CallContext, headers: endpoint_mod.Headers, input: *endpoint_mod.StreamInput, sink: ResponseSink) Status {
         const self: *Server = @ptrCast(@alignCast(ctx));
+        return self.dispatchCall(call_ctx, headers, input, .{ .sink = sink });
+    }
+
+    /// Dispatch one call against the registered handler
+    /// table with a caller-supplied sink. This is the
+    /// seam generated non-gRPC servers dispatch through,
+    /// reusing the exact handler table this Server serves
+    /// as gRPC-DC (dual registration). The generated
+    /// Connect server lives in connectmux.zig and calls
+    /// this through the grpcdc root's connectmux export.
+    pub fn dispatchCall(self: *Server, call_ctx: endpoint_mod.CallContext, headers: endpoint_mod.Headers, input: *endpoint_mod.StreamInput, sink: Sink) Status {
         var mutable_ctx = call_ctx;
         const method = self.methods.get(headers.path.?) orelse {
-            const msg = std.fmt.allocPrint(self.alloc, "unknown method {s}", .{headers.path.?}) catch
-                return Status.init(wire.codeUnimplemented, "unknown method");
-            defer self.alloc.free(msg);
-            return Status.init(wire.codeUnimplemented, msg);
+            // Static message: the returned Status message
+            // is borrowed (never freed by callers), so it
+            // must not point into a freed allocation.
+            return Status.init(wire.codeUnimplemented, "unknown method");
         };
         // Struct codec negotiation: an explicit dc-codec marker
         // must be struct-v1 and enabled here, else Unimplemented.
@@ -174,7 +191,7 @@ pub const Server = struct {
         const trace_ctx = status_mod.traceStart("server", headers.path.?, status_mod.parseTraceparent(headers.metadata.get("traceparent")));
         mutable_ctx.trace_context = trace_ctx;
         var reqs = RequestStream{ .input = input, .alloc = self.alloc, .struct_codec = use_struct };
-        const result = method.handler(method.ctx, &mutable_ctx, &reqs, .{ .sink = sink });
+        const result = method.handler(method.ctx, &mutable_ctx, &reqs, sink);
         status_mod.traceEnd("server", headers.path.?, trace_ctx, wire.statusName(self.alloc, result.code));
         return result;
     }

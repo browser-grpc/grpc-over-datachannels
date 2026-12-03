@@ -9,7 +9,7 @@ this crate is the runtime those stubs call.
 
 ```toml
 [dependencies]
-grpc-dc = "0.50.0"
+grpc-dc = "0.51.0"
 ```
 
 Features: `prost` (prost messages implement the runtime's
@@ -20,3 +20,7 @@ the crates.io build because it is a path dependency; use
 the repository checkout by path if you need it. Kafka
 stubs ship separately in the `kafka-grpc` crate, which
 depends on this one.
+
+## Support
+
+If this project saves you time, Bitcoin tips help keep it maintained — gratefully accepted at [bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln](bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln).

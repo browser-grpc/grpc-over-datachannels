@@ -99,12 +99,23 @@ public class Server
     /// <summary>Attach to an existing endpoint (starts its read loop).</summary>
     public void ServeEndpoint(Endpoint endpoint)
     {
-        endpoint.SetDispatcher(Dispatch);
+        endpoint.SetDispatcher((ctx, headers, input, sink) => Dispatch(ctx, headers, input, payload => sink.Send(payload)));
         endpoint.Start();
     }
 
+    /// <summary>Dispatch one call against the registered
+    /// handler table with a caller-supplied response sink.
+    /// Seam for generated non-gRPC servers (Connect mux);
+    /// the same handler table serves gRPC-DC (dual
+    /// registration).</summary>
+    public StatusException DispatchCall(Endpoint.CallContext ctx, Codec.Headers headers,
+        Endpoint.StreamInput input, ServerSink sink)
+    {
+        return Dispatch(ctx, headers, input, sink);
+    }
+
     private StatusException Dispatch(Endpoint.CallContext ctx, Codec.Headers headers,
-        Endpoint.StreamInput input, Endpoint.ResponseSink sink)
+        Endpoint.StreamInput input, ServerSink sink)
     {
         if (!_methods.TryGetValue(headers.Path, out Method method))
         {
@@ -128,7 +139,7 @@ public class Server
         StatusException result = null;
         try
         {
-            method.Handler(ctx, new RequestStream(input, useStruct), payload => sink.Send(payload));
+            method.Handler(ctx, new RequestStream(input, useStruct), sink);
         }
         catch (Exception e)
         {

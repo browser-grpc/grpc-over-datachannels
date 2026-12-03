@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y curl xz-utils ca-certificates && case "
 ENV PATH="/opt/zig:${PATH}"
 COPY zig ./zig
 COPY rust ./rust
+COPY crates/dc-connect ./crates/dc-connect
 COPY webrtc/rust ./webrtc/rust
 COPY crates/kafka-native ./crates/kafka-native
 COPY crates/kafka-service ./crates/kafka-service
@@ -23,4 +24,4 @@ COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable && export PATH="$HOME/.cargo/bin:$PATH" && cd rust && cargo build --release
 RUN cd zig && zig build --prefix build
-CMD ["sh", "-c", "cd zig && ./build/bin/tests TestCodec && ./build/bin/tests TestEcho && ./build/bin/tests TestBdd && ./build/bin/tests TestBddSchemas && ./build/bin/tests TestPbMessages"]
+CMD ["sh", "-c", "cd zig && ./build/bin/tests TestCodec && ./build/bin/tests TestClientInterceptors && ./build/bin/tests TestEcho && ./build/bin/tests TestBdd && ./build/bin/tests TestBddSchemas && ./build/bin/tests TestPbMessages"]

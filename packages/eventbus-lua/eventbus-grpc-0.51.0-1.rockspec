@@ -1,8 +1,8 @@
 package = "eventbus-grpc"
-version = "0.50.0-1"
+version = "0.51.0-1"
 source = {
   url = "git+https://github.com/browser-grpc/grpc-over-datachannels",
-  tag = "v0.50.0",
+  tag = "v0.51.0",
 }
 description = {
   summary = "Event bus over gRPC for Lua: generated grpcdc.events.v1 publish/subscribe clients",
@@ -11,7 +11,7 @@ description = {
 }
 dependencies = {
   "lua >= 5.4",
-  "grpc-dc >= 0.50.0",
+  "grpc-dc >= 0.51.0",
 }
 build = {
   type = "builtin",

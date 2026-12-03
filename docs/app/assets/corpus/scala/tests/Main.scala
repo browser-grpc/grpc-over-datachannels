@@ -25,6 +25,8 @@ object Main {
         case "TestKafkaE2E" => testKafkaE2E()
         case "TestKafkaNative" => testKafkaNative()
         case "TestConnectMux" => TestConnectMux.run()
+        case "TestConnectServerGenerated" => TestConnectServerGenerated.run()
+        case "TestClientInterceptors" => TestClientInterceptors.run()
         case "TestConnectMuxParity" => TestConnectMuxParity.run()
         case "TestInteropOracle" => testInteropOracle()
         case "TestInteropServerOracle" => testInteropServerOracle()

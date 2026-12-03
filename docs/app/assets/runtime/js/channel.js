@@ -98,6 +98,7 @@ export class Channel {
   #traceContext = null;
   #metadataProvider = null;
   #structCodec = false;
+  #interceptors = [];
 
   /**
    * Make every call on this channel request the struct codec
@@ -115,6 +116,18 @@ export class Channel {
     return this.#structCodec;
   }
 
+  /**
+   * Install a client interceptor: `fn({path, metadata})`
+   * runs before every call (in install order, after the
+   * metadata provider). It may mutate `metadata` (its
+   * return value, if an object, replaces it) or throw a
+   * StatusError to reject the call before any frame is
+   * sent. Mirrors the server interceptor shape.
+   */
+  addInterceptor(fn) {
+    this.#interceptors.push(fn);
+  }
+
   // A Channel view sharing this endpoint whose outbound spans are
   // parented to traceContext (a server span context from
   // ctx.traceContext, or a root from newTraceContext). Explicit
@@ -125,6 +138,7 @@ export class Channel {
     ch.#traceContext = traceContext ?? null;
     ch.#metadataProvider = this.#metadataProvider;
     ch.#structCodec = this.#structCodec;
+    ch.#interceptors = this.#interceptors;
     return ch;
   }
 
@@ -138,6 +152,7 @@ export class Channel {
     ch.#traceContext = this.#traceContext;
     ch.#metadataProvider = provider ?? null;
     ch.#structCodec = this.#structCodec;
+    ch.#interceptors = this.#interceptors;
     return ch;
   }
 
@@ -158,6 +173,10 @@ export class Channel {
           ? await this.#metadataProvider()
           : this.#metadataProvider;
       if (provided) metadata = { ...provided, ...metadata };
+    }
+    for (const interceptor of this.#interceptors) {
+      const extra = await interceptor({ path, metadata });
+      if (extra && typeof extra === "object") metadata = extra;
     }
     let deadline = null;
     if (timeout !== undefined && timeout !== null) {

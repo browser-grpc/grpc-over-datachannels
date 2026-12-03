@@ -254,6 +254,30 @@ object Codec {
     text(pos(0)) match {
       case '"' => parseString(text, pos)
       case '{' => parseObject(text, pos)
+      case '[' =>
+        pos(0) += 1
+        val list = scala.collection.mutable.ListBuffer.empty[Any]
+        skipWs(text, pos)
+        if (pos(0) < text.length && text(pos(0)) == ']') {
+          pos(0) += 1
+          list.toList
+        } else {
+          var done = false
+          while (!done) {
+            list += parseValue(text, pos)
+            skipWs(text, pos)
+            if (pos(0) >= text.length) {
+              throw StatusException(Wire.CODE_INVALID_ARGUMENT, "unterminated JSON array")
+            }
+            val sep = text(pos(0))
+            pos(0) += 1
+            if (sep == ']') done = true
+            else if (sep != ',') {
+              throw StatusException(Wire.CODE_INVALID_ARGUMENT, "expected ',' or ']' in JSON")
+            }
+          }
+          list.toList
+        }
       case 't' => expectLiteral(text, pos, "true"); true
       case 'f' => expectLiteral(text, pos, "false"); false
       case 'n' => expectLiteral(text, pos, "null"); null

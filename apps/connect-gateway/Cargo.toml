@@ -1,0 +1,24 @@
+[package]
+name = "connect-gateway"
+version = "0.1.0"
+edition = "2021"
+description = "connect-gateway executable: terminates Connect-over-DataChannel (dc-connect mux framing) and forwards to an untouched Connect HTTP backend"
+license = "Apache-2.0"
+
+[[bin]]
+name = "connect_gateway"
+path = "src/main.rs"
+
+[dependencies]
+dc-connect = { path = "../../crates/dc-connect" }
+flate2 = "1"
+serde_json = "1"
+h2 = "0.4"
+http = "1"
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
+
+[dev-dependencies]
+dc-connect = { path = "../../crates/dc-connect" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }

@@ -544,19 +544,47 @@ impl<T: Message> Stream for RequestStream<T> {
 /// Writes DATA frames for one server stream.
 #[derive(Clone)]
 pub struct ResponseSink {
-    ep: Arc<Endpoint>,
+    kind: SinkKind,
     stream_id: u32,
     meta: SharedMeta,
 }
 
+#[derive(Clone)]
+enum SinkKind {
+    Endpoint(Arc<Endpoint>),
+    /// Caller-supplied payload sender (generated non-gRPC
+    /// servers such as Connect mux): payloads are raw
+    /// response messages, framing is the caller's job.
+    Custom(Arc<dyn Fn(Vec<u8>) -> BoxFuture<'static, Result<(), Status>> + Send + Sync>),
+}
+
 impl ResponseSink {
     pub(crate) fn new(ep: Arc<Endpoint>, stream_id: u32, meta: SharedMeta) -> Self {
-        Self { ep, stream_id, meta }
+        Self { kind: SinkKind::Endpoint(ep), stream_id, meta }
+    }
+
+    /// Sink over a caller-supplied payload sender. This is
+    /// the seam generated non-gRPC servers (Connect mux)
+    /// dispatch through, reusing the exact handler table a
+    /// Server serves as gRPC-DC (dual registration).
+    pub fn from_fn(
+        stream_id: u32,
+        meta: SharedMeta,
+        send: Arc<dyn Fn(Vec<u8>) -> BoxFuture<'static, Result<(), Status>> + Send + Sync>,
+    ) -> Self {
+        Self { kind: SinkKind::Custom(send), stream_id, meta }
     }
 
     /// Send the initial-metadata HEADERS once (with whatever
     /// the handler recorded via CallCtx::set_headers).
     pub async fn flush_headers(&self) -> Result<(), Status> {
+        if let SinkKind::Custom(_) = self.kind {
+            // No HEADERS frame in the caller's framing;
+            // metadata folds into its terminal frame.
+            let mut meta = self.meta.lock().unwrap();
+            meta.headers_sent = true;
+            return Ok(());
+        }
         let headers = {
             let mut meta = self.meta.lock().unwrap();
             if meta.headers_sent {
@@ -565,19 +593,32 @@ impl ResponseSink {
             meta.headers_sent = true;
             crate::codec::Headers { path: None, metadata: meta.headers.clone() }
         };
-        self.ep.send_frame(crate::codec::Frame::headers(self.stream_id, &headers)?).await
+        match &self.kind {
+            SinkKind::Endpoint(ep) => {
+                ep.send_frame(crate::codec::Frame::headers(self.stream_id, &headers)?).await
+            }
+            SinkKind::Custom(_) => unreachable!(),
+        }
     }
 
     pub async fn send(&self, payload: Vec<u8>) -> Result<(), Status> {
-        // A stream the endpoint has forgotten was RST by the
-        // peer (or the channel went away): fail the send so a
-        // producing handler stops instead of streaming into
-        // the void.
-        if !self.ep.has_stream(self.stream_id) {
-            return Err(Status::cancelled("call cancelled"));
+        match &self.kind {
+            SinkKind::Custom(send) => {
+                self.flush_headers().await?;
+                send(payload).await
+            }
+            SinkKind::Endpoint(ep) => {
+                // A stream the endpoint has forgotten was RST by the
+                // peer (or the channel went away): fail the send so a
+                // producing handler stops instead of streaming into
+                // the void.
+                if !ep.has_stream(self.stream_id) {
+                    return Err(Status::cancelled("call cancelled"));
+                }
+                self.flush_headers().await?;
+                ep.send_frame(crate::codec::Frame::data(self.stream_id, payload)).await
+            }
         }
-        self.flush_headers().await?;
-        self.ep.send_frame(crate::codec::Frame::data(self.stream_id, payload)).await
     }
 
     /// Resolves once the endpoint has forgotten this stream
@@ -585,7 +626,12 @@ impl ResponseSink {
     /// stop even while the handler's stream is idle: racing
     /// `send` alone only notices on the next produced item.
     pub fn cancelled(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-        let ep = self.ep.clone();
+        let ep = match &self.kind {
+            SinkKind::Endpoint(ep) => ep.clone(),
+            // Custom sinks notice cancellation on the next
+            // send (the caller's transport fails it).
+            SinkKind::Custom(_) => return Box::pin(futures_util::future::pending()),
+        };
         let stream_id = self.stream_id;
         Box::pin(async move {
             while ep.has_stream(stream_id) {
@@ -613,12 +659,14 @@ pub enum MethodKind {
 pub type MethodHandler =
     Arc<dyn Fn(ServerCall) -> BoxFuture<'static, Result<(), Status>> + Send + Sync>;
 
+#[derive(Clone)]
 pub struct MethodDef {
     pub name: &'static str,
     pub kind: MethodKind,
     pub handler: MethodHandler,
 }
 
+#[derive(Clone)]
 pub struct ServiceDef {
     pub name: String,
     pub methods: Vec<MethodDef>,

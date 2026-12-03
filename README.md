@@ -40,7 +40,7 @@ paste a `.proto`, get protoc stubs for every language. Keywords:
 `rtcdatachannel`, `protobuf`, `protoc plugin`, `wasm`,
 `browser rpc`, `peer-to-peer`.
 
-This repository is a generated public export (version v0.50.0)
+This repository is a generated public export (version v0.51.0)
 of the grpc-over-datachannels project. Generated code may be used
 without restriction (see GENERATED-CODE-LICENSE.md); everything
 else is Apache-2.0 (see LICENSE).
@@ -104,6 +104,8 @@ Every language's test suite in one command pair:
     docker run --rm grpc-dc-php
     docker build -f docker/scala.Dockerfile -t grpc-dc-scala .
     docker run --rm grpc-dc-scala
+    docker build -f docker/connect.Dockerfile -t grpc-dc-connect .
+    docker run --rm grpc-dc-connect
 
 Or `docker compose up` for the cross-language interop proof
 plus the browser demo on http://localhost:8080 (generator with
@@ -194,7 +196,11 @@ table runs natively in every language above and in real browsers.
 
 ## Provenance
 
-Exported from source commit `8aec9a2238870b8731a6369a8144dd148b5e73cf` by the project's
+Exported from source commit `f54ba19f39c8f5de561eaa93f7838008a6f0a26b` by the project's
 code generator. This tree contains no build system: each language
 directory carries its runtime, generated stubs, examples, and
 tests in that language's usual layout.
+
+## Support
+
+If this project saves you time, Bitcoin tips help keep it maintained — gratefully accepted at [bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln](bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln).
