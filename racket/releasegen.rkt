@@ -148,10 +148,10 @@
     (define gomod (build-path out-dir "go/go.mod"))
     (define goversion
       (or (and (file-exists? gomod)
-               (let ([m (regexp-match #rx"(?m:^go )([0-9]+\\.[0-9]+)"
+               (let ([m (regexp-match #rx"(?m:^go )([0-9]+\\.[0-9]+\\.[0-9]+)"
                                       (file->string gomod))])
                  (and m (second m))))
-          "1.26"))
+          "1.26.0"))
     (display (string-append "go " goversion "\n\nuse ./go\n\nuse ./webrtc/go\n") out)))
 
 ;; NuGet: the C# runtime's PackageId/metadata live in the source
