@@ -4668,7 +4668,7 @@
    "  spec.description = \"Generated, stdlib-only gRPC clients and servers for Ruby speaking the gRPC wire protocol over a WebRTC DataChannel. No grpc library underneath. Kafka stubs ship separately in the kafka-grpc gem.\"\n"
    "  spec.homepage = \"https://github.com/browser-grpc/grpc-over-datachannels\"\n"
    "  spec.license = \"Apache-2.0\"\n  spec.required_ruby_version = \">= 3.0\"\n"
-   "  spec.metadata = { \"homepage_uri\" => spec.homepage, \"source_code_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels/tree/main/packages/grpc-ruby\", \"changelog_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels/blob/main/CHANGELOG.md\", \"funding_uri\" => \"bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln\" }\n"
+   "  spec.metadata = { \"homepage_uri\" => spec.homepage, \"source_code_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels/tree/main/packages/grpc-ruby\", \"changelog_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels/blob/main/CHANGELOG.md\", \"funding_uri\" => \"https://github.com/browser-grpc/grpc-over-datachannels#support\" }\n"
    "  spec.files = Dir[\"lib/**/*.rb\", \"README.md\", \"LICENSE\"]\n  spec.require_paths = [\"lib\"]\n"
    "end\n"))
 (emit-ruby-pub "grpc-ruby/README.md"
