@@ -66,6 +66,7 @@ class TestKafkaE2E(unittest.TestCase):
         self.assertEqual([r.error_code for r in resp.results], [0])
         # Wait until the partition is visible in metadata.
         deadline = time.time() + 15
+        latest = None
         while time.time() < deadline:
             latest = self.client.ListOffsets(
                 ListOffsetsRequest(topic=self.topic, partition=0, timestamp=-1)
@@ -73,6 +74,12 @@ class TestKafkaE2E(unittest.TestCase):
             if latest.error_code == 0:
                 break
             time.sleep(0.25)
+        self.assertIsNotNone(latest)
+        self.assertEqual(
+            latest.error_code,
+            0,
+            f"topic {self.topic} never became visible in metadata: {latest}",
+        )
 
     def tearDown(self):
         try:

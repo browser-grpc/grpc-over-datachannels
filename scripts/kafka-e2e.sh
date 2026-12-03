@@ -113,6 +113,59 @@ wait_port() { # addr seconds label
     echo "ok: $3 listening on $1"
 }
 
+# TCP-open is not broker-ready: a cold KRaft broker accepts
+# connections seconds before it can create topics and elect
+# partition leaders, and the first suites then lose races
+# (UNKNOWN_TOPIC_OR_PARTITION on produce, ListOffsets
+# timeouts in setUp). Probe with a real round-trip through
+# the proxy — create a throwaway topic, produce one record,
+# list offsets — until it succeeds, before any suite runs.
+probe_ready() { # proxy_addr label
+    KAFKA_E2E_PROXY_ADDR="$1" python3 - <<'PYEOF'
+import os, sys, time
+sys.path.insert(0, os.path.join(os.environ["KAFKA_E2E_ROOT"], "python"))
+import grpcdc
+from grpcdc.kafka_grpc_dc import KafkaClient
+from grpcdc.kafka_pb import (CreateTopicsRequest, DeleteTopicsRequest,
+                             ListOffsetsRequest, NewTopic, ProduceRequest,
+                             Record)
+
+addr = os.environ["KAFKA_E2E_PROXY_ADDR"]
+host, _, port = addr.rpartition(":")
+topic = "kafka-e2e-ready-%d" % time.time_ns()
+deadline = time.time() + 120
+last = None
+while time.time() < deadline:
+    try:
+        client = KafkaClient(grpcdc.Channel(grpcdc.SidecarTransport.connect(host, int(port))))
+        r = client.CreateTopics(CreateTopicsRequest(
+            topics=[NewTopic(name=topic, num_partitions=1, replication_factor=1)],
+            timeout_ms=15000))
+        assert [x.error_code for x in r.results] == [0], r.results
+        r = client.Produce(ProduceRequest(topic=topic, partition=0,
+                                          records=[Record(key=b"ready", value=b"ready")]))
+        assert r.error_code == 0, r
+        r = client.ListOffsets(ListOffsetsRequest(topic=topic, partition=0, timestamp=-1))
+        assert r.error_code == 0 and r.offset >= 1, r
+        client.DeleteTopics(DeleteTopicsRequest(topics=[topic]))
+        sys.exit(0)
+    except Exception as e:  # broker still warming up; retry
+        last = e
+        time.sleep(1)
+print("readiness probe failed: %r" % (last,), file=sys.stderr)
+sys.exit(1)
+PYEOF
+}
+
+wait_ready() { # proxy_addr label
+    if KAFKA_E2E_ROOT="$ROOT" probe_ready "$1"; then
+        echo "ok: $2 ready (create/produce/offsets round-trip)"
+    else
+        echo "FAIL: $2 not ready (create/produce/offsets) within 120s" >&2
+        return 1
+    fi
+}
+
 KAFKA_SASL_ADDR=127.0.0.1:19197
 PROXY_KAFKA_SASL256_ADDR=127.0.0.1:50208
 PROXY_KAFKA_SASL512_ADDR=127.0.0.1:50209
@@ -671,6 +724,8 @@ main() {
     PIDS+=($!)
     wait_port "$PROXY_KAFKA_ADDR" 30 "proxy (kafka)" || exit 1
     wait_port "$PROXY_REDPANDA_ADDR" 30 "proxy (redpanda)" || exit 1
+    wait_ready "$PROXY_KAFKA_ADDR" "proxy (kafka)" || exit 1
+    wait_ready "$PROXY_REDPANDA_ADDR" "proxy (redpanda)" || exit 1
 
     run_suites "$KAFKA_ADDR" "$PROXY_KAFKA_ADDR" "apache kafka"
     run_suites "$REDPANDA_ADDR" "$PROXY_REDPANDA_ADDR" "redpanda"
@@ -694,6 +749,7 @@ main() {
         --sasl-plain proxy proxy-secret >"$TMP/proxy-kafka-saslplain.log" 2>&1 &
     PIDS+=($!)
     wait_port "$PROXY_KAFKA_SASL256_ADDR" 30 "proxy (kafka sasl)" || exit 1
+    wait_ready "$PROXY_KAFKA_SASL256_ADDR" "proxy (kafka sasl)" || exit 1
     run_kafka_sasl_suites
     run "python native sasl e2e (apache kafka)" env \
         KAFKA_E2E_SASL_BROKER="$KAFKA_SASL_ADDR" \
