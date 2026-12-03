@@ -1352,7 +1352,7 @@ coverage-summary:
 ## both the oracle and our server through the proxy path).
 ## Full lane runs weekly in CI (see .github/workflows/ci.yml);
 ## SOAK_ITERATIONS scales it.
-soak:
+soak: wasm-cores-gen
 	node scripts/soak.mjs $(SOAK_ITERATIONS)
 
 ## Bounded smoke subset of soak for the per-change gate (in
@@ -1363,7 +1363,7 @@ soak:
 ## Skips loudly when
 ## the oracle binaries are not built (the CI image builds
 ## them, so there it always runs).
-soak-smoke:
+soak-smoke: wasm-cores-gen
 	@if [ -f oracle/java/target/cp.txt ] && [ -x oracle/go-interop/interop-client ]; then \
 		SOAK_ITERATIONS=50 SOAK_LATENCY_MS=3000 node scripts/soak.mjs; \
 	else \
