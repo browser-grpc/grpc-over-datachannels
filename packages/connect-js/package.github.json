@@ -7,7 +7,6 @@
   "exports": {".": "./index.js", "./connectdc": "./connectdc.js", "./connectmux": "./connectmux.js"},
   "files": ["index.js", "connectdc.js", "connectmux.js"],
   "dependencies": {"@browser-grpc/grpc-dc": "^0.51.0"},
-  "funding": {"type": "bitcoin", "url": "https://github.com/browser-grpc/grpc-over-datachannels#support"},
   "license": "Apache-2.0",
   "repository": {"type": "git", "url": "git+https://github.com/browser-grpc/grpc-over-datachannels.git"}
 }

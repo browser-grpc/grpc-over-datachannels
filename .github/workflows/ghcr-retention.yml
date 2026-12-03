@@ -1,0 +1,20 @@
+# Generated. DO NOT EDIT.
+# Prune old versions of the source repo's shared CI
+# image (ghcr.io/browser-grpc/grpc-dc-ci), which gains
+# one sha-<commit> version per CI run.
+name: GHCR retention
+on:
+  schedule:
+    - cron: "30 5 * * 1"
+  workflow_dispatch:
+permissions:
+  packages: write
+jobs:
+  prune-grpc-dc-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/delete-package-versions@v5
+        with:
+          package-name: grpc-dc-ci
+          package-type: container
+          min-versions-to-keep: 10
