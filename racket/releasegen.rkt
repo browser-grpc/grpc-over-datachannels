@@ -142,7 +142,17 @@
 (call-with-output-file (build-path out-dir "go.work")
   #:exists 'replace
   (lambda (out)
-    (display "go 1.24\n\nuse ./go\n\nuse ./webrtc/go\n" out)))
+    ;; Track go/go.mod's own go directive (1.26 since the
+    ;; toolchain bump); a stale lower pin makes in-repo
+    ;; module builds fail ("go.work lists go 1.24").
+    (define gomod (build-path out-dir "go/go.mod"))
+    (define goversion
+      (or (and (file-exists? gomod)
+               (let ([m (regexp-match #rx"(?m:^go )([0-9]+\\.[0-9]+)"
+                                      (file->string gomod))])
+                 (and m (second m))))
+          "1.26"))
+    (display (string-append "go " goversion "\n\nuse ./go\n\nuse ./webrtc/go\n") out)))
 
 ;; NuGet: the C# runtime's PackageId/metadata live in the source
 ;; Grpcdc.csproj, but the package version tracks the release.
@@ -2326,7 +2336,7 @@
     "#   docker run --rm connect-gateway-ci\n"
     "FROM rust:1-bookworm\n"
     "RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates procps && rm -rf /var/lib/apt/lists/*\n"
-    "RUN curl -fsSL https://go.dev/dl/go1.24.5.linux-$(dpkg --print-architecture | sed 's/amd64/amd64/;s/arm64/arm64/').tar.gz -o /tmp/go.tgz && tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz\n"
+    "RUN curl -fsSL https://go.dev/dl/go1.26.0.linux-$(dpkg --print-architecture | sed 's/amd64/amd64/;s/arm64/arm64/').tar.gz -o /tmp/go.tgz && tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz\n"
     "ENV PATH=$PATH:/usr/local/go/bin\n"
     "WORKDIR /src\n"
     "COPY Cargo.toml ./Cargo.toml\n"
