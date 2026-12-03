@@ -201,7 +201,7 @@ table runs natively in every language above and in real browsers.
 
 ## Provenance
 
-Exported from source commit `eb13396f3b1252cbb29e8277c30995e9d69e3239` by the project's
+Exported from source commit `43f7a95f3884a3dbc76537d29212092694cf1776` by the project's
 code generator. This tree contains no build system: each language
 directory carries its runtime, generated stubs, examples, and
 tests in that language's usual layout.

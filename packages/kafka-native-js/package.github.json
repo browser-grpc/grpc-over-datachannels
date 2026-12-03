@@ -5,7 +5,7 @@
   "type": "module",
   "main": "index.js",
   "files": ["index.js", "kafka_native.js", "kafka_pb.js", "kafka_native_addon.c", "prebuilds"],
-  "funding": {"type": "bitcoin", "url": "bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln"},
+  "funding": {"type": "bitcoin", "url": "https://github.com/browser-grpc/grpc-over-datachannels#support"},
   "license": "Apache-2.0",
   "repository": {"type": "git", "url": "git+https://github.com/browser-grpc/grpc-over-datachannels.git"}
 }
