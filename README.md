@@ -45,6 +45,11 @@ of the grpc-over-datachannels project. Generated code may be used
 without restriction (see GENERATED-CODE-LICENSE.md); everything
 else is Apache-2.0 (see LICENSE).
 
+
+## Support
+
+If this project saves you time, Bitcoin tips help keep it maintained — gratefully accepted at [bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln](bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln).
+
 ## Languages
 
 | Language | Runtime + stubs |
@@ -196,11 +201,7 @@ table runs natively in every language above and in real browsers.
 
 ## Provenance
 
-Exported from source commit `f54ba19f39c8f5de561eaa93f7838008a6f0a26b` by the project's
+Exported from source commit `eb13396f3b1252cbb29e8277c30995e9d69e3239` by the project's
 code generator. This tree contains no build system: each language
 directory carries its runtime, generated stubs, examples, and
 tests in that language's usual layout.
-
-## Support
-
-If this project saves you time, Bitcoin tips help keep it maintained — gratefully accepted at [bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln](bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln).

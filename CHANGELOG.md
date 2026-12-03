@@ -3,7 +3,7 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
-## v0.51.0 — 2026-12-02
+## v0.51.0 — 2026-12-02 (published to GitHub/PyPI/GHCR/Maven Central/GitHub Maven/pub.dev/crates.io/LuaRocks/JSR)
 
 - **buf/connect surface completed** (see CONNECT.md):
   JSON codec on the generated Connect clients (codec
