@@ -39,6 +39,12 @@ racket/spec.rkt ──macros──▶ racket codec + runtime tables
        └──protoc──▶ rust/gen/*_grpc_dc.rs, js/examples/*_grpc_dc.js  (service stubs)
 ```
 
+## Support
+
+If this project saves you time, Bitcoin tips help keep it
+maintained — gratefully accepted at
+[bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln](bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln).
+
 ## Quick start
 
 Prerequisites: [Racket](https://download.racket-lang.org/) and
@@ -640,12 +646,6 @@ Also run `make test-stress-ports` before tagging: it runs
 the collision-prone WebRTC suites in parallel copies and
 fails on any `EADDRINUSE`, the regression gate for the
 port-0 allocation discipline in tests and harnesses.
-
-## Support
-
-If this project saves you time, Bitcoin tips help keep it
-maintained — gratefully accepted at
-[bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln](bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln).
 
 ## License
 

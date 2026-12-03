@@ -5614,9 +5614,21 @@
    "[" bitcoin-address "](bitcoin:" bitcoin-address ").\n"))
 (define (append-support! readme)
   (when (file-exists? readme)
-    (unless (string-contains? (file->string readme) bitcoin-address)
-      (call-with-output-file readme #:exists 'append
-        (lambda (out) (display support-section out))))))
+    (define text (file->string readme))
+    (unless (string-contains? text bitcoin-address)
+      ;; Prominent placement: right before the first
+      ;; section heading (i.e. under the title + intro),
+      ;; falling back to the end when there is none.
+      (define pos
+        (let ([m (regexp-match-positions #rx"\n## " text)])
+          (and m (caar m))))
+      (define updated
+        (if pos
+            (string-append (substring text 0 pos) "\n" support-section
+                           (substring text pos))
+            (string-append text support-section)))
+      (call-with-output-file readme #:exists 'replace
+        (lambda (out) (display updated out))))))
 (for ([dir (in-list (list out-dir kafka-proxy-out kafka-native-out
                           php-out kafka-php-out eventbus-php-out
                           eventbus-out examples-out
