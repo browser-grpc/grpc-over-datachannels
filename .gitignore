@@ -13,6 +13,7 @@ __pycache__/
 /csharp/**/bin/
 /csharp/**/obj/
 /cpp/build/
+/c/build/
 /swift/build/
 /kotlin/build/
 /dart/build/
