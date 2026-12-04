@@ -41,8 +41,8 @@ const ACTIVE_LANGS = [
 const PLANNED_LANGS = [];
 
 // Runtime files bundled per language, relative to assets/runtime/.
-// Generated from racket/webapp-assets.rkt (same table as the
-// Makefile copy steps); do not edit between the markers.
+// Generated from the single webapp asset table (the same table the
+// build's copy steps use); do not edit between the markers.
 const RUNTIME_FILES = {
 // @generated:runtime-files-begin
   js: ["codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js", "connectmux.js", "connectdc.js", "rendezvous.js", "signaling.js"],
