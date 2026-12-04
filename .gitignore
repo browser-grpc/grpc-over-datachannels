@@ -13,7 +13,6 @@ __pycache__/
 /csharp/**/bin/
 /csharp/**/obj/
 /cpp/build/
-/c/build/
 /swift/build/
 /kotlin/build/
 /dart/build/
@@ -131,6 +130,8 @@ generated_images/
 # ...but /c/ is the C language tree, not an artifact
 !/c/
 !/c/**
+# (re-ignored after the negation above)
+/c/build/
 
 # Dart oracle build outputs
 /oracle/dart-interop/interop-client
