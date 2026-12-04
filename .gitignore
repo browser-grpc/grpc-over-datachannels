@@ -127,6 +127,9 @@ generated_images/
 
 # scala-cli user.home artifact from container runs
 /?/
+# ...but /c/ is the C language tree, not an artifact
+!/c/
+!/c/**
 
 # Dart oracle build outputs
 /oracle/dart-interop/interop-client
