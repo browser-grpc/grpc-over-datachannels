@@ -24,9 +24,10 @@
 ;;; the way down.
 
 (require "spec.rkt" "pb.rkt" "desc.rkt" json racket/runtime-path "webrtc-gen.rkt"
-         "oracle-spec.rkt" "oracle-gen.rkt" "bdd-gen.rkt" "connect-gen.rkt" "integration-gen.rkt" "webgen.rkt" "mux-gen.rkt" "kafka-streams-gen.rkt"
+         "oracle-spec.rkt" "oracle-gen.rkt" "bdd-gen.rkt" "connect-gen.rkt" "integration-gen.rkt" "webgen.rkt" "mux-gen.rkt" "kafka-streams-gen.rkt" "parity-gen.rkt"
          "interop-gen.rkt" "sctp-gen.rkt"
          "proxy-gen.rkt" "http2-gen.rkt" "eventbus-gen.rkt" "interop-service-gen.rkt"
+         "test-registry.rkt" "webapp-assets.rkt"
          "runtime-go.rkt" "runtime-js.rkt" "runtime-rust.rkt" "runtime-python.rkt" "runtime-java.rkt" "runtime-csharp.rkt" "runtime-cpp.rkt" "runtime-swift.rkt" "runtime-kotlin.rkt" "runtime-dart.rkt" "runtime-zig.rkt" "runtime-c.rkt" "runtime-lua.rkt" "runtime-ruby.rkt" "runtime-php.rkt" "runtime-scala.rkt")
 
 (define-runtime-path here ".")
@@ -1624,6 +1625,20 @@ BROWSER_SERVER_EOF
   (write-runtime-files "crates/dc-connect/tests" "connect-gen.rkt" (list (emit-connect-parity-rust)))
   (write-runtime-files "go/connect" "connect-gen.rkt" (list (emit-connect-parity-go)))
   (write-runtime-files "python/tests" "connect-gen.rkt" (list (emit-connect-parity-python)))
+  (write-runtime-files "zig/tests" "parity-gen.rkt" (list (emit-parity-struct-zig) (emit-parity-interceptors-zig)))
+  (write-runtime-files "c/tests" "parity-gen.rkt" (list (emit-parity-struct-c) (emit-parity-interceptors-c)))
+  (write-runtime-files "cpp/tests" "parity-gen.rkt" (list (emit-parity-struct-cpp) (emit-parity-interceptors-cpp)))
+  (write-runtime-files "java/tests" "parity-gen.rkt" (list (emit-parity-struct-java) (emit-parity-interceptors-java)))
+  (write-runtime-files "kotlin/tests" "parity-gen.rkt" (list (emit-parity-struct-kotlin) (emit-parity-interceptors-kotlin)))
+  (write-runtime-files "scala/tests" "parity-gen.rkt" (list (emit-parity-struct-scala) (emit-parity-interceptors-scala)))
+  (write-runtime-files "csharp/tests" "parity-gen.rkt" (list (emit-parity-struct-csharp) (emit-parity-interceptors-csharp)))
+  (write-runtime-files "dart/tests" "parity-gen.rkt" (list (emit-parity-struct-dart) (emit-parity-interceptors-dart)))
+  (write-runtime-files "swift/tests" "parity-gen.rkt" (list (emit-parity-struct-swift) (emit-parity-interceptors-swift)))
+  (write-runtime-files "lua/tests" "parity-gen.rkt" (list (emit-parity-struct-lua) (emit-parity-interceptors-lua)))
+  (write-runtime-files "ruby/tests" "parity-gen.rkt" (list (emit-parity-struct-ruby) (emit-parity-interceptors-ruby)))
+  (write-runtime-files "php/tests" "parity-gen.rkt" (list (emit-parity-struct-php) (emit-parity-interceptors-php)))
+  (write-runtime-files "python/tests" "parity-gen.rkt" (list (emit-parity-struct-python) (emit-parity-interceptors-python)))
+  (write-runtime-files "rust/tests" "parity-gen.rkt" (list (emit-parity-struct-rust) (emit-parity-interceptors-rust)))
   (write-runtime-files "python/tests" "integration-gen.rkt" (list (emit-connect-server-python)))
   (write-runtime-files "ruby/tests" "integration-gen.rkt" (list (emit-connect-server-ruby)))
   (write-runtime-files "php/tests" "integration-gen.rkt" (list (emit-connect-server-php)))
@@ -1812,4 +1827,6 @@ BROWSER_SERVER_EOF
   (generate-webrtc)
   (generate-mux-tests)
   (generate-eventbus)
+(generate-test-registry)
+  (generate-webapp-assets root)
   (generate-proxy))
