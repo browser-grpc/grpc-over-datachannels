@@ -10,6 +10,8 @@ RACKET ?= racket
 PROTOC ?= protoc
 CARGO  ?= cargo
 
+include tests.mk
+
 .PHONY: generate test-struct-corpus direct-examples plugins stubs interop-stubs compat update-baseline check-generated scalajs-gen webapp-assets webapp-dist webapp-serve release-public transcripts test test-racket test-rust test-js test-go test-python test-java test-csharp test-cpp test-swift test-kotlin test-dart test-zig test-lua test-ruby test-php test-scala test-webrtc-rust test-webrtc-nostd test-iot test-webrtc-js test-proxy test-webrtc-go eventbus-stubs kafka-stubs test-kafka test-live-stun test-live-stun-ci test-nat-e2e test-grpc-webrtc test-browser test-wasm test-zig-wasm-browser test-zig-wasm-native-browser test-dart-browser test-dart-wasm-browser test-lua-wasm-browser test-cpp-wasm-browser test-cpp-wasm-native-browser test-swift-wasm-browser test-swift-wasm-native-browser test-kotlin-wasm-browser test-kotlin-wasm-native-browser test-scalajs-browser test-wasm-matrix test-browser-examples test-webapp test-interop-matrix test-webrtc-matrix test-stress-ports test-schema-shapes bench-mux demos clean-gen soak video-tts-image video-tts-up video-tts-down video-build video-preview video-grpcdc video-kafka video-tracing video-direct video-eventbus
 
 ## Struct-codec conformance corpus (golden bytes, admitted languages only)
@@ -473,16 +475,10 @@ coverage-python:
 test-java:
 	cd rust && cargo build --release
 	mkdir -p rust/target/jni && JH=$$(dirname $$(dirname $$(readlink -f $$(command -v javac)))) && cc -shared -fPIC -I$$JH/include -I$$JH/include/linux java/jni/structdc_jni.c -ldl -o rust/target/jni/libgrpcdc_structdc_jni.so
-	cd java && mkdir -p build && javac -encoding UTF-8 -d build $$(find grpcdc examples tests -name '*.java') \
-		&& GRPC_DC_STRUCTDC_JNI=$(CURDIR)/rust/target/jni/libgrpcdc_structdc_jni.so GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so java -cp build tests.TestStructCodec \
-		&& java -cp build tests.TestClientInterceptors \
-		&& java -cp build tests.TestCodec && java -cp build tests.TestEcho \
-		&& java -cp build tests.TestInterop && java -cp build tests.TestInteropOracle && java -cp build tests.TestInteropServerOracle && java -cp build tests.TestOracle && java -cp build tests.TestHttp2Oracle \
-		&& java -cp build tests.TestDynamic && java -cp build tests.TestBdd && java -cp build tests.TestDeadline && java -cp build tests.TestTracing \
-		&& java -cp build tests.TestSidecar \
-		&& java -cp build tests.TestKafkaE2E \
-		&& java -cp build tests.TestEventBus \
-		&& java -cp build tests.TestPbMessages && java -cp build tests.TestBddSchemas
+	cd java && mkdir -p build && javac -encoding UTF-8 -d build $$(find grpcdc examples tests -name '*.java')
+	cd java && for t in $(TEST_JAVA_NAMES); do \
+		GRPC_DC_STRUCTDC_JNI=$(CURDIR)/rust/target/jni/libgrpcdc_structdc_jni.so GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so java -cp build tests.$$t || exit 1; \
+	done
 
 test-csharp:
 	cd rust && cargo build --release
@@ -490,24 +486,12 @@ test-csharp:
 		&& dotnet build tests/Tests.csproj --nologo -v q \
 		&& dotnet build examples/EchoServerStdio/EchoServerStdio.csproj --nologo -v q \
 		&& dotnet build examples/EchoClientStdio/EchoClientStdio.csproj --nologo -v q \
-		&& LD_LIBRARY_PATH=$(CURDIR)/rust/target/release dotnet run --project tests --no-build -- TestStructCodec \
-		&& LD_LIBRARY_PATH=$(CURDIR)/rust/target/release dotnet run --project tests --no-build -- TestClientInterceptors \
-		&& dotnet run --project tests --no-build -- TestCodec \
-		&& dotnet run --project tests --no-build -- TestEcho \
-		&& dotnet run --project tests --no-build -- TestEventBus \
-		&& dotnet run --project tests --no-build -- TestInterop \
-		&& dotnet run --project tests --no-build -- TestInteropOracle \
 		&& dotnet build examples/InteropServerStdio/InteropServerStdio.csproj --nologo -v q \
-		&& dotnet run --project tests --no-build -- TestInteropServerOracle \
-		&& dotnet run --project tests --no-build -- TestHttp2Oracle \
-		&& dotnet build examples/DynamicEchoServerStdio/DynamicEchoServerStdio.csproj --nologo -v q \
-		&& dotnet run --project tests --no-build -- TestOracle \
-		&& dotnet run --project tests --no-build -- TestDynamic \
-		&& dotnet run --project tests --no-build -- TestBdd && dotnet run --project tests --no-build -- TestDeadline && dotnet run --project tests --no-build -- TestTracing \
-		&& dotnet run --project tests --no-build -- TestPbMessages \
-		&& dotnet run --project tests --no-build -- TestBddSchemas \
-		&& dotnet run --project tests --no-build -- TestSidecar \
-		&& dotnet run --project tests --no-build -- TestKafkaE2E \
+		&& dotnet build examples/DynamicEchoServerStdio/DynamicEchoServerStdio.csproj --nologo -v q
+	cd csharp && for t in $(TEST_CSHARP_NAMES); do \
+		LD_LIBRARY_PATH=$(CURDIR)/rust/target/release dotnet run --project tests --no-build -- $$t || exit 1; \
+	done
+	cd csharp \
 		&& dotnet pack grpcdc/Grpcdc.csproj -c Release -o tests-netstandard/feed --nologo -v q \
 		&& dotnet pack kafka/KafkaGrpc.csproj -c Release -o tests-netstandard/feed --nologo -v q \
 		&& dotnet build tests-netstandard/Consumer.csproj -c Release --nologo -v q \
@@ -521,16 +505,12 @@ CXXFLAGS ?= -std=c++17 -pthread -O1 -Icpp -I.
 test-cpp:
 	cd rust && cargo build --release
 	mkdir -p cpp/build
-	$(CXX) $(CXXFLAGS) cpp/tests/main.cpp cpp/tests/test_codec.cpp cpp/tests/test_echo.cpp cpp/tests/test_interop.cpp cpp/tests/test_interop_oracle.cpp cpp/tests/test_interop_server_oracle.cpp cpp/tests/test_oracle.cpp cpp/tests/test_dynamic.cpp cpp/tests/test_bdd.cpp cpp/tests/test_deadline.cpp cpp/tests/test_tracing.cpp cpp/tests/test_inline_pump.cpp cpp/tests/test_pb_messages.cpp cpp/tests/test_bdd_schemas.cpp cpp/tests/test_sidecar.cpp cpp/tests/test_bdd_sidecar.cpp cpp/tests/test_eventbus.cpp cpp/tests/test_kafka_e2e.cpp cpp/tests/test_struct_codec.cpp cpp/tests/test_client_interceptors.cpp -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o cpp/build/tests
+	$(CXX) $(CXXFLAGS) $(addprefix cpp/tests/,$(CPP_TEST_FILES)) -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o cpp/build/tests
 	$(CXX) $(CXXFLAGS) cpp/examples/echo_server_stdio.cpp -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o cpp/build/echo_server_stdio
 	$(CXX) $(CXXFLAGS) cpp/examples/echo_client_stdio.cpp -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o cpp/build/echo_client_stdio
 	$(CXX) $(CXXFLAGS) cpp/examples/dynamic_echo_server_stdio.cpp -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o cpp/build/dynamic_echo_server_stdio
 	$(CXX) $(CXXFLAGS) cpp/examples/interop_server_stdio.cpp -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o cpp/build/interop_server_stdio
-	cd cpp && ./build/tests TestStructCodec && ./build/tests TestClientInterceptors && ./build/tests TestCodec && ./build/tests TestEcho \
-		&& ./build/tests TestInterop && ./build/tests TestInteropOracle && ./build/tests TestInteropServerOracle && ./build/tests TestOracle \
-		&& ./build/tests TestDynamic && ./build/tests TestBdd && ./build/tests TestDeadline && ./build/tests TestTracing \
-		&& ./build/tests TestEventBus \
-		&& ./build/tests TestInlinePump && ./build/tests TestPbMessages && ./build/tests TestBddSchemas && ./build/tests TestSidecar && ./build/tests TestBddSidecar && ./build/tests TestKafkaE2E
+	cd cpp && for t in $(TEST_CPP_NAMES); do LD_LIBRARY_PATH=$(CURDIR)/rust/target/release ./build/tests $$t || exit 1; done
 	# C++20 coroutine surface test: built with zig's clang because
 	# GCC 13 hits an ICE (build_special_member_call) on this file.
 	$(ZIG) c++ -std=c++20 -pthread -O1 -Icpp -I. cpp/tests/test_async.cpp $(CURDIR)/rust/target/release/libgrpc_dc.so -o cpp/build/test_async
@@ -542,16 +522,12 @@ SWIFTFLAGS ?= -swift-version 5 -O -o
 test-swift:
 	cd rust && cargo build --release
 	mkdir -p swift/build
-	$(SWIFTC) -swift-version 5 -O -L $(CURDIR)/rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $(CURDIR)/rust/target/release swift/grpcdc/*.swift swift/examples/Pb.swift swift/examples/EchoMessages.swift swift/examples/EchoRequestStruct.swift swift/examples/EchoResponseStruct.swift swift/examples/StructDcBridge.swift swift/examples/EchoGrpcDc.swift swift/examples/EchoServiceImpl.swift swift/examples/StdioTransport.swift swift/examples/DynamicEchoService.swift swift/examples/interop/*.swift $(filter-out swift/tests/TestKafkaNative.swift swift/tests/TestConnectMux.swift swift/tests/TestConnectMuxParity.swift swift/tests/TestConnectServerGenerated.swift,$(wildcard swift/tests/*.swift)) -o swift/build/tests
+	$(SWIFTC) -swift-version 5 -O -L $(CURDIR)/rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $(CURDIR)/rust/target/release swift/grpcdc/*.swift swift/examples/Pb.swift swift/examples/EchoMessages.swift swift/examples/EchoRequestStruct.swift swift/examples/EchoResponseStruct.swift swift/examples/StructDcBridge.swift swift/examples/EchoGrpcDc.swift swift/examples/EchoServiceImpl.swift swift/examples/StdioTransport.swift swift/examples/DynamicEchoService.swift swift/examples/interop/*.swift $(filter-out $(addprefix swift/tests/,$(SWIFT_TEST_EXCLUDES)),$(wildcard swift/tests/*.swift)) -o swift/build/tests
 	$(SWIFTC) -swift-version 5 -O -L $(CURDIR)/rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $(CURDIR)/rust/target/release swift/grpcdc/*.swift swift/examples/Pb.swift swift/examples/EchoMessages.swift swift/examples/EchoRequestStruct.swift swift/examples/EchoResponseStruct.swift swift/examples/StructDcBridge.swift swift/examples/EchoGrpcDc.swift swift/examples/EchoServiceImpl.swift swift/examples/StdioTransport.swift swift/examples/EchoServerStdio/main.swift -o swift/build/echo_server_stdio
 	$(SWIFTC) -swift-version 5 -O -L $(CURDIR)/rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $(CURDIR)/rust/target/release swift/grpcdc/*.swift swift/examples/Pb.swift swift/examples/EchoMessages.swift swift/examples/EchoRequestStruct.swift swift/examples/EchoResponseStruct.swift swift/examples/StructDcBridge.swift swift/examples/EchoGrpcDc.swift swift/examples/EchoServiceImpl.swift swift/examples/StdioTransport.swift swift/examples/EchoClientStdio/main.swift -o swift/build/echo_client_stdio
 	$(SWIFTC) -swift-version 5 -O swift/grpcdc/*.swift swift/examples/StdioTransport.swift swift/examples/DynamicEchoService.swift swift/examples/DynamicEchoServerStdio/main.swift -o swift/build/dynamic_echo_server_stdio
 	$(SWIFTC) -swift-version 5 -O -L $(CURDIR)/rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $(CURDIR)/rust/target/release swift/grpcdc/*.swift swift/examples/Pb.swift swift/examples/EchoMessages.swift swift/examples/EchoRequestStruct.swift swift/examples/EchoResponseStruct.swift swift/examples/StructDcBridge.swift swift/examples/EchoGrpcDc.swift swift/examples/EchoServiceImpl.swift swift/examples/StdioTransport.swift swift/examples/interop/*.swift swift/examples/InteropServerStdio/main.swift -o swift/build/interop_server_stdio
-	cd swift && LD_LIBRARY_PATH=$(CURDIR)/rust/target/release ./build/tests TestStructCodec && ./build/tests TestClientInterceptors && ./build/tests TestCodec && ./build/tests TestEcho \
-		&& ./build/tests TestInterop && ./build/tests TestInteropOracle && ./build/tests TestInteropServerOracle && ./build/tests TestHttp2Oracle && ./build/tests TestOracle \
-		&& ./build/tests TestDynamic && ./build/tests TestBdd && ./build/tests TestDeadline && ./build/tests TestTracing \
-		&& ./build/tests TestEventBus \
-		&& ./build/tests TestInlinePump && ./build/tests TestPbMessages && ./build/tests TestBddSchemas && ./build/tests TestSidecar && ./build/tests TestKafkaE2E
+	cd swift && for t in $(TEST_SWIFT_NAMES); do LD_LIBRARY_PATH=$(CURDIR)/rust/target/release ./build/tests $$t || exit 1; done
 
 KOTLINC ?= kotlinc
 
@@ -564,12 +540,9 @@ test-kotlin:
 	$(KOTLINC) -include-runtime kotlin/grpcdc/*.kt kotlin/examples/Pb.kt kotlin/examples/EchoMessages.kt kotlin/examples/EchoRequestStruct.kt kotlin/examples/EchoResponseStruct.kt kotlin/examples/EchoGrpcDc.kt kotlin/examples/EchoServiceImpl.kt kotlin/examples/StdioTransport.kt kotlin/examples/interop/*.kt kotlin/examples/InteropServerStdio/Main.kt -d kotlin/build/interop_server_stdio.jar
 	$(KOTLINC) -include-runtime kotlin/grpcdc/*.kt kotlin/examples/Pb.kt kotlin/examples/EchoMessages.kt kotlin/examples/EchoRequestStruct.kt kotlin/examples/EchoResponseStruct.kt kotlin/examples/EchoGrpcDc.kt kotlin/examples/EchoServiceImpl.kt kotlin/examples/StdioTransport.kt kotlin/examples/EchoClientStdio/Main.kt -d kotlin/build/echo_client_stdio.jar
 	$(KOTLINC) -include-runtime kotlin/grpcdc/*.kt kotlin/examples/StdioTransport.kt kotlin/examples/DynamicEchoService.kt kotlin/examples/DynamicEchoServerStdio/Main.kt -d kotlin/build/dynamic_echo_server_stdio.jar
-	GRPC_DC_STRUCTDC_JNI=$(CURDIR)/rust/target/jni/libgrpcdc_structdc_jni.so GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so java -jar kotlin/build/tests.jar TestStructCodec && java -jar kotlin/build/tests.jar TestClientInterceptors && java -jar kotlin/build/tests.jar TestCodec && java -jar kotlin/build/tests.jar TestEcho \
-		&& java -jar kotlin/build/tests.jar TestInterop && java -jar kotlin/build/tests.jar TestInteropOracle && java -jar kotlin/build/tests.jar TestInteropServerOracle && java -jar kotlin/build/tests.jar TestHttp2Oracle && java -jar kotlin/build/tests.jar TestOracle \
-		&& java -jar kotlin/build/tests.jar TestDynamic && java -jar kotlin/build/tests.jar TestBdd && java -jar kotlin/build/tests.jar TestDeadline && java -jar kotlin/build/tests.jar TestTracing \
-		&& java -jar kotlin/build/tests.jar TestSidecar && java -jar kotlin/build/tests.jar TestKafkaE2E && java -jar kotlin/build/tests.jar TestBddSchemas \
-		&& java -jar kotlin/build/tests.jar TestEventBus \
-		&& java -jar kotlin/build/tests.jar TestInlinePump && java -jar kotlin/build/tests.jar TestPbMessages
+	for t in $(TEST_KOTLIN_NAMES); do \
+		GRPC_DC_STRUCTDC_JNI=$(CURDIR)/rust/target/jni/libgrpcdc_structdc_jni.so GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so java -jar kotlin/build/tests.jar $$t || exit 1; \
+	done
 
 DART ?= dart
 
@@ -581,22 +554,14 @@ test-dart:
 	$(DART) compile exe dart/examples/EchoClientStdio/main.dart -o dart/build/echo_client_stdio
 	$(DART) compile exe dart/examples/DynamicEchoServerStdio/main.dart -o dart/build/dynamic_echo_server_stdio
 	$(DART) compile exe dart/examples/InteropServerStdio/main.dart -o dart/build/interop_server_stdio
-	cd dart && GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so ./build/tests TestStructCodec && ./build/tests TestClientInterceptors && ./build/tests TestCodec && ./build/tests TestEcho \
-		&& ./build/tests TestInterop && ./build/tests TestInteropOracle && ./build/tests TestInteropServerOracle && ./build/tests TestDartOracle && ./build/tests TestHttp2Oracle && ./build/tests TestOracle \
-		&& ./build/tests TestDynamic && ./build/tests TestBdd && ./build/tests TestDeadline && ./build/tests TestTracing \
-		&& ./build/tests TestEventBus \
-		&& ./build/tests TestSidecar && ./build/tests TestKafkaE2E && ./build/tests TestPbMessages && ./build/tests TestBddSchemas
+	cd dart && for t in $(TEST_DART_NAMES); do GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so ./build/tests $$t || exit 1; done
 
 ZIG ?= zig
 
 test-zig:
 	cd rust && cargo build --release
 	cd zig && rm -rf build .zig-cache && $(ZIG) build --prefix build
-	cd zig && LD_LIBRARY_PATH=$(CURDIR)/rust/target/release ./build/bin/tests TestStructCodec && ./build/bin/tests TestClientInterceptors && ./build/bin/tests TestCodec && ./build/bin/tests TestEcho \
-		&& ./build/bin/tests TestInterop && ./build/bin/tests TestInteropOracle && ./build/bin/tests TestInteropServerOracle && ./build/bin/tests TestHttp2Oracle && ./build/bin/tests TestOracle \
-		&& ./build/bin/tests TestDynamic && ./build/bin/tests TestBdd && ./build/bin/tests TestDeadline && ./build/bin/tests TestTracing \
-		&& ./build/bin/tests TestPbMessages && ./build/bin/tests TestBddSchemas && ./build/bin/tests TestSidecar \
-		&& ./build/bin/tests TestKafkaE2E && ./build/bin/tests TestEventBus
+	cd zig && for t in $(TEST_ZIG_NAMES); do LD_LIBRARY_PATH=$(CURDIR)/rust/target/release ./build/bin/tests $$t || exit 1; done
 
 CC ?= gcc
 CFLAGS_C ?= -std=c99 -Wall -Wextra -pthread -O1 -Ic -Ic/examples -Ic/tests
@@ -610,26 +575,12 @@ test-c:
 	$(CC) $(CFLAGS_C) c/grpcdc/grpcdc.c c/grpcdc/memory_transport.c c/examples/stdio_transport.c c/examples/echo_server_stdio.c -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o c/build/echo_server_stdio
 	$(CC) $(CFLAGS_C) c/grpcdc/grpcdc.c c/grpcdc/memory_transport.c c/examples/stdio_transport.c c/examples/echo_client_stdio.c -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o c/build/echo_client_stdio
 	$(CC) $(CFLAGS_C) c/grpcdc/grpcdc.c c/grpcdc/memory_transport.c c/examples/stdio_transport.c c/examples/interop_server_stdio.c -L rust/target/release -lgrpc_dc -Wl,-rpath,$(CURDIR)/rust/target/release -o c/build/interop_server_stdio
-	./c/build/tests TestStructCodec && ./c/build/tests TestClientInterceptors && ./c/build/tests TestCodec && ./c/build/tests TestEcho && ./c/build/tests TestPbMessages && ./c/build/tests TestBdd && ./c/build/tests TestBddSchemas && ./c/build/tests TestOracle && ./c/build/tests TestInteropOracle && ./c/build/tests TestInteropServerOracle && ./c/build/tests TestDynamic && ./c/build/tests TestTracing && ./c/build/tests TestSidecar && ./c/build/tests TestKafkaE2E && ./c/build/tests TestEventBus
+	for t in $(TEST_C_NAMES); do ./c/build/tests $$t || exit 1; done
 
 LUA ?= lua
 
 test-lua:
-	LUA=$(LUA) $(LUA) lua/tests/main.lua TestStructCodec && $(LUA) lua/tests/main.lua TestClientInterceptors && $(LUA) lua/tests/main.lua TestCodec \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestEcho \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestInterop \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestInteropOracle \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestInteropServerOracle \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestEventBus \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestOracle \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestDynamic \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestBdd \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestCoro \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestDeadline && LUA=$(LUA) $(LUA) lua/tests/main.lua TestTracing \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestPbMessages \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestSidecar \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestKafkaE2E \
-		&& LUA=$(LUA) $(LUA) lua/tests/main.lua TestBddSchemas
+	for t in $(TEST_LUA_NAMES); do LUA=$(LUA) $(LUA) lua/tests/main.lua $$t || exit 1; done
 
 LUA_SRC ?= $(HOME)/.local/lua-build/src
 
@@ -739,40 +690,12 @@ test-lua-wasm-browser:
 RUBY ?= ruby
 
 test-ruby:
-	RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestStructCodec && $(RUBY) ruby/tests/main.rb TestClientInterceptors && $(RUBY) ruby/tests/main.rb TestCodec \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestEcho \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestInterop \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestInteropOracle \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestInteropServerOracle \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestEventBus \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestOracle \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestDynamic \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestBdd \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestFiber \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestDeadline && RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestTracing \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestSidecar \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestKafkaE2E \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestPbMessages \
-		&& RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb TestBddSchemas
+	for t in $(TEST_RUBY_NAMES); do RUBY=$(RUBY) $(RUBY) ruby/tests/main.rb $$t || exit 1; done
 
 PHP ?= php
 
 test-php:
-	PHP=$(PHP) $(PHP) php/tests/main.php TestStructCodec && $(PHP) php/tests/main.php TestClientInterceptors && $(PHP) php/tests/main.php TestCodec \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestEcho \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestInterop \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestInteropOracle \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestInteropServerOracle \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestEventBus \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestOracle \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestDynamic \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestBdd \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestFiber \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestDeadline && PHP=$(PHP) $(PHP) php/tests/main.php TestTracing \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestSidecar \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestKafkaE2E \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestPbMessages \
-		&& PHP=$(PHP) $(PHP) php/tests/main.php TestBddSchemas
+	for t in $(TEST_PHP_NAMES); do PHP=$(PHP) $(PHP) php/tests/main.php $$t || exit 1; done
 
 SCALAC ?= scalac
 SCALA3_HOME ?= /usr/local/scala3
@@ -787,22 +710,9 @@ test-scala:
 	$(SCALAC) -d scala/build/interop_server_stdio.jar scala/grpcdc/*.scala scala/examples/EchoMessages.scala scala/examples/EchoRequestStruct.scala scala/examples/EchoResponseStruct.scala scala/examples/EchoGrpcDc.scala scala/examples/EchoServiceImpl.scala scala/examples/StdioTransport.scala scala/examples/interop/*.scala scala/examples/InteropServerStdio/Main.scala
 	$(SCALAC) -d scala/build/echo_client_stdio.jar scala/grpcdc/*.scala scala/examples/EchoMessages.scala scala/examples/EchoRequestStruct.scala scala/examples/EchoResponseStruct.scala scala/examples/EchoGrpcDc.scala scala/examples/StdioTransport.scala scala/examples/EchoClientStdio/Main.scala
 	$(SCALAC) -d scala/build/dynamic_echo_server_stdio.jar scala/grpcdc/*.scala scala/examples/EchoMessages.scala scala/examples/EchoRequestStruct.scala scala/examples/EchoResponseStruct.scala scala/examples/EchoGrpcDc.scala scala/examples/StdioTransport.scala scala/examples/DynamicEchoService.scala scala/examples/DynamicEchoServerStdio/Main.scala
-	GRPC_DC_STRUCTDC_JNI=$(CURDIR)/rust/target/jni/libgrpcdc_structdc_jni.so GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestStructCodec \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestClientInterceptors \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestCodec \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestEcho \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestInterop \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestInteropOracle \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestInteropServerOracle \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestHttp2Oracle \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestOracle \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestDynamic \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestEventBus \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestBdd \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestDeadline && java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestTracing \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestSidecar \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestKafkaE2E \
-		&& java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestPbMessages && java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main TestBddSchemas
+	for t in $(TEST_SCALA_NAMES); do \
+		GRPC_DC_STRUCTDC_JNI=$(CURDIR)/rust/target/jni/libgrpcdc_structdc_jni.so GRPCDC_STRUCTDC_LIB=$(CURDIR)/rust/target/release/libgrpc_dc.so java -cp scala/build/tests.jar:$(SCALA_LIBS) tests.Main $$t || exit 1; \
+	done
 
 test-grpc-webrtc:
 	cd rust && $(CARGO) test --features webrtc
@@ -1218,54 +1128,7 @@ webapp-assets:
 	cd webapp/compiler && GOOS=js GOARCH=wasm go build -buildvcs=false -o ../assets/protocompile.wasm .
 	cp "$$(go env GOROOT)/lib/wasm/wasm_exec.js" webapp/assets/wasm_exec.js
 	cp proto/echo.proto webapp/assets/echo.proto
-	cp js/src/codec.js js/src/endpoint.js js/src/channel.js js/src/server.js js/src/loopback.js js/src/dynamic.js js/src/structdc.js js/src/connectmux.js js/src/connectdc.js js/src/rendezvous.js js/src/signaling.js webapp/assets/runtime/js/
-	cp js/wire_gen.js webapp/assets/runtime/wire_gen.js
-	cp go/channel.go go/codec.go go/dynamic.go go/endpoint.go go/loopback.go go/server.go go/wire_gen.go go/webrtc_transport.go webapp/assets/runtime/go/
-	cp python/grpcdc/__init__.py python/grpcdc/channel.py python/grpcdc/codec.py python/grpcdc/dynamic.py python/grpcdc/endpoint.py python/grpcdc/http2.py python/grpcdc/loopback.py python/grpcdc/server.py python/grpcdc/sidecar.py python/grpcdc/structdc.py python/grpcdc/wire_gen.py webapp/assets/runtime/python/
-	mkdir -p webapp/assets/runtime/rust/src
-	cp rust/Cargo.toml webapp/assets/runtime/rust/Cargo.toml
-	cp rust/src/channel.rs rust/src/codec.rs rust/src/dynamic.rs rust/src/endpoint.rs rust/src/lib.rs rust/src/message.rs rust/src/server.rs rust/src/status.rs rust/src/transport.rs rust/src/webrtc_transport.rs rust/src/wire_gen.rs webapp/assets/runtime/rust/src/
-	mkdir -p webapp/assets/runtime/java
-	cp java/grpcdc/Channel.java java/grpcdc/Codec.java java/grpcdc/Dynamic.java java/grpcdc/Endpoint.java java/grpcdc/Marshaler.java java/grpcdc/MemoryTransport.java java/grpcdc/Server.java java/grpcdc/StatusException.java java/grpcdc/Transport.java java/grpcdc/Unmarshaler.java java/grpcdc/Wire.java webapp/assets/runtime/java/
-	mkdir -p webapp/assets/runtime/csharp
-	cp csharp/grpcdc/AsyncPump.cs csharp/grpcdc/Channel.cs csharp/grpcdc/Codec.cs csharp/grpcdc/Dynamic.cs csharp/grpcdc/Endpoint.cs csharp/grpcdc/Grpcdc.csproj csharp/grpcdc/MemoryTransport.cs csharp/grpcdc/Server.cs csharp/grpcdc/StatusException.cs csharp/grpcdc/Transport.cs csharp/grpcdc/Wire.cs webapp/assets/runtime/csharp/
-	mkdir -p webapp/assets/runtime/cpp
-	cp cpp/grpcdc/async.hpp cpp/grpcdc/channel.hpp cpp/grpcdc/codec.hpp cpp/grpcdc/dynamic.hpp cpp/grpcdc/endpoint.hpp cpp/grpcdc/memory_transport.hpp cpp/grpcdc/server.hpp cpp/grpcdc/status.hpp cpp/grpcdc/transport.hpp cpp/grpcdc/wire.hpp webapp/assets/runtime/cpp/
-	mkdir -p webapp/assets/runtime/swift
-	cp swift/grpcdc/Channel.swift swift/grpcdc/Codec.swift swift/grpcdc/Dynamic.swift swift/grpcdc/Endpoint.swift swift/grpcdc/MemoryTransport.swift swift/grpcdc/Server.swift swift/grpcdc/Status.swift swift/grpcdc/Transport.swift swift/grpcdc/Wire.swift webapp/assets/runtime/swift/
-	mkdir -p webapp/assets/runtime/kotlin
-	cp kotlin/grpcdc/AsyncPump.kt kotlin/grpcdc/Channel.kt kotlin/grpcdc/Codec.kt kotlin/grpcdc/Dynamic.kt kotlin/grpcdc/Endpoint.kt kotlin/grpcdc/MemoryTransport.kt kotlin/grpcdc/Server.kt kotlin/grpcdc/Status.kt kotlin/grpcdc/Transport.kt kotlin/grpcdc/Wire.kt webapp/assets/runtime/kotlin/
-	mkdir -p webapp/assets/runtime/kotlin-native
-	cp wasm/kotlin/grpcdc/Channel.kt wasm/kotlin/grpcdc/Codec.kt wasm/kotlin/grpcdc/Endpoint.kt wasm/kotlin/grpcdc/MemoryTransport.kt wasm/kotlin/grpcdc/Server.kt wasm/kotlin/grpcdc/Status.kt wasm/kotlin/grpcdc/Transport.kt wasm/kotlin/grpcdc/Wire.kt webapp/assets/runtime/kotlin-native/
-	mkdir -p webapp/assets/runtime/dart
-	cp dart/grpcdc/channel.dart dart/grpcdc/codec.dart dart/grpcdc/dynamic.dart dart/grpcdc/endpoint.dart dart/grpcdc/memory_transport.dart dart/grpcdc/server.dart dart/grpcdc/status.dart dart/grpcdc/structdc.dart dart/grpcdc/transport.dart dart/grpcdc/wire.dart webapp/assets/runtime/dart/
-	mkdir -p webapp/assets/runtime/zig/grpcdc
-	cp zig/build.zig webapp/assets/runtime/zig/build.zig
-	cp zig/grpcdc/channel.zig zig/grpcdc/codec.zig zig/grpcdc/dynamic.zig zig/grpcdc/endpoint.zig zig/grpcdc/grpcdc.zig zig/grpcdc/memory_transport.zig zig/grpcdc/server.zig zig/grpcdc/status.zig zig/grpcdc/transport.zig zig/grpcdc/wire.zig webapp/assets/runtime/zig/grpcdc/
-	mkdir -p webapp/assets/runtime/c/grpcdc
-	cp c/grpcdc/grpcdc.h c/grpcdc/grpcdc.c c/grpcdc/memory_transport.h c/grpcdc/memory_transport.c webapp/assets/runtime/c/grpcdc/
-	mkdir -p webapp/assets/runtime/lua/grpcdc
-	cp lua/grpcdc/channel.lua lua/grpcdc/codec.lua lua/grpcdc/dynamic.lua lua/grpcdc/endpoint.lua lua/grpcdc/memory_transport.lua lua/grpcdc/server.lua lua/grpcdc/status.lua lua/grpcdc/structdc.lua lua/grpcdc/transport.lua lua/grpcdc/wire.lua webapp/assets/runtime/lua/grpcdc/
-	mkdir -p webapp/assets/runtime/ruby/grpcdc
-	cp ruby/grpcdc.rb webapp/assets/runtime/ruby/grpcdc.rb
-	cp ruby/grpcdc/channel.rb ruby/grpcdc/codec.rb ruby/grpcdc/dynamic.rb ruby/grpcdc/endpoint.rb ruby/grpcdc/loopback.rb ruby/grpcdc/server.rb ruby/grpcdc/structdc.rb ruby/grpcdc/wire_gen.rb webapp/assets/runtime/ruby/grpcdc/
-	mkdir -p webapp/assets/runtime/php/grpcdc
-	cp php/grpcdc.php webapp/assets/runtime/php/grpcdc.php
-	cp php/grpcdc/channel.php php/grpcdc/codec.php php/grpcdc/dynamic.php php/grpcdc/endpoint.php php/grpcdc/loopback.php php/grpcdc/server.php php/grpcdc/structdc.php php/grpcdc/wire_gen.php webapp/assets/runtime/php/grpcdc/
-	mkdir -p webapp/assets/runtime/scala
-	cp scala/grpcdc/Channel.scala scala/grpcdc/Codec.scala scala/grpcdc/Dynamic.scala scala/grpcdc/Endpoint.scala scala/grpcdc/Futures.scala scala/grpcdc/MemoryTransport.scala scala/grpcdc/Server.scala scala/grpcdc/Status.scala scala/grpcdc/Transport.scala scala/grpcdc/WireGen.scala webapp/assets/runtime/scala/
-	mkdir -p webapp/assets/runtime/wasm-go
-	cp js/src/wasm_bridge.js js/src/codec.js js/src/endpoint.js js/src/channel.js js/src/server.js js/src/loopback.js js/src/dynamic.js js/src/structdc.js webapp/assets/runtime/wasm-go/
-	mkdir -p webapp/assets/runtime/wasm-zig
-	cp js/src/wasm_bridge.js js/src/codec.js js/src/endpoint.js js/src/channel.js js/src/server.js js/src/loopback.js js/src/dynamic.js js/src/structdc.js webapp/assets/runtime/wasm-zig/
-	mkdir -p webapp/assets/runtime/wasm-cpp
-	cp js/src/wasm_bridge.js js/src/codec.js js/src/endpoint.js js/src/channel.js js/src/server.js js/src/loopback.js js/src/dynamic.js js/src/structdc.js webapp/assets/runtime/wasm-cpp/
-	mkdir -p webapp/assets/runtime/wasm-swift
-	cp js/src/wasm_bridge.js js/src/codec.js js/src/endpoint.js js/src/channel.js js/src/server.js js/src/loopback.js js/src/dynamic.js js/src/structdc.js webapp/assets/runtime/wasm-swift/
-	mkdir -p webapp/assets/runtime/wasm-kotlin
-	cp js/src/wasm_bridge.js js/src/codec.js js/src/endpoint.js js/src/channel.js js/src/server.js js/src/loopback.js js/src/dynamic.js js/src/structdc.js webapp/assets/runtime/wasm-kotlin/
-	mkdir -p webapp/assets/runtime/wasm-scala
-	cp js/src/wasm_bridge.js js/src/codec.js js/src/endpoint.js js/src/channel.js js/src/server.js js/src/loopback.js js/src/dynamic.js js/src/structdc.js webapp/assets/runtime/wasm-scala/
+	bash scripts/webapp-assets-copy.sh
 	python3 scripts/copy-corpus.py
 
 ## Self-contained static bundle: serve webapp/dist with any
