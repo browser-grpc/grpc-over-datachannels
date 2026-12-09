@@ -26,27 +26,13 @@ jobs:
           server-password: MAVEN_PASSWORD
           gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
           gpg-passphrase: MAVEN_GPG_PASSPHRASE
-      - name: Check if grpc-dc version is already on Central
-        id: check-grpcdc
-        shell: bash
-        run: |
-          V=$(grep -oPm1 '(?<=<version>)[^<]+' java/pom.xml)
-          if curl -sf https://repo1.maven.org/maven2/io/github/browser-grpc/grpc-dc/maven-metadata.xml | grep -q "<release>$V</release>"; then
-            echo "published=true" >> "$GITHUB_OUTPUT"
-            echo "grpc-dc $V is already published on Central; skipping build+upload (re-uploads fail Portal validation)"
-          else
-            echo "published=false" >> "$GITHUB_OUTPUT"
-            echo "grpc-dc $V not on Central yet; publishing"
-          fi
       - name: Build signed bundle (plugin upload step is bypassed)
-        if: steps.check-grpcdc.outputs.published != 'true'
         run: mvn -B -f java/pom.xml deploy -Prelease -DcentralBaseUrl=http://127.0.0.1:9/nope || test -f java/target/central-publishing/central-bundle.zip
         env:
           MAVEN_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           MAVEN_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
       - name: Upload + publish via Central Portal API
-        if: steps.check-grpcdc.outputs.published != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -70,27 +56,13 @@ jobs:
             sleep 15
           done
           echo 'timed out waiting for PUBLISHED' >&2; exit 1
-      - name: Check if kafka-grpc version is already on Central
-        id: check-kafka
-        shell: bash
-        run: |
-          V=$(grep -oPm1 '(?<=<version>)[^<]+' packages/kafka-java/pom.xml)
-          if curl -sf https://repo1.maven.org/maven2/io/github/browser-grpc/kafka-grpc/maven-metadata.xml | grep -q "<release>$V</release>"; then
-            echo "published=true" >> "$GITHUB_OUTPUT"
-            echo "kafka-grpc $V is already published on Central; skipping build+upload (re-uploads fail Portal validation)"
-          else
-            echo "published=false" >> "$GITHUB_OUTPUT"
-            echo "kafka-grpc $V not on Central yet; publishing"
-          fi
       - name: Build signed kafka-grpc bundle
-        if: steps.check-kafka.outputs.published != 'true'
         run: mvn -B -f packages/kafka-java/pom.xml deploy -Prelease -DcentralBaseUrl=http://127.0.0.1:9/nope || test -f packages/kafka-java/target/central-publishing/central-bundle.zip
         env:
           MAVEN_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           MAVEN_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
       - name: Upload kafka-grpc via Central Portal API
-        if: steps.check-kafka.outputs.published != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -114,27 +86,15 @@ jobs:
             sleep 15
           done
           echo 'timed out waiting for PUBLISHED' >&2; exit 1
-      - name: Check if eventbus-grpc version is already on Central
-        id: check-eventbus
-        shell: bash
-        run: |
-          V=$(grep -oPm1 '(?<=<version>)[^<]+' packages/eventbus-java/pom.xml)
-          if curl -sf https://repo1.maven.org/maven2/io/github/browser-grpc/eventbus-grpc/maven-metadata.xml | grep -q "<release>$V</release>"; then
-            echo "published=true" >> "$GITHUB_OUTPUT"
-            echo "eventbus-grpc $V is already published on Central; skipping build+upload (re-uploads fail Portal validation)"
-          else
-            echo "published=false" >> "$GITHUB_OUTPUT"
-            echo "eventbus-grpc $V not on Central yet; publishing"
-          fi
       - name: Build signed eventbus-grpc bundle
-        if: "!cancelled() && steps.check-eventbus.outputs.published != 'true'"
+        if: "!cancelled()"
         run: mvn -B -f packages/eventbus-java/pom.xml deploy -Prelease -DcentralBaseUrl=http://127.0.0.1:9/nope || test -f packages/eventbus-java/target/central-publishing/central-bundle.zip
         env:
           MAVEN_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           MAVEN_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
       - name: Upload eventbus-grpc via Central Portal API
-        if: "!cancelled() && steps.check-eventbus.outputs.published != 'true'"
+        if: "!cancelled()"
         shell: bash
         run: |
           set -euo pipefail

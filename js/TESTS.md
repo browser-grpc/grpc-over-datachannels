@@ -52,6 +52,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`registration.test.js`](test/registration.test.js) — Generated suite/example
 - [`registry.test.js`](test/registry.test.js) — Generated suite/example
 - [`rendezvous.test.js`](test/rendezvous.test.js) — Generated suite/example
+- [`segments.test.js`](test/segments.test.js) — Generated suite/example
 - [`signaling.test.js`](test/signaling.test.js) — Generated suite/example
 - [`struct_codec.test.js`](test/struct_codec.test.js) — Wire codec vectors
 - [`tracing.test.js`](test/tracing.test.js) — Tracing: traceparent propagation, span observers, nested calls

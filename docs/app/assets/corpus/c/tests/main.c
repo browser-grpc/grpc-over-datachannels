@@ -2799,57 +2799,65 @@ int main(int argc, char **argv) {
                 "TestOracle|TestDynamic|TestTracing>\n");
         return 2;
     }
-    if (strcmp(argv[1], "TestBddSchemas") == 0) test_bdd_schemas();
+    // @generated:dispatch-begin
+    if (strcmp(argv[1], "TestStructCodec") == 0) test_struct_codec();
+    else if (strcmp(argv[1], "TestClientInterceptors") == 0) test_client_interceptors();
     else if (strcmp(argv[1], "TestCodec") == 0) test_codec();
     else if (strcmp(argv[1], "TestEcho") == 0) test_echo();
-    else if (strcmp(argv[1], "TestStructCodec") == 0) test_struct_codec();
-    else if (strcmp(argv[1], "TestClientInterceptors") == 0) test_client_interceptors();
-    else if (strcmp(argv[1], "TestTracing") == 0) test_tracing();
-    else if (strcmp(argv[1], "TestEventBus") == 0) test_eventbus();
     else if (strcmp(argv[1], "TestPbMessages") == 0) test_pb_messages();
     else if (strcmp(argv[1], "TestBdd") == 0) test_bdd();
-    else if (strcmp(argv[1], "TestDynamic") == 0) {
-#ifdef GRPCDC_POSIX
-        test_dynamic();
-#else
-        printf("TestDynamic SKIP (POSIX only)\n");
-#endif
-    }
-    else if (strcmp(argv[1], "TestSidecar") == 0) {
-#ifdef GRPCDC_POSIX
-        test_sidecar();
-#else
-        printf("TestSidecar SKIP (POSIX only)\n");
-#endif
-    }
-    else if (strcmp(argv[1], "TestKafkaE2E") == 0) {
-#ifdef GRPCDC_POSIX
-        test_kafka_e2e();
-#else
-        printf("TestKafkaE2E SKIP (POSIX only)\n");
-#endif
-    }
-    else if (strcmp(argv[1], "TestInteropOracle") == 0) {
-#ifdef GRPCDC_POSIX
-        test_interop_oracle();
-#else
-        printf("TestInteropOracle SKIP (POSIX only)\n");
-#endif
-    }
-    else if (strcmp(argv[1], "TestOracle") == 0) {
+    else if (strcmp(argv[1], "TestBddSchemas") == 0) test_bdd_schemas();
+    else if (strcmp(argv[1], "TestOracle") == 0)
+    {
 #ifdef GRPCDC_POSIX
         test_oracle();
 #else
         printf("TestOracle SKIP (POSIX only)\n");
 #endif
     }
-    else if (strcmp(argv[1], "TestInteropServerOracle") == 0) {
+    else if (strcmp(argv[1], "TestInteropOracle") == 0)
+    {
+#ifdef GRPCDC_POSIX
+        test_interop_oracle();
+#else
+        printf("TestInteropOracle SKIP (POSIX only)\n");
+#endif
+    }
+    else if (strcmp(argv[1], "TestInteropServerOracle") == 0)
+    {
 #ifdef GRPCDC_POSIX
         test_interop_server_oracle();
 #else
         printf("TestInteropServerOracle SKIP (POSIX only)\n");
 #endif
     }
+    else if (strcmp(argv[1], "TestDynamic") == 0)
+    {
+#ifdef GRPCDC_POSIX
+        test_dynamic();
+#else
+        printf("TestDynamic SKIP (POSIX only)\n");
+#endif
+    }
+    else if (strcmp(argv[1], "TestTracing") == 0) test_tracing();
+    else if (strcmp(argv[1], "TestSidecar") == 0)
+    {
+#ifdef GRPCDC_POSIX
+        test_sidecar();
+#else
+        printf("TestSidecar SKIP (POSIX only)\n");
+#endif
+    }
+    else if (strcmp(argv[1], "TestKafkaE2E") == 0)
+    {
+#ifdef GRPCDC_POSIX
+        test_kafka_e2e();
+#else
+        printf("TestKafkaE2E SKIP (POSIX only)\n");
+#endif
+    }
+    else if (strcmp(argv[1], "TestEventBus") == 0) test_eventbus();
+    // @generated:dispatch-end
     else {
         fprintf(stderr, "unknown test %s\n", argv[1]);
         return 2;

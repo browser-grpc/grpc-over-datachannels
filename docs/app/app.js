@@ -41,7 +41,10 @@ const ACTIVE_LANGS = [
 const PLANNED_LANGS = [];
 
 // Runtime files bundled per language, relative to assets/runtime/.
+// Generated from the single webapp asset table (the same table the
+// build's copy steps use); do not edit between the markers.
 const RUNTIME_FILES = {
+// @generated:runtime-files-begin
   js: ["codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js", "connectmux.js", "connectdc.js", "rendezvous.js", "signaling.js"],
   go: ["channel.go", "codec.go", "dynamic.go", "endpoint.go", "loopback.go", "server.go", "wire_gen.go", "webrtc_transport.go"],
   python: ["__init__.py", "channel.py", "codec.py", "dynamic.py", "endpoint.py", "http2.py", "loopback.py", "server.py", "sidecar.py", "structdc.py", "wire_gen.py"],
@@ -68,6 +71,7 @@ const RUNTIME_FILES = {
   "wasm-swift": ["wasm_bridge.js", "codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js"],
   "wasm-kotlin": ["wasm_bridge.js", "codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js"],
   "wasm-scala": ["wasm_bridge.js", "codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js"],
+// @generated:runtime-files-end
 };
 
 // Generated message-type file per language (native plugin naming),

@@ -40,7 +40,7 @@ paste a `.proto`, get protoc stubs for every language. Keywords:
 `rtcdatachannel`, `protobuf`, `protoc plugin`, `wasm`,
 `browser rpc`, `peer-to-peer`.
 
-This repository is a generated public export (version v0.51.0)
+This repository is a generated public export (version v0.52.0)
 of the grpc-over-datachannels project. Generated code may be used
 without restriction (see GENERATED-CODE-LICENSE.md); everything
 else is Apache-2.0 (see LICENSE).
@@ -201,7 +201,7 @@ table runs natively in every language above and in real browsers.
 
 ## Provenance
 
-Exported from source commit `251be75af624aa93ebd0307a8339f84b990621e9` by the project's
+Exported from source commit `f7475920a8988fa3b37a69f9b12872f4b24f7272` by the project's
 code generator. This tree contains no build system: each language
 directory carries its runtime, generated stubs, examples, and
 tests in that language's usual layout.

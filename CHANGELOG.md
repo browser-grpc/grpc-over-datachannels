@@ -3,6 +3,19 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
+## v0.52.0 — 2026-12-08
+
+- **Generator hardening**: segment programs and the quoted-data
+  specs (BDD, SCTP) are now validated at load time in both the
+  Racket and the browser (JS) segment interpreters, with errors
+  naming the program/scenario and the segment path instead of
+  surfacing as broken generated code. The browser generators
+  export the validators. No generated output changes.
+- **Kafka e2e determinism**: the readiness probe now warms the
+  group coordinator and every SASL/TLS proxy port is awaited
+  before its suite, fixing full-suite-only failures (JoinGroup
+  error 25 and proxy connection-refused races).
+
 ## v0.51.0 — 2026-12-02 (published to GitHub/PyPI/GHCR/Maven Central/GitHub Maven/pub.dev/crates.io/LuaRocks/JSR)
 
 - **buf/connect surface completed** (see CONNECT.md):
