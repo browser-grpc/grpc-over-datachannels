@@ -9,7 +9,14 @@
 # user token) and MAVEN_GPG_PRIVATE_KEY /
 # MAVEN_GPG_PASSPHRASE (artifact signing).
 name: publish-maven
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      artifact:
+        description: Publish all modules or resume a partial Central release
+        type: choice
+        default: all
+        options: [all, grpc-dc, kafka-grpc, eventbus-grpc]
 permissions:
   contents: read
 jobs:
@@ -27,29 +34,31 @@ jobs:
           gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
           gpg-passphrase: MAVEN_GPG_PASSPHRASE
       - name: Build signed bundle (plugin upload step is bypassed)
+        if: inputs.artifact == 'all' || inputs.artifact == 'grpc-dc'
         run: mvn -B -f java/pom.xml deploy -Prelease -DcentralBaseUrl=http://127.0.0.1:9/nope || test -f java/target/central-publishing/central-bundle.zip
         env:
           MAVEN_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           MAVEN_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
       - name: Upload + publish via Central Portal API
+        if: inputs.artifact == 'all' || inputs.artifact == 'grpc-dc'
         shell: bash
         run: |
           set -euo pipefail
           TOKEN=$(printf '%s:%s' "${{ secrets.CENTRAL_USERNAME }}" "${{ secrets.CENTRAL_PASSWORD }}" | base64 -w0)
           zip -d java/target/central-publishing/central-bundle.zip '*/_remote.repositories*' '*/maven-metadata-local.xml*' || true
-          ID=$(curl -sf -X POST -H "Authorization: Bearer $TOKEN" -F "bundle=@java/target/central-publishing/central-bundle.zip" "https://central.sonatype.com/api/v1/publisher/upload?name=grpc-dc&publishingType=USER_MANAGED")
+          ID=$(curl -sfS -X POST -H "Authorization: Bearer $TOKEN" -F "bundle=@java/target/central-publishing/central-bundle.zip" "https://central.sonatype.com/api/v1/publisher/upload?name=grpc-dc&publishingType=USER_MANAGED")
           echo "deployment: $ID"
           for i in $(seq 1 40); do
-            STATE=$(curl -sf -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
+            STATE=$(curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
             echo "state: $STATE"
             [ "$STATE" = VALIDATED ] && break
             [ "$STATE" = FAILED ] && exit 1
             sleep 15
           done
-          curl -sf -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/deployment/$ID"
+          curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/deployment/$ID"
           for i in $(seq 1 120); do
-            STATE=$(curl -sf -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
+            STATE=$(curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
             echo "state: $STATE"
             [ "$STATE" = PUBLISHED ] && exit 0
             [ "$STATE" = FAILED ] && exit 1
@@ -57,29 +66,31 @@ jobs:
           done
           echo 'timed out waiting for PUBLISHED' >&2; exit 1
       - name: Build signed kafka-grpc bundle
+        if: inputs.artifact == 'all' || inputs.artifact == 'kafka-grpc'
         run: mvn -B -f packages/kafka-java/pom.xml deploy -Prelease -DcentralBaseUrl=http://127.0.0.1:9/nope || test -f packages/kafka-java/target/central-publishing/central-bundle.zip
         env:
           MAVEN_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           MAVEN_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
       - name: Upload kafka-grpc via Central Portal API
+        if: inputs.artifact == 'all' || inputs.artifact == 'kafka-grpc'
         shell: bash
         run: |
           set -euo pipefail
           TOKEN=$(printf '%s:%s' "${{ secrets.CENTRAL_USERNAME }}" "${{ secrets.CENTRAL_PASSWORD }}" | base64 -w0)
           zip -d packages/kafka-java/target/central-publishing/central-bundle.zip '*/_remote.repositories*' '*/maven-metadata-local.xml*' || true
-          ID=$(curl -sf -X POST -H "Authorization: Bearer $TOKEN" -F "bundle=@packages/kafka-java/target/central-publishing/central-bundle.zip" "https://central.sonatype.com/api/v1/publisher/upload?name=kafka-grpc&publishingType=USER_MANAGED")
+          ID=$(curl -sfS -X POST -H "Authorization: Bearer $TOKEN" -F "bundle=@packages/kafka-java/target/central-publishing/central-bundle.zip" "https://central.sonatype.com/api/v1/publisher/upload?name=kafka-grpc&publishingType=USER_MANAGED")
           echo "deployment: $ID"
           for i in $(seq 1 40); do
-            STATE=$(curl -sf -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
+            STATE=$(curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
             echo "state: $STATE"
             [ "$STATE" = VALIDATED ] && break
             [ "$STATE" = FAILED ] && exit 1
             sleep 15
           done
-          curl -sf -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/deployment/$ID"
+          curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/deployment/$ID"
           for i in $(seq 1 120); do
-            STATE=$(curl -sf -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
+            STATE=$(curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
             echo "state: $STATE"
             [ "$STATE" = PUBLISHED ] && exit 0
             [ "$STATE" = FAILED ] && exit 1
@@ -87,31 +98,31 @@ jobs:
           done
           echo 'timed out waiting for PUBLISHED' >&2; exit 1
       - name: Build signed eventbus-grpc bundle
-        if: "!cancelled()"
+        if: "!cancelled() && (inputs.artifact == 'all' || inputs.artifact == 'eventbus-grpc')"
         run: mvn -B -f packages/eventbus-java/pom.xml deploy -Prelease -DcentralBaseUrl=http://127.0.0.1:9/nope || test -f packages/eventbus-java/target/central-publishing/central-bundle.zip
         env:
           MAVEN_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           MAVEN_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
       - name: Upload eventbus-grpc via Central Portal API
-        if: "!cancelled()"
+        if: "!cancelled() && (inputs.artifact == 'all' || inputs.artifact == 'eventbus-grpc')"
         shell: bash
         run: |
           set -euo pipefail
           TOKEN=$(printf '%s:%s' "${{ secrets.CENTRAL_USERNAME }}" "${{ secrets.CENTRAL_PASSWORD }}" | base64 -w0)
           zip -d packages/eventbus-java/target/central-publishing/central-bundle.zip '*/_remote.repositories*' '*/maven-metadata-local.xml*' || true
-          ID=$(curl -sf -X POST -H "Authorization: Bearer $TOKEN" -F "bundle=@packages/eventbus-java/target/central-publishing/central-bundle.zip" "https://central.sonatype.com/api/v1/publisher/upload?name=eventbus-grpc&publishingType=USER_MANAGED")
+          ID=$(curl -sfS -X POST -H "Authorization: Bearer $TOKEN" -F "bundle=@packages/eventbus-java/target/central-publishing/central-bundle.zip" "https://central.sonatype.com/api/v1/publisher/upload?name=eventbus-grpc&publishingType=USER_MANAGED")
           echo "deployment: $ID"
           for i in $(seq 1 40); do
-            STATE=$(curl -sf -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
+            STATE=$(curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
             echo "state: $STATE"
             [ "$STATE" = VALIDATED ] && break
             [ "$STATE" = FAILED ] && exit 1
             sleep 15
           done
-          curl -sf -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/deployment/$ID"
+          curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/deployment/$ID"
           for i in $(seq 1 120); do
-            STATE=$(curl -sf -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
+            STATE=$(curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
             echo "state: $STATE"
             [ "$STATE" = PUBLISHED ] && exit 0
             [ "$STATE" = FAILED ] && exit 1
