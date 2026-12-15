@@ -15,6 +15,8 @@ namespace grpcdc {
 /// Server: dispatches inbound calls to registered methods.
 class Server {
  public:
+  using Monitor = std::function<std::function<void(const std::string&)>(const std::string&)>;
+
   static constexpr const char* kKindUnary = "unary";
   static constexpr const char* kKindServerStreaming = "server-streaming";
   static constexpr const char* kKindClientStreaming = "client-streaming";
@@ -121,6 +123,7 @@ class Server {
   /// handlers stay valid as long as the endpoint lives.
   struct Shared {
     std::map<std::string, Method> methods;
+    Monitor monitor;
     bool struct_codec = false;
   };
 
@@ -131,6 +134,7 @@ class Server {
   /// it enabled fails Unimplemented, as does any other dc-codec
   /// value. Mirrors the Go Server.SetStructCodec.
   void SetStructCodec(bool enabled) { shared_->struct_codec = enabled; }
+  void SetMonitor(Monitor monitor) { shared_->monitor = std::move(monitor); }
 
  private:
 
@@ -157,6 +161,8 @@ class Server {
     }
     ctx.struct_codec = use_struct;
     auto trace_it = headers.metadata.find("traceparent");
+    std::function<void(const std::string&)> finish;
+    try { if (shared->monitor) finish = shared->monitor(headers.path); } catch (...) {}
     auto trace_ctx = Tracing::TraceStart(
         "server", headers.path,
         Tracing::ParseTraceparent(trace_it == headers.metadata.end()
@@ -170,6 +176,7 @@ class Server {
     } catch (...) {
       result = StatusException::ToStatus(std::current_exception());
     }
+    try { if (finish) finish(wire::StatusName(result.code())); } catch (...) {}
     Tracing::TraceEnd("server", headers.path, trace_ctx,
                       wire::StatusName(result.code()));
     return result;

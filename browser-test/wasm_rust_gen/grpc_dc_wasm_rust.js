@@ -91,37 +91,6 @@ export function echo_server_tracing(transport) {
 }
 
 /**
- * Serve the generated Echo service over the given JS transport.
- * Returns immediately; serving runs as a local task until the
- * transport closes.
- * @param {any} transport
- */
-export function echo_server(transport) {
-    wasm.echo_server(transport);
-}
-
-/**
- * Run the generated Echo client over the given JS transport and
- * resolve with a JSON summary (same shape the Go WASM facade and
- * the JS client produce, so one Node test can assert all three).
- * @param {any} transport
- * @returns {Promise<string>}
- */
-export function echo_client(transport) {
-    const ret = wasm.echo_client(transport);
-    return ret;
-}
-
-/**
- * Run the nested tracing scenario and resolve with its JSON.
- * @returns {Promise<string>}
- */
-export function echo_tracing() {
-    const ret = wasm.echo_tracing();
-    return ret;
-}
-
-/**
  * One unary call over the JS transport with the recorder
  * registered; resolves with the response plus recorded spans.
  * @param {any} transport
@@ -149,6 +118,37 @@ export function echo_tracing_spans() {
     }
 }
 
+/**
+ * Run the nested tracing scenario and resolve with its JSON.
+ * @returns {Promise<string>}
+ */
+export function echo_tracing() {
+    const ret = wasm.echo_tracing();
+    return ret;
+}
+
+/**
+ * Serve the generated Echo service over the given JS transport.
+ * Returns immediately; serving runs as a local task until the
+ * transport closes.
+ * @param {any} transport
+ */
+export function echo_server(transport) {
+    wasm.echo_server(transport);
+}
+
+/**
+ * Run the generated Echo client over the given JS transport and
+ * resolve with a JSON summary (same shape the Go WASM facade and
+ * the JS client produce, so one Node test can assert all three).
+ * @param {any} transport
+ * @returns {Promise<string>}
+ */
+export function echo_client(transport) {
+    const ret = wasm.echo_client(transport);
+    return ret;
+}
+
 let WASM_VECTOR_LEN = 0;
 
 function passArray8ToWasm0(arg, malloc) {
@@ -160,11 +160,11 @@ function passArray8ToWasm0(arg, malloc) {
 function __wbg_adapter_22(arg0, arg1, arg2) {
     const ptr0 = passArray8ToWasm0(arg2, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    wasm._dyn_core__ops__function__FnMut__A____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h479161c2314c1ad3(arg0, arg1, ptr0, len0);
+    wasm._dyn_core__ops__function__FnMut__A____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h243caae7a42cd9ac(arg0, arg1, ptr0, len0);
 }
 
 function __wbg_adapter_25(arg0, arg1) {
-    wasm._dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h1ff3bd25a0dd4829(arg0, arg1);
+    wasm._dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h32c5f474000c5e38(arg0, arg1);
 }
 
 function __wbg_adapter_28(arg0, arg1, arg2) {
@@ -305,11 +305,11 @@ function __wbg_get_imports() {
         const ret = makeMutClosure(arg0, arg1, 124, __wbg_adapter_22);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper665 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 180, __wbg_adapter_25);
+    imports.wbg.__wbindgen_closure_wrapper656 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 181, __wbg_adapter_25);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper941 = function(arg0, arg1, arg2) {
+    imports.wbg.__wbindgen_closure_wrapper944 = function(arg0, arg1, arg2) {
         const ret = makeMutClosure(arg0, arg1, 215, __wbg_adapter_28);
         return ret;
     };

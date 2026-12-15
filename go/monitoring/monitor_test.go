@@ -1,0 +1,132 @@
+package monitoring
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestMonitor(t *testing.T) {
+	for _, addr := range []string{":9090", "0.0.0.0:0", "localhost:90", "[::]:0"} {
+		if l, err := Listen(Options{Address: addr}); err == nil {
+			l.Close()
+			t.Fatal(addr)
+		}
+	}
+	l, err := Listen(Options{Dashboard: true, Metrics: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	get := func(path string, code int, contains string) {
+		t.Helper()
+		r, err := http.Get("http://" + l.Address + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, err := io.ReadAll(r.Body)
+		if err != nil || r.StatusCode != code || !strings.Contains(string(b), contains) {
+			t.Fatalf("%s: %v %d", path, err, r.StatusCode)
+		}
+	}
+	get("/", 200, "Server activity")
+	get("/healthz", 200, "ok")
+	get("/readyz", 200, "ok")
+	l.SetReady(false)
+	get("/readyz", 503, "not ready")
+	get("/healthz", 200, "ok")
+	for _, k := range []string{"Origin", "Host"} {
+		req, _ := http.NewRequest("GET", "http://"+l.Address+"/api/stats", nil)
+		if k == "Host" {
+			req.Host = "evil.example"
+		} else {
+			req.Header.Set(k, "https://evil.example")
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 403 {
+			t.Fatal(k)
+		}
+	}
+	finish := l.BeginRPC("/echo.Echo/Unary")
+	get("/api/stats", 200, `"Active":1`)
+	finish("CANCELLED", "", "")
+	finish("OK", "", "")
+	get("/metrics", 200, `grpc_dc_rpc_canceled_total{method="/echo.Echo/Unary"} 1`)
+	res, err := http.Get("http://" + l.Address + "/api/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	line, err := bufio.NewReader(res.Body).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "data: ") {
+		t.Fatal(line)
+	}
+	if err = l.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestBounded(t *testing.T) {
+	m := New()
+	var wg sync.WaitGroup
+	for i := range 400 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			finish := m.BeginRPC(fmt.Sprintf("/svc/R%d", i))
+			finish("OK", strings.Repeat("1", 32), strings.Repeat("2", 16))
+		}()
+	}
+	wg.Wait()
+	s := m.Snapshot()
+	if s.Active != 0 || s.Calls != 400 || len(s.Methods) > 257 || len(s.Spans) != 32 {
+		t.Fatal(s.Calls)
+	}
+}
+func TestConsume(t *testing.T) {
+	m := New()
+	if err := m.Consume(strings.NewReader("peer +\nbytes 2 3\nnat 2 10 1 1\ntransport 1 0 3 1700 50\nbegin a /svc/Rpc\nbegin b /svc/Rpc\nend b OK\n")); err != nil {
+		t.Fatal(err)
+	}
+	s := m.Snapshot()
+	if s.Calls != 2 || s.Active != 0 || s.Errors != 1 || s.Ready || !s.NAT.Inconsistent || s.Transport.RTTMS != 1.7 || s.Sent != 2 || s.Received != 3 || s.Peers != 1 {
+		t.Fatal(s)
+	}
+	for _, line := range []string{"begin a /a/b\nbegin a /a/b", "end c OK", "begin b /foo/secret?token=abc", "nat -1 2 3 0", strings.Repeat("x", 2000)} {
+		if m.Consume(strings.NewReader(line)) == nil {
+			t.Fatal("accepted invalid event")
+		}
+	}
+}
+func TestDisabledRoutes(t *testing.T) {
+	l, err := Listen(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	for _, path := range []string{"/", "/metrics"} {
+		r, err := http.Get("http://" + l.Address + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != 404 {
+			t.Fatal(path)
+		}
+	}
+	start := l.BeginRPC("/svc/Method")
+	time.Sleep(time.Millisecond)
+	start("DEADLINE_EXCEEDED", "", "")
+	if s := l.Snapshot(); s.Deadlines != 1 || s.Methods[0].P99 < 1 {
+		t.Fatal(s)
+	}
+}

@@ -479,6 +479,13 @@ fn rendezvous_many_peers_demux() {
         },
     )
     .unwrap();
+    // A nonresponsive discovery server must not block the shared reader.
+    let blackhole = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let _changes = listener.start_discovery(dc_webrtc::rendezvous::DiscoveryOptions {
+        servers: vec![blackhole.local_addr().unwrap().to_string()],
+        timeout: Duration::from_millis(30),
+        ..Default::default()
+    }).unwrap();
     let listener = Arc::new(listener);
     std::thread::spawn(move || {
         while let Ok(endpoint) = endpoint_rx.recv_timeout(Duration::from_secs(60)) {
@@ -504,3 +511,78 @@ fn rendezvous_many_peers_demux() {
     }
 }
 
+
+#[test]
+fn idle_discovery_tracks_mapping_and_rejects_wrong_source_and_transaction() {
+    use dc_webrtc::rendezvous::DiscoveryOptions;
+    use dc_webrtc::stun::{binding_success, Message};
+    use std::net::UdpSocket;
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    server.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let listener = RendezvousListener::bind("127.0.0.1:0".parse().unwrap(), RendezvousOptions {
+        stun_servers: vec![server.local_addr().unwrap().to_string()],
+        ..Default::default()
+    }).unwrap();
+    let changes = listener.start_discovery(DiscoveryOptions {
+        refresh: Duration::from_millis(100), timeout: Duration::from_millis(120),
+        retries: 1, ..Default::default()
+    }).unwrap();
+    let next = || {
+        let mut buf = [0; 512];
+        let (n, src) = server.recv_from(&mut buf).unwrap();
+        assert_eq!(src, listener.local_addr());
+        Message::decode(&buf[..n]).unwrap()
+    };
+    let send = |socket: &UdpSocket, request: &Message, port| {
+        let mapped = SocketAddr::from(([203,0,113,3], port));
+        socket.send_to(&binding_success(request, &mapped, b""), listener.local_addr()).unwrap();
+    };
+    let initial = next();
+    send(&UdpSocket::bind("127.0.0.1:0").unwrap(), &initial, 4333);
+    let mut wrong = initial.clone();
+    wrong.transaction_id[0] ^= 1;
+    send(&server, &wrong, 4333);
+    assert!(changes.recv_timeout(Duration::from_millis(40)).is_err());
+    let hosts = ["10.1.2.3".parse().unwrap()];
+    assert!(listener.descriptor_json(&hosts, true).is_none());
+    send(&server, &initial, 5444);
+    changes.recv_timeout(Duration::from_secs(1)).unwrap();
+    let json = listener.descriptor_json(&hosts, true).unwrap();
+    assert!(json.contains("\"port\":5444") && !json.contains("10.1.2.3"));
+    assert!(listener.descriptor_json(&hosts, false).unwrap().contains("10.1.2.3"));
+    send(&server, &next(), 6555);
+    changes.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(listener.descriptor_json(&[], true).unwrap().contains("6555"));
+    let lost = next();
+    assert_eq!(lost.transaction_id, next().transaction_id);
+    changes.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(listener.descriptor_json(&[], true).is_none());
+    send(&server, &next(), 7666);
+    changes.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(listener.discovery().unwrap().timeouts, 1);
+    listener.close();
+    assert!(changes.recv().is_err());
+    server.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    assert!(server.recv_from(&mut [0;512]).is_err());
+}
+
+#[test]
+fn discovery_reports_different_server_observations() {
+    use dc_webrtc::stun::{Message, binding_success};
+    let servers = [0,1].map(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+    let listener = RendezvousListener::bind("127.0.0.1:0".parse().unwrap(), Default::default()).unwrap();
+    let changes = listener.start_discovery(dc_webrtc::rendezvous::DiscoveryOptions {
+        servers: servers.iter().map(|s|s.local_addr().unwrap().to_string()).collect(),
+        ..Default::default()
+    }).unwrap();
+    for (i, server) in servers.iter().enumerate() {
+        server.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut buf = [0;512];
+        let (n,src) = server.recv_from(&mut buf).unwrap();
+        let addr = SocketAddr::from(([203,0,113,5], 5000+i as u16));
+        server.send_to(&binding_success(&Message::decode(&buf[..n]).unwrap(), &addr, b""),src).unwrap();
+        changes.recv_timeout(Duration::from_secs(1)).unwrap();
+    }
+    assert!(listener.discovery().unwrap().inconsistent);
+    listener.close();
+}

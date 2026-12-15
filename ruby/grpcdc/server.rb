@@ -66,6 +66,7 @@ module Grpcdc
 
   # Dispatches inbound calls to registered methods.
   class Server
+    attr_accessor :monitor
     def initialize
       @methods = {}
       @struct_codec = false
@@ -115,6 +116,7 @@ module Grpcdc
         use_struct = true
       end
       ctx.struct_codec = use_struct
+      finish = @monitor&.call(headers.path) rescue nil
       trace_ctx = Grpcdc.trace_start("server", headers.path, Grpcdc.parse_traceparent((headers.metadata || {})["traceparent"]))
       ctx.trace_context = trace_ctx
       result = nil
@@ -123,6 +125,7 @@ module Grpcdc
       rescue StandardError => e # StatusError passes through via to_status
         result = Grpcdc.to_status(e)
       end
+      finish&.call(result.nil? ? "OK" : Grpcdc.status_name(result.code)) rescue nil
       Grpcdc.trace_end("server", headers.path, trace_ctx, result.nil? ? "OK" : Grpcdc.status_name(result.code))
       result
     end

@@ -46,6 +46,20 @@ function waitRendezvousChannelOpen(dc, timeoutMs) {
  */
 export function synthesizeRendezvousOffer(descriptor) {
   const { host, port } = descriptor;
+  const candidates = descriptor.candidates ?? [{ host, port, type: "host" }];
+  const validPort = (p) => Number.isInteger(p) && p > 0 && p <= 65535;
+  if (!Array.isArray(candidates) || !candidates.length || candidates.length > 64 || !validPort(port)) {
+    throw new TypeError("invalid rendezvous candidates");
+  }
+  const lines = candidates.map(({host, port, type}, i) => {
+    if (typeof host !== "string" || !/^[0-9a-fA-F:.]+$/.test(host) ||
+        !validPort(port) || !["host", "srflx", "relay"].includes(type)) {
+      throw new TypeError("invalid rendezvous candidate");
+    }
+    const priority = {host: 2130706431, srflx: 1694498815, relay: 16777215}[type] - i * 256;
+    const related = type === "host" ? "" : ` raddr ${host.includes(":") ? "::" : "0.0.0.0"} rport 0`;
+    return `a=candidate:${i + 1} 1 udp ${priority} ${host} ${port} typ ${type}${related} generation 0`;
+  });
   return [
     "v=0",
     "o=- 4611733050433952912 2 IN IP4 127.0.0.1",
@@ -55,7 +69,7 @@ export function synthesizeRendezvousOffer(descriptor) {
     "a=ice-lite",
     `m=application ${port} UDP/DTLS/SCTP webrtc-datachannel`,
     "c=IN IP4 0.0.0.0",
-    `a=candidate:1 1 udp 2130706431 ${host} ${port} typ host generation 0`,
+    ...lines,
     "a=end-of-candidates",
     `a=ice-ufrag:${descriptor.iceUfrag}`,
     `a=ice-pwd:${descriptor.icePwd}`,

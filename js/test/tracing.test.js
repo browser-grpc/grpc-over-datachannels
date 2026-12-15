@@ -337,3 +337,25 @@ test("client spans end once on local abort or deadline", async () => {
     setTracer(null);
   }
 });
+
+test("monitoring counts unsampled calls and isolates observer failures", async () => {
+  const [a, b] = memoryDataChannelPair();
+  const server = new Server();
+  server.addService(createEchoService(handlers()));
+  const lines = [];
+  server.monitorTo(line => lines.push(line));
+  server.serve(b);
+  const client = new EchoClient(new Channel(a));
+  const rec = recorder();
+  setTracer(rec.tracer);
+  try {
+    await client.unary(new EchoRequest({message: "private"}), {
+      metadata: {traceparent: "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-00"},
+    });
+    assert.deepEqual(lines, ["begin 1 /echo.Echo/Unary\n", "end 1 OK\n"]);
+    await assert.rejects(client.unary(new EchoRequest({message: "fail"})));
+    assert.match(lines[3], /^end 2 [A-Z_-]+ [a-f0-9]{32} [a-f0-9]{16}\n$/);
+    server.monitor = () => { throw new Error("observer"); };
+    await client.unary(new EchoRequest({message: "ok"}));
+  } finally { setTracer(null); }
+});

@@ -122,6 +122,11 @@ function Server:dispatch(ctx, headers, input, sink, pumpWhile)
   end
   ctx.structCodec = useStruct
   ctx.encodeMessage = function(resp) return Codec.marshalForCodec(useStruct, resp) end
+  local finish
+  if self.monitor then
+    local started, callback = pcall(self.monitor, headers.path)
+    if started then finish = callback end
+  end
   local traceCtx = statusModule.traceStart("server", headers.path, statusModule.parseTraceparent((headers.metadata or {})["traceparent"]))
   ctx.traceContext = traceCtx
   local reqs = RequestStream.new(pumpWhile, input, useStruct)
@@ -132,6 +137,7 @@ function Server:dispatch(ctx, headers, input, sink, pumpWhile)
   if not ok then
     result = statusModule.toStatus(err)
   end
+  if finish then pcall(finish, result == nil and "OK" or wire.statusName(result.code)) end
   statusModule.traceEnd("server", headers.path, traceCtx, result == nil and "OK" or wire.statusName(result.code))
   return result
 end

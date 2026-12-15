@@ -8,7 +8,7 @@
 //! can find it; serve HTTP signaling instead when the server
 //! address cannot be fixed in advance.
 
-use crate::server::{MethodDef, RendezvousAuth, ServiceDef, Server};
+use crate::server::{MethodDef, RendezvousAuth, ServiceDef};
 use crate::status::Status;
 use crate::transport::DcTransport;
 use crate::webrtc_transport::WebRtcDc;
@@ -39,14 +39,8 @@ fn clone_services(services: &[ServiceDef]) -> Vec<ServiceDef> {
 fn serve_rendezvous_endpoint(
     endpoint: dc_webrtc::endpoint::DcEndpoint,
     services: Vec<ServiceDef>,
-) {
-    serve_rendezvous_endpoint_auth(endpoint, services, None)
-}
-
-fn serve_rendezvous_endpoint_auth(
-    endpoint: dc_webrtc::endpoint::DcEndpoint,
-    services: Vec<ServiceDef>,
     auth: Option<Arc<RendezvousAuth>>,
+    monitor: Option<crate::endpoint::RpcMonitor>,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
@@ -72,10 +66,11 @@ fn serve_rendezvous_endpoint_auth(
             _ => return,
         };
         let transport: Arc<dyn DcTransport> = Arc::new(WebRtcDc::new(endpoint, channel));
-        match auth {
-            Some(auth) => Server::serve_with_auth(transport, services, auth).await,
-            None => Server::serve(transport, services).await,
-        }
+        let ep = crate::Endpoint::new(transport, crate::StreamIdParity::Even);
+        if let Some(auth) = auth { ep.set_rendezvous_auth(auth); }
+        ep.set_monitor(monitor);
+        for service in services { ep.register_service(service); }
+        ep.run().await;
     });
 }
 
@@ -102,15 +97,33 @@ pub fn serve_rendezvous_with<F>(
 where
     F: Fn() -> RendezvousOptions,
 {
-    let socket_addr: SocketAddr = addr
-        .parse()
-        .map_err(|_| Status::internal("invalid rendezvous address"))?;
-    let services = Arc::new(services);
-    let mut options = make_options();
+    bind_rendezvous(addr, services, make_options(), None, None)
+}
+
+/// Serve with an independent monitor on each connected endpoint.
+pub fn serve_rendezvous_monitored(
+    addr: &str,
+    services: Vec<ServiceDef>,
+    options: RendezvousOptions,
+    auth: Option<RendezvousAuth>,
+    monitor: crate::endpoint::RpcMonitor,
+) -> Result<RendezvousListener, Status> {
+    bind_rendezvous(addr, services, options, auth, Some(monitor))
+}
+
+fn bind_rendezvous(
+    addr: &str,
+    services: Vec<ServiceDef>,
+    mut options: RendezvousOptions,
+    auth: Option<RendezvousAuth>,
+    monitor: Option<crate::endpoint::RpcMonitor>,
+) -> Result<RendezvousListener, Status> {
+    let addr: SocketAddr = addr.parse().map_err(|_| Status::internal("invalid rendezvous address"))?;
+    let auth = auth.map(Arc::new);
     options.on_endpoint = Box::new(move |endpoint| {
-        serve_rendezvous_endpoint(endpoint, clone_services(&services));
+        serve_rendezvous_endpoint(endpoint, clone_services(&services), auth.clone(), monitor.clone());
     });
-    RendezvousListener::bind(socket_addr, options)
+    RendezvousListener::bind(addr, options)
         .map_err(|e| Status::internal(format!("rendezvous bind: {e}")))
 }
 
@@ -128,19 +141,5 @@ pub fn serve_rendezvous_with_auth<F>(
 where
     F: Fn() -> RendezvousOptions,
 {
-    let socket_addr: SocketAddr = addr
-        .parse()
-        .map_err(|_| Status::internal("invalid rendezvous address"))?;
-    let services = Arc::new(services);
-    let auth = Arc::new(auth);
-    let mut options = make_options();
-    options.on_endpoint = Box::new(move |endpoint| {
-        serve_rendezvous_endpoint_auth(
-            endpoint,
-            clone_services(&services),
-            Some(auth.clone()),
-        );
-    });
-    RendezvousListener::bind(socket_addr, options)
-        .map_err(|e| Status::internal(format!("rendezvous bind: {e}")))
+    bind_rendezvous(addr, services, make_options(), Some(auth), None)
 }

@@ -7,6 +7,12 @@ the caller hands an already-open channel to this library (Rust:
 `RTCDataChannel` message interface — browser `RTCDataChannel`, `werift`,
 `node-datachannel`, or the bundled memory loopback).
 
+## Local observability
+
+Server handler monitoring is opt-in and independent of sampling. It adds no
+frames, headers or service methods to the protocol. The [monitoring guide](examples/monitoring/README.md)
+defines the local event format shared by the runtime adapters.
+
 ## Frame format
 
 Every DataChannel binary message is exactly one frame. DataChannels preserve

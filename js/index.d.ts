@@ -103,6 +103,8 @@ export interface CallContext {
 }
 
 export declare class Server {
+  monitor: null | ((method: string) => (status: string, span: {traceId: string; spanId: string} | null) => void);
+  monitorTo(emit: (line: string) => void): void;
   addService(definition: ServiceDef): void;
   serve(dcOrEndpoint: DataChannelLike | Endpoint,
         options?: { parity?: "odd" | "even" }): void;
@@ -160,6 +162,7 @@ export declare function httpSignalingChannel(
   restartSignaling(): Promise<void>;
 }>;
 export interface RendezvousDescriptor {
+  candidates?: Array<{ host: string; port: number; type: "host" | "srflx" | "relay" }>;
   host: string;
   port: number;
   iceUfrag: string;

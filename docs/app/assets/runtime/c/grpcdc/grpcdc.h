@@ -335,6 +335,10 @@ grpcdc_server *grpcdc_server_new(void);
    dc-codec: struct-v1 is decoded with the struct codec and
    answered in kind; any other dc-codec value (or struct-v1 when
    not enabled) fails UNIMPLEMENTED. Mirrors Go Server.SetStructCodec. */
+/* Called twice per handler: NULL status on entry, terminal status on exit.
+   The call pointer is an opaque correlation key valid only until exit. */
+typedef void (*grpcdc_monitor_fn)(void *ctx, const void *call, const char *path, const char *status);
+void grpcdc_server_set_monitor(grpcdc_server *srv, grpcdc_monitor_fn monitor, void *ctx);
 void grpcdc_server_set_struct_codec(grpcdc_server *srv, bool enabled);
 void grpcdc_server_add_service(grpcdc_server *srv, const char *full_name,
                                const grpcdc_method_desc *methods,

@@ -77,6 +77,7 @@ public final class Server {
     /// Method table shared with the dispatcher closure, so registered
     /// handlers stay valid as long as the endpoint lives.
     public final class Shared {
+        public var monitor: ((String) -> (String) -> Void)?
         public var methods: [String: Method] = [:]
         public var structCodec: Bool = false
     }
@@ -88,6 +89,11 @@ public final class Server {
     /// value. Mirrors the Go Server.SetStructCodec.
     public func SetStructCodec(_ enabled: Bool) {
         shared.structCodec = enabled
+    }
+
+    public var monitor: ((String) -> (String) -> Void)? {
+        get { shared.monitor }
+        set { shared.monitor = newValue }
     }
 
     private let shared = Shared()
@@ -147,6 +153,7 @@ public final class Server {
             useStruct = true
         }
         ctx.structCodec = useStruct
+        let finish = shared.monitor?(path)
         let traceCtx = Tracing.TraceStart("server", path, Tracing.ParseTraceparent(headers.metadata["traceparent"]))
         ctx.traceContext = traceCtx
         var result = StatusException(Wire.CodeOk, "")
@@ -156,6 +163,7 @@ public final class Server {
         } catch {
             result = StatusException.ToStatus(error)
         }
+        finish?(Wire.StatusName(result.code))
         Tracing.TraceEnd("server", path, traceCtx, Wire.StatusName(result.code))
         return result
     }

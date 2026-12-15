@@ -9,6 +9,8 @@ import java.util.Map;
 
 /** Server: dispatches inbound calls to registered methods. */
 public class Server {
+    public java.util.function.Function<String, java.util.function.Consumer<String>> monitor;
+
     public static final String KIND_UNARY = "unary";
     public static final String KIND_SERVER_STREAMING = "server-streaming";
     public static final String KIND_CLIENT_STREAMING = "client-streaming";
@@ -131,6 +133,8 @@ public class Server {
             useStruct = true;
         }
         ctx.structCodec = useStruct;
+        java.util.function.Consumer<String> finish = null;
+        try { if (monitor != null) finish = monitor.apply(headers.path); } catch (RuntimeException ignored) {}
         Tracing.TraceContext traceCtx = Tracing.traceStart("server", headers.path,
                 Tracing.parseTraceparent(headers.metadata.get("traceparent")));
         ctx.traceContext = traceCtx;
@@ -140,6 +144,7 @@ public class Server {
         } catch (Exception e) {
             result = StatusException.toStatus(e);
         }
+        try { if (finish != null) finish.accept(result == null ? "OK" : Wire.statusName(result.code)); } catch (RuntimeException ignored) {}
         Tracing.traceEnd("server", headers.path, traceCtx,
                 result == null ? "OK" : Wire.statusName(result.code));
         return result;

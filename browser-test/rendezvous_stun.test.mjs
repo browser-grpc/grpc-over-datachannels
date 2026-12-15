@@ -16,39 +16,18 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, firefox, webkit } from "playwright";
 import { spawn } from "node:child_process";
-import dgram from "node:dgram";
 
 import { Server } from "../js/index.js";
 import { EchoResponse } from "../js/examples/echo_pb.js";
 import { createEchoService } from "../js/examples/echo_grpc_dc.js";
 import { serveRendezvous } from "../js/src/rendezvous_server.js";
-import { StunMessage, xorMappedAddress } from "../webrtc/js/stun.js";
-import { StunAttribute, StunMessageType } from "../webrtc/js/proto_gen.js";
 
 import { buildGoServer, firstStdoutLine } from "./rendezvous_server.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript" };
 
-// STUN Binding responder: reports every requester as mapped
-// to 127.0.0.2 (its own source port), so the browser's srflx
-// candidate names the loopback alias the listener publishes.
-async function fakeStunServer() {
-  const socket = dgram.createSocket("udp4");
-  socket.on("message", (msg, rinfo) => {
-    const request = StunMessage.decode(msg);
-    if (!request || request.type !== StunMessageType.BINDING_REQUEST) return;
-    const resp = new StunMessage(StunMessageType.BINDING_SUCCESS);
-    resp.transactionId = Buffer.from(request.transactionId);
-    resp.attrs.push([
-      StunAttribute.XOR_MAPPED_ADDRESS,
-      xorMappedAddress({ address: "127.0.0.2", port: rinfo.port }, request.transactionId),
-    ]);
-    socket.send(resp.encode(null), rinfo.port, rinfo.address);
-  });
-  await new Promise((resolve) => socket.bind(0, "127.0.0.1", resolve));
-  return { server: `127.0.0.1:${socket.address().port}`, close: () => socket.close() };
-}
+import { fakeStunServer } from "./rendezvous_fixture.mjs";
 
 const handlers = {
   async unary(req) {

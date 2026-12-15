@@ -74,6 +74,22 @@ class ServiceDesc:
 class Server:
     """Dispatches inbound calls to registered methods."""
 
+    monitor = None
+
+    def monitor_to(self, emit):
+        """Send one event per line to a dedicated sidecar stream."""
+        import itertools
+        tokens = itertools.count(1)
+
+        def begin(path):
+            token = next(tokens)
+
+            def finish(status):
+                emit(f"end {token} {status}\n")
+            emit(f"begin {token} {path}\n")
+            return finish
+        self.monitor = begin
+
     def __init__(self):
         self._methods = {}
         self._struct_codec = False
@@ -117,6 +133,10 @@ class Server:
             use_struct = True
         ctx.struct_codec = use_struct
         parent = parse_traceparent((headers.metadata or {}).get("traceparent"))
+        try:
+            finish = self.monitor(headers.path) if self.monitor is not None else None
+        except Exception:
+            finish = None
         trace_ctx = trace_start("server", headers.path, parent)
         ctx.trace_context = trace_ctx
         result = None
@@ -126,5 +146,10 @@ class Server:
         except Exception as e:  # StatusError passes through via to_status
             result = to_status(e)
         status = status_name(result.code) if result is not None else "OK"
+        if finish is not None:
+            try:
+                finish(status)
+            except Exception:
+                pass  # Observers cannot change the handler result.
         trace_end("server", headers.path, trace_ctx, status)
         return result

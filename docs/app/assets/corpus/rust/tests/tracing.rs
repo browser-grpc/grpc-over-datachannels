@@ -124,8 +124,18 @@ fn traceparent_validation() {
 async fn tracing_parented_spans() {
     let recorder = Arc::new(Recorder::default());
     grpc_dc::status::set_tracer(Some(recorder.clone()));
-    let client = setup().await;
+    let (a, b) = loopback_pair();
+    let ep = grpc_dc::Endpoint::new(Arc::new(b), grpc_dc::StreamIdParity::Even);
+    let server = Server::from_endpoint(ep.clone()).add_service(echo_service(Arc::new(EchoService)));
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let lines = events.clone();
+    server.set_monitor(Some(grpc_dc::endpoint::monitor_to(Arc::new(move |line| {
+        lines.lock().unwrap().push(line);
+    }))));
+    tokio::spawn(ep.run());
+    let client = EchoClient::new(Channel::new(Arc::new(a)));
     let resp = client.unary(req("hello", 0)).await.unwrap();
+    assert_eq!(*events.lock().unwrap(), ["begin 1 /echo.Echo/Unary\n", "end 1 OK\n"]);
     assert_eq!(resp.message, "echo: hello");
 
     {

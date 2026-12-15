@@ -6,6 +6,19 @@
  */
 export function echo_server_tracing(transport: any): void;
 /**
+ * One unary call over the JS transport with the recorder
+ * registered; resolves with the response plus recorded spans.
+ */
+export function echo_client_tracing(transport: any): Promise<string>;
+/**
+ * JSON snapshot of the matrix recorder's spans.
+ */
+export function echo_tracing_spans(): string;
+/**
+ * Run the nested tracing scenario and resolve with its JSON.
+ */
+export function echo_tracing(): Promise<string>;
+/**
  * Serve the generated Echo service over the given JS transport.
  * Returns immediately; serving runs as a local task until the
  * transport closes.
@@ -17,19 +30,6 @@ export function echo_server(transport: any): void;
  * the JS client produce, so one Node test can assert all three).
  */
 export function echo_client(transport: any): Promise<string>;
-/**
- * Run the nested tracing scenario and resolve with its JSON.
- */
-export function echo_tracing(): Promise<string>;
-/**
- * One unary call over the JS transport with the recorder
- * registered; resolves with the response plus recorded spans.
- */
-export function echo_client_tracing(transport: any): Promise<string>;
-/**
- * JSON snapshot of the matrix recorder's spans.
- */
-export function echo_tracing_spans(): string;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
@@ -51,8 +51,8 @@ export interface InitOutput {
   readonly __wbindgen_export_3: WebAssembly.Table;
   readonly __wbindgen_free: (a: number, b: number, c: number) => void;
   readonly __wbindgen_malloc: (a: number, b: number) => number;
-  readonly _dyn_core__ops__function__FnMut__A____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h479161c2314c1ad3: (a: number, b: number, c: number, d: number) => void;
-  readonly _dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h1ff3bd25a0dd4829: (a: number, b: number) => void;
+  readonly _dyn_core__ops__function__FnMut__A____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h243caae7a42cd9ac: (a: number, b: number, c: number, d: number) => void;
+  readonly _dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h32c5f474000c5e38: (a: number, b: number) => void;
   readonly closure214_externref_shim: (a: number, b: number, c: any) => void;
   readonly closure236_externref_shim: (a: number, b: number, c: any, d: any) => void;
   readonly __wbindgen_start: () => void;

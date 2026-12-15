@@ -42,7 +42,27 @@ struct StreamTx {
     pump: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
+/// Installed per endpoint. Begin returns one completion callback per handler.
+pub type RpcMonitor = Arc<dyn Fn(&str) -> Box<dyn FnOnce(&str) + Send> + Send + Sync>;
+
+/// Adapt a dedicated, nonblocking line sink for grpc-dc-monitor.
+pub fn monitor_to(emit: Arc<dyn Fn(String) + Send + Sync>) -> RpcMonitor {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    Arc::new(move |path| {
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let emit = emit.clone();
+        // A fallback handler can receive an arbitrary, unregistered path.
+        let path = if path.len() <= 192 && path.starts_with('/') && path.matches('/').count() == 2
+            && path.bytes().all(|c| c.is_ascii_alphanumeric() || b"._/".contains(&c)) {
+            path
+        } else { "/unknown/unknown" };
+        emit(format!("begin {id} {path}\n"));
+        Box::new(move |status| emit(format!("end {id} {status}\n")))
+    })
+}
+
 pub struct Endpoint {
+    monitor: RwLock<Option<RpcMonitor>>,
     transport: Arc<dyn DcTransport>,
     streams: Mutex<HashMap<u32, StreamTx>>,
     services: RwLock<HashMap<String, crate::server::MethodDef>>,
@@ -56,6 +76,10 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
+    pub fn set_monitor(&self, monitor: Option<RpcMonitor>) {
+        *self.monitor.write().unwrap() = monitor;
+    }
+
     pub fn new(transport: Arc<dyn DcTransport>, parity: StreamIdParity) -> Arc<Self> {
         Arc::new(Self {
             transport,
@@ -69,6 +93,7 @@ impl Endpoint {
             send_lock: AsyncMutex::new(()),
             traces: Mutex::new(HashMap::new()),
             rendezvous_auth: RwLock::new(None),
+            monitor: RwLock::new(None),
             interceptors: RwLock::new(Vec::new()),
             struct_codec: std::sync::atomic::AtomicBool::new(false),
         })
@@ -359,6 +384,10 @@ impl Endpoint {
                 let response_meta: crate::server::SharedMeta = Default::default();
                 let sink = ResponseSink::new(self.clone(), frame.stream_id, response_meta.clone());
                 let flush_sink = sink.clone();
+                let monitor = self.monitor.read().unwrap().clone();
+                let finish = monitor.and_then(|begin| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| begin(&path))).ok()
+                });
                 let trace_ctx = crate::status::trace_start(
                     "server",
                     &path,
@@ -389,6 +418,9 @@ impl Endpoint {
                         Ok(()) => Status::ok(),
                         Err(s) => s,
                     };
+                    if let Some(finish) = finish {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| finish(status.code.name())));
+                    }
                     crate::status::trace_end(
                         "server",
                         &path,

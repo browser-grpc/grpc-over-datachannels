@@ -1017,6 +1017,10 @@ pub struct Server {
 }
 
 impl Server {
+    pub fn set_monitor(&self, monitor: Option<crate::endpoint::RpcMonitor>) {
+        self.ep.set_monitor(monitor);
+    }
+
     pub fn from_endpoint(ep: Arc<Endpoint>) -> Self {
         Self { ep }
     }

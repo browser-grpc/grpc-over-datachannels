@@ -41,7 +41,24 @@ async function firstRequest(requests) {
   return first.value;
 }
 
+let nextMonitorId = 0;
+
 export class Server {
+  // A per-call completion callback keeps concurrent streams independent.
+  monitor = null;
+
+  /** Send one event per line to a dedicated sidecar stream. */
+  monitorTo(emit) {
+    this.monitor = (path) => {
+      const id = ++nextMonitorId;
+      emit(`begin ${id} ${path}\n`);
+      return (status, span) => {
+        const ids = span ? ` ${span.traceId} ${span.spanId}` : "";
+        emit(`end ${id} ${status}${ids}\n`);
+      };
+    };
+  }
+
   #methods = new Map();
   #authVerifier = null;
   #authScopes = {};
@@ -208,6 +225,8 @@ export class Server {
       setHeaders: (md) => Object.assign(responseHeaders, md),
       setTrailers: (md) => Object.assign(responseTrailers, md),
     };
+    let finish;
+    try { finish = this.monitor?.(path); } catch { /* optional observer */ }
     const traceCtx = traceStart("server", path, parseTraceparent(metadata.traceparent));
     ctx.traceContext = traceCtx;
     let traceStatus = "OK";
@@ -225,6 +244,10 @@ export class Server {
       if (e instanceof StatusError) e.trailers = { ...responseTrailers, ...(e.trailers ?? {}) };
       throw e;
     } finally {
+      try {
+        if (finish) finish(traceStatus, traceCtx?.sampled
+          ? { traceId: traceCtx.traceId, spanId: traceCtx.spanId } : null);
+      } catch { /* optional observer */ }
       traceEnd("server", path, traceCtx, traceStatus);
     }
   }

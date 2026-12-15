@@ -92,6 +92,8 @@ class ServiceDesc
 /** Dispatches inbound calls to registered methods. */
 class Server
 {
+    public ?\Closure $monitor = null;
+
     public const KIND_UNARY = "unary";
     public const KIND_SERVER_STREAMING = "server-streaming";
     public const KIND_CLIENT_STREAMING = "client-streaming";
@@ -179,6 +181,8 @@ class Server
             $useStruct = true;
         }
         $ctx->structCodec = $useStruct;
+        $finish = null;
+        try { if ($this->monitor !== null) $finish = ($this->monitor)($headers->path); } catch (\Throwable $ignored) {}
         $traceCtx = Status::traceStart("server", $headers->path, Status::parseTraceparent($headers->metadata["traceparent"] ?? null));
         $ctx->traceContext = $traceCtx;
         $result = null;
@@ -187,6 +191,7 @@ class Server
         } catch (\Throwable $e) {
             $result = Status::toStatus($e);
         }
+        try { if ($finish !== null) $finish($result === null ? "OK" : Status::name($result->statusCode)); } catch (\Throwable $ignored) {}
         Status::traceEnd("server", $headers->path, $traceCtx, $result === null ? "OK" : Status::name($result->statusCode));
         return $result;
     }

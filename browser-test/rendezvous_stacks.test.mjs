@@ -6,6 +6,8 @@
 // signaling exchange — mirroring rendezvous.test.mjs (which
 // covers the JS stack).
 
+import { fakeStunServer } from "./rendezvous_fixture.mjs";
+import { networkInterfaces } from "node:os";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -27,11 +29,18 @@ async function buildRustServer() {
   return join(ROOT, "rust", "target", "debug", "examples", "rendezvous_echo");
 }
 
-async function runStack(stackName, bin) {
-  const proc = spawn(bin, [], { stdio: ["ignore", "pipe", "inherit"] });
+async function runStack(stackName, bin, extraEnv = {}) {
+  const proc = spawn(bin, [], { env: { ...process.env, ...extraEnv }, stdio: ["ignore", "pipe", "inherit"] });
   try {
     const descriptor = JSON.parse(await firstStdoutLine(proc));
-    console.log(`${stackName} rendezvous descriptor:`, descriptor);
+    if (extraEnv.RENDEZVOUS_STUN) {
+      assert.equal(descriptor.candidates[0].type, "srflx");
+      // Force the browser to use the discovered candidate. The first
+      // host is deliberately unusable, including for legacy browsers.
+      descriptor.candidates.unshift({host:"127.0.0.1", port:9, type:"host"});
+      descriptor.host = "127.0.0.1";
+      descriptor.port = 9;
+    }
 
     const server = createServer(async (req, res) => {
       if (req.url === "/rendezvous.json") {
@@ -91,5 +100,13 @@ async function runBrowser(name, engine, pageUrl, stackName) {
 }
 
 await runStack("go", buildGoServer());
-await runStack("rust", await buildRustServer());
+const rust = await buildRustServer();
+await runStack("rust", rust);
+const address = Object.values(networkInterfaces()).flat().find(i => !i.internal && i.family === "IPv4")?.address;
+const fixture = await fakeStunServer(address ?? "127.0.0.1");
+try {
+  await runStack("rust-stun", rust, { RENDEZVOUS_STUN: fixture.server });
+} finally {
+  fixture.close();
+}
 console.log("rendezvous stacks browser test passed");

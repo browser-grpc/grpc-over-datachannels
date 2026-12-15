@@ -1146,6 +1146,8 @@ typedef struct {
 } server_service_entry;
 
 struct grpcdc_server {
+    grpcdc_monitor_fn monitor;
+    void *monitor_ctx;
     bool struct_codec;
     server_service_entry *services;
     size_t service_count;
@@ -1443,6 +1445,11 @@ grpcdc_server *grpcdc_server_new(void) {
     return (grpcdc_server *)calloc(1, sizeof(grpcdc_server));
 }
 
+void grpcdc_server_set_monitor(grpcdc_server *srv, grpcdc_monitor_fn monitor, void *ctx) {
+    srv->monitor = monitor;
+    srv->monitor_ctx = ctx;
+}
+
 void grpcdc_server_set_struct_codec(grpcdc_server *srv, bool enabled) {
     srv->struct_codec = enabled;
 }
@@ -1510,6 +1517,7 @@ grpcdc_trace_context grpcdc_server_stream_trace_context(grpcdc_server_stream *s)
 }
 
 static void server_dispatch(grpcdc_server *srv, server_stream_state *ss) {
+    if (srv->monitor) srv->monitor(srv->monitor_ctx, ss, ss->path, NULL);
     grpcdc_trace_context trace = grpcdc_trace_start(
         "server", ss->path ? ss->path : "",
         md_find(ss->metadata, ss->metadata_count, "traceparent"));
@@ -1603,6 +1611,7 @@ static void server_dispatch(grpcdc_server *srv, server_stream_state *ss) {
     }
     g_current_struct_codec = false;
     memset(&g_current_trace, 0, sizeof(g_current_trace));
+    if (srv->monitor) srv->monitor(srv->monitor_ctx, ss, ss->path, grpcdc_status_name(st.code));
     grpcdc_trace_end("server", ss->path ? ss->path : "", &trace,
                      grpcdc_status_name(st.code));
     server_send_trailers(ss, st);

@@ -182,3 +182,14 @@ test("rendezvous auth: under-scoped token fails PERMISSION_DENIED (7)", async ()
     return true;
   });
 });
+
+test("rendezvous emits multiple candidates and rejects malformed lines", () => {
+  const host = { host: "10.0.0.2", port: 4200, type: "host" };
+  const mapped = { host: "2001:db8::1", port: 65000, type: "srflx" };
+  const offer = synthesizeRendezvousOffer({ ...host, candidates: [host, mapped] });
+  assert.equal(offer.match(/a=candidate:/g).length, 2);
+  assert.match(offer, /2001:db8::1 65000 typ srflx/);
+  for (const patch of [{ port: 0 }, { port: 65536 }, { host: "1\r\na=foo" }, { type: "bad" }]) {
+    assert.throws(() => synthesizeRendezvousOffer({ ...host, candidates: [{ ...mapped, ...patch }] }));
+  }
+});

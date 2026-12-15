@@ -6,6 +6,8 @@ import java.io.EOFException
 
 /** Server: dispatches inbound calls to registered methods. */
 class Server {
+  var monitor: String => (String => Unit) = null
+
   import Server.{Method, ServerSink, ServiceDesc}
 
   /** Reads request messages of one inbound call. */
@@ -96,6 +98,7 @@ class Server {
       useStruct = true
     }
     ctx.structCodec = useStruct
+    val finish = try { if (monitor == null) null else monitor(headers.path) } catch { case _: Exception => null }
     val traceCtx = Tracing.traceStart("server", headers.path, Tracing.parseTraceparent(headers.metadata.getOrElse("traceparent", null)))
     ctx.traceContext = traceCtx
     var result: StatusException = null
@@ -104,6 +107,7 @@ class Server {
     } catch {
       case e: Exception => result = StatusException.toStatus(e)
     }
+    try { if (finish != null) finish(if (result == null) "OK" else Wire.statusName(result.code)) } catch { case _: Exception => () }
     Tracing.traceEnd("server", headers.path, traceCtx, if (result == null) "OK" else Wire.statusName(result.code))
     result
   }

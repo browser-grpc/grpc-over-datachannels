@@ -35,7 +35,7 @@ class TestTracing(unittest.TestCase):
         self.recorder = Recorder()
         grpcdc.set_tracer(self.recorder)
         a, b = grpcdc.memory_transport_pair()
-        server = grpcdc.Server()
+        server = self.server = grpcdc.Server()
         echo_grpc_dc.register_echo_server(server, EchoService())
         server.serve_transport(b)
         self.client = echo_grpc_dc.EchoClient(grpcdc.Channel(a))
@@ -62,6 +62,16 @@ class TestTracing(unittest.TestCase):
         self.assertIsNone(parse_traceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1"))
         self.assertEqual(parse_traceparent("01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra")[2], False)
         self.assertEqual(parse_traceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03")[2], True)
+
+    def test_monitor_without_tracing(self):
+        grpcdc.set_tracer(None)
+        lines = []
+        self.server.monitor_to(lines.append)
+        self.client.Unary(EchoRequest(message="private argument"))
+        self.assertEqual(lines, ["begin 1 /echo.Echo/Unary\n", "end 1 OK\n"])
+        self.assertFalse(self.recorder.starts)
+        self.server.monitor = lambda path: 1 / 0
+        self.assertEqual(self.client.Unary(EchoRequest(message="hi")).message, "echo: hi")
 
     def test_unary_propagates_one_trace(self):
         resp = self.client.Unary(EchoRequest(message="hello"))

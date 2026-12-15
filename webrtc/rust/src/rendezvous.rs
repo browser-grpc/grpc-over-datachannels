@@ -22,6 +22,10 @@
 //! DcEndpoint is delivered to on_endpoint like any other
 //! peer's.
 
+#[path = "discovery.rs"]
+mod discovery;
+pub use discovery::{DiscoveryOptions, DiscoverySnapshot};
+
 use crate::endpoint::DcEndpoint;
 use crate::ice::Candidate;
 use crate::peer::{DatagramIo, Peer, PeerConfig};
@@ -121,6 +125,7 @@ struct RvInner {
     on_endpoint: Box<dyn Fn(DcEndpoint) + Send + Sync>,
     on_error: Box<dyn Fn(io::Error) + Send + Sync>,
     closed: AtomicBool,
+    discovery: Mutex<Option<discovery::Discovery>>,
 }
 
 /// One fixed rendezvous endpoint: a single UDP socket
@@ -210,6 +215,7 @@ impl RendezvousListener {
             on_endpoint: options.on_endpoint,
             on_error: options.on_error,
             closed: AtomicBool::new(false),
+            discovery: Mutex::new(None),
             socket,
         });
         let reader = inner.clone();
@@ -217,7 +223,9 @@ impl RendezvousListener {
             if reader.closed.load(Ordering::SeqCst) {
                 return;
             }
-            let _ = reader.socket.set_read_timeout(Some(Duration::from_millis(200)));
+            let wait = reader.discovery.lock().unwrap().as_mut()
+                .map_or(Duration::from_millis(200), |d| d.tick(&reader.socket));
+            let _ = reader.socket.set_read_timeout(Some(wait));
             let mut buf = vec![0u8; 65536];
             match reader.socket.recv_from(&mut buf) {
                 Ok((n, src)) => {
@@ -257,6 +265,7 @@ impl RendezvousListener {
     /// endpoints; drop them to end sessions).
     pub fn close(&self) {
         self.inner.closed.store(true, Ordering::SeqCst);
+        self.inner.discovery.lock().unwrap().take();
     }
 }
 
@@ -330,6 +339,9 @@ fn spawn_session(inner: &Arc<RvInner>, src: SocketAddr, remote_ufrag: &str, firs
 fn route(inner: &Arc<RvInner>, msg: Vec<u8>, src: SocketAddr) {
     if !msg.is_empty() && msg[0] < 4 {
         if let Some(stun) = Message::decode(&msg) {
+            if inner.discovery.lock().unwrap().as_mut().is_some_and(|d| d.consume(src, &stun, &msg)) {
+                return;
+            }
             if let Some(username) = stun.attr(stun_attr::USERNAME) {
                 if let Ok(username) = std::str::from_utf8(username) {
                     if let Some((local, remote)) = username.split_once(':') {

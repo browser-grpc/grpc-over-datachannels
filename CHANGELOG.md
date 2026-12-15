@@ -3,7 +3,16 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
-## v0.53.0 — 2026-12-15
+## v0.54.0 — 2026-12-15
+
+- All 16 server runtimes now support opt-in handler monitoring. Go can host
+  the loopback dashboard directly. Other hosts can use the same dashboard,
+  metrics and live events through a sidecar.
+- Rust rendezvous listeners can discover and refresh STUN mappings before
+  the first dial. Browser clients accept multi-candidate descriptors. The
+  existing single-host form still works.
+
+## v0.53.0 — 2026-12-15 (published to GitHub/npm/PyPI/GHCR/NuGet/Maven Central/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR)
 
 - **Tracing is stable** across all 16 runtimes. Parsers reject zero IDs,
   reserved and malformed versions, and invalid flags. Clients now close

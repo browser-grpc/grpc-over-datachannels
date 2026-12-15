@@ -48,6 +48,8 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`kafka_native_test.go`](kafka_native_test.go) — Kafka end-to-end (broker legs env-gated)
 - [`kafka_streams_e2e_test.go`](kafka_streams_e2e_test.go) — Kafka end-to-end (broker legs env-gated)
 - [`kafka_streams_scenarios_generated_test.go`](kafka_streams_scenarios_generated_test.go) — Kafka end-to-end (broker legs env-gated)
+- [`monitor_test.go`](monitor_test.go) — Generated suite/example
+- [`monitor_test.go`](monitoring/monitor_test.go) — Generated suite/example
 - [`oracle_driver_generated_test.go`](oracle_driver_generated_test.go) — Official-implementation oracle, via the proxy
 - [`oracle_test.go`](oracle_test.go) — Official-implementation oracle, via the proxy
 - [`pb_messages_test.go`](pb_messages_test.go) — Generated suite/example

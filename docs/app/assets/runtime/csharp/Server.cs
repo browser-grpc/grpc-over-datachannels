@@ -5,6 +5,8 @@ namespace Grpcdc;
 /// <summary>Server: dispatches inbound calls to registered methods.</summary>
 public class Server
 {
+    public System.Func<string, System.Action<string>> Monitor;
+
     public const string KindUnary = "unary";
     public const string KindServerStreaming = "server-streaming";
     public const string KindClientStreaming = "client-streaming";
@@ -133,6 +135,8 @@ public class Server
             useStruct = true;
         }
         ctx.StructCodec = useStruct;
+        System.Action<string> finish = null;
+        try { finish = Monitor?.Invoke(headers.Path); } catch (Exception) {}
         Tracing.TraceContext traceCtx = Tracing.TraceStart("server", headers.Path,
             Tracing.ParseTraceparent(headers.Metadata.TryGetValue("traceparent", out string tp) ? tp : null));
         ctx.TraceContext = traceCtx;
@@ -145,6 +149,7 @@ public class Server
         {
             result = StatusException.ToStatus(e);
         }
+        try { finish?.Invoke(result == null ? "OK" : Wire.StatusName(result.Code)); } catch (Exception) {}
         Tracing.TraceEnd("server", headers.Path, traceCtx,
             result == null ? "OK" : Wire.StatusName(result.Code));
         return result;

@@ -117,7 +117,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => grpc_dc::rendezvous::serve_rendezvous("0.0.0.0:0", services)?,
     };
-    println!("{}", listener.descriptor(&outward_ip()).to_json());
+    if let Ok(server) = std::env::var("RENDEZVOUS_STUN") {
+        let changes = listener.start_discovery(dc_webrtc::rendezvous::DiscoveryOptions {
+            servers: vec![server],
+            ..Default::default()
+        })?;
+        changes.recv_timeout(std::time::Duration::from_secs(5))?;
+        println!("{}", listener.descriptor_json(&[], false).ok_or("no mapped candidate")?);
+    } else {
+        println!("{}", listener.descriptor(&outward_ip()).to_json());
+    }
     std::future::pending::<()>().await;
     Ok(())
 }

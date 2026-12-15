@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This repository is a **generated export** of grpc-over-datachannels v0.53.0 (source commit `2e18eff9d2fd31f7ee1ded66d152ffb4e4cdf16b`), produced by the
+This repository is a **generated export** of grpc-over-datachannels v0.54.0 (source commit `44e0be4771801702bd04923d0894d9f0f1f6b564`), produced by the
 project's code generator. It is a release snapshot, not the
 development tree.
 

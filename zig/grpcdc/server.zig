@@ -105,6 +105,7 @@ pub const ServiceDesc = struct {
 
 /// Server: dispatches inbound calls to registered methods.
 pub const Server = struct {
+    monitor: ?*const fn (*const anyopaque, []const u8, ?[]const u8) void = null,
     alloc: std.mem.Allocator,
     methods: std.StringHashMap(Method),
     endpoint: ?*Endpoint = null,
@@ -188,10 +189,12 @@ pub const Server = struct {
             use_struct = true;
         }
         mutable_ctx.struct_codec = use_struct;
+        if (self.monitor) |observe| observe(&mutable_ctx, headers.path.?, null);
         const trace_ctx = status_mod.traceStart("server", headers.path.?, status_mod.parseTraceparent(headers.metadata.get("traceparent")));
         mutable_ctx.trace_context = trace_ctx;
         var reqs = RequestStream{ .input = input, .alloc = self.alloc, .struct_codec = use_struct };
         const result = method.handler(method.ctx, &mutable_ctx, &reqs, sink);
+        if (self.monitor) |observe| observe(&mutable_ctx, headers.path.?, wire.statusName(self.alloc, result.code));
         status_mod.traceEnd("server", headers.path.?, trace_ctx, wire.statusName(self.alloc, result.code));
         return result;
     }

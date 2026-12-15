@@ -123,6 +123,7 @@ type Server struct {
 	methods      map[string]Method
 	auth         *RendezvousAuth
 	interceptors []Interceptor
+	monitor ServerMonitor
 	structCodec bool
 }
 
@@ -187,6 +188,20 @@ func (s *Server) RegisteredServices() []string {
 	return names
 }
 
+// ServerMonitor receives call and connection events independently of trace sampling.
+// Install before serving. Callbacks must be thread-safe and nonblocking.
+type ServerMonitor interface {
+	BeginRPC(method string) func(status, traceID, spanID string)
+	Peer(delta int)
+	Bytes(sent, received int)
+}
+
+func (s *Server) SetMonitor(m ServerMonitor) {
+	s.mu.Lock()
+	s.monitor = m
+	s.mu.Unlock()
+}
+
 // ServeTransport attaches the server to a transport (even stream ids).
 func (s *Server) ServeTransport(t Transport) *Endpoint {
 	ep := NewEndpoint(t, false)
@@ -197,6 +212,9 @@ func (s *Server) ServeTransport(t Transport) *Endpoint {
 // ServeEndpoint attaches the server to an existing endpoint (and
 // starts its read loop).
 func (s *Server) ServeEndpoint(ep *Endpoint) {
+	s.mu.RLock()
+	ep.monitor = s.monitor
+	s.mu.RUnlock()
 	ep.SetDispatcher(s.dispatch)
 	ep.Start()
 }
@@ -323,10 +341,24 @@ func (s *Server) dispatch(ctx context.Context, headers Headers, in *streamInput,
 		ctx = context.WithValue(ctx, structCodecCtxKey{}, true)
 	}
 	ctx = context.WithValue(ctx, callStateKey{}, sink)
+	s.mu.RLock()
+	monitor := s.monitor
+	s.mu.RUnlock()
 	traceCtx := traceStart("server", *headers.Path, ParseTraceparent(headers.Metadata["traceparent"]))
+	status := "INTERNAL"
+	if monitor != nil {
+		finish := monitor.BeginRPC(*headers.Path)
+		defer func() {
+			if traceCtx != nil && traceCtx.Sampled {
+				finish(status, traceCtx.TraceID, traceCtx.SpanID)
+			} else {
+				finish(status, "", "")
+			}
+		}()
+	}
 	ctx = ContextWithTraceContext(ctx, traceCtx)
 	err := method.Handler(ctx, &RequestStream{in: in, structCodec: useStruct}, sinkAdapter{sink: sink})
-	status := "OK"
+	status = "OK"
 	if err != nil {
 		status = Status(err).Code.Name()
 	}

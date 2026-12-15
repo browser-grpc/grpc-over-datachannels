@@ -144,6 +144,7 @@ func (s *responseSink) sendTrailers(status *StatusError) error {
 type Endpoint struct {
 	transport  Transport
 	dispatcher Dispatcher
+	monitor ServerMonitor
 	nextID     uint32
 
 	sendMu   sync.Mutex
@@ -178,7 +179,9 @@ func (ep *Endpoint) SetDispatcher(d Dispatcher) { ep.dispatcher = d }
 func (ep *Endpoint) SendFrame(frame []byte) error {
 	ep.sendMu.Lock()
 	defer ep.sendMu.Unlock()
-	return ep.transport.Send(frame)
+	err := ep.transport.Send(frame)
+	if err == nil && ep.monitor != nil { ep.monitor.Bytes(len(frame), 0) }
+	return err
 }
 
 func (ep *Endpoint) openStream() (uint32, *streamInput) {
@@ -240,6 +243,10 @@ func (ep *Endpoint) failAll() {
 }
 
 func (ep *Endpoint) readLoop() {
+	if ep.monitor != nil {
+		ep.monitor.Peer(1)
+		defer ep.monitor.Peer(-1)
+	}
 	for {
 		data, err := ep.transport.Recv()
 		if err != nil {
@@ -251,6 +258,7 @@ func (ep *Endpoint) readLoop() {
 			return
 		default:
 		}
+		if ep.monitor != nil { ep.monitor.Bytes(0, len(data)) }
 		ep.onBytes(data)
 	}
 }

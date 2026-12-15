@@ -260,11 +260,8 @@ pub fn fingerprint_ok(raw: &[u8]) -> bool {
         return false;
     }
     let expected = u32::from_be_bytes(raw[fp_pos + 4..fp_pos + 8].try_into().unwrap());
-    // CRC input: everything before the FP attribute, with the header
-    // length adjusted to exclude the FP attribute itself.
-    let mut input = raw[..fp_pos].to_vec();
-    input[2..4].copy_from_slice(&((fp_pos - 20) as u16).to_be_bytes());
-    crc32(&input) ^ 0x5354_554E == expected
+    // The header length covers the fingerprint itself, just as in encode.
+    raw[fp_pos + 2..fp_pos + 4] == [0, 4] && crc32(&raw[..fp_pos]) ^ 0x5354_554E == expected
 }
 
 pub fn binding_success(request: &Message, peer_addr: &SocketAddr, key: &[u8]) -> Vec<u8> {

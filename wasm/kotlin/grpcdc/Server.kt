@@ -5,6 +5,8 @@ package grpcdc
 
 /** Server: dispatches inbound calls to registered methods. */
 class Server {
+    var monitor: ((String) -> (String) -> Unit)? = null
+
     /** Reads request messages of one inbound call. */
     class RequestStream(private val input: Endpoint.StreamInput, private val structCodec: Boolean = false) {
         /** Next request payload; EOFException at half-close. */
@@ -103,6 +105,7 @@ class Server {
             useStruct = true
         }
         ctx.structCodec = useStruct
+        val finish = try { monitor?.invoke(headers.path ?: "") } catch (_: Exception) { null }
         val traceCtx = Tracing.traceStart("server", headers.path ?: "", Tracing.parseTraceparent(headers.metadata["traceparent"]))
         ctx.traceContext = traceCtx
         var result: StatusException? = null
@@ -111,6 +114,7 @@ class Server {
         } catch (e: Exception) {
             result = StatusException.toStatus(e)
         }
+        try { finish?.invoke(if (result == null) "OK" else Wire.statusName(result.code)) } catch (_: Exception) {}
         Tracing.traceEnd("server", headers.path ?: "", traceCtx, if (result == null) "OK" else Wire.statusName(result.code))
         return result
     }

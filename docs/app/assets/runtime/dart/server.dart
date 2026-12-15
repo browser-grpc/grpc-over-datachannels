@@ -71,6 +71,8 @@ class ServiceDesc {
 
 /// Server: dispatches inbound calls to registered methods.
 class Server {
+  void Function(String) Function(String)? monitor;
+
   static const String kindUnary = 'unary';
   static const String kindServerStreaming = 'server-streaming';
   static const String kindClientStreaming = 'client-streaming';
@@ -143,6 +145,8 @@ class Server {
       useStruct = true;
     }
     ctx.structCodec = useStruct;
+    void Function(String)? finish;
+    try { finish = monitor?.call(headers.path ?? ''); } catch (_) {}
     final traceCtx = traceStart('server', headers.path ?? '',
         parseTraceparent(headers.metadata['traceparent']));
     ctx.traceContext = traceCtx;
@@ -152,6 +156,7 @@ class Server {
     } catch (e) {
       result = StatusException.toStatus(e);
     }
+    try { finish?.call(result == null ? 'OK' : Wire.statusName(result.code)); } catch (_) {}
     traceEnd('server', headers.path ?? '', traceCtx,
         result == null ? 'OK' : Wire.statusName(result.code));
     return result;
