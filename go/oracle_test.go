@@ -75,7 +75,11 @@ func startJavaServer(t *testing.T, port int) {
 	if err := cmd.Start(); err != nil {
 		skipOraclef(t, "cannot start java oracle server: %v", err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	done := cmdDone(cmd)
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-done
+	})
 	buf := make([]byte, 4096)
 	ready := make(chan struct{})
 	go func() {
@@ -89,8 +93,17 @@ func startJavaServer(t *testing.T, port int) {
 	}()
 	select {
 	case <-ready:
-	case <-cmdDone(cmd):
+	case <-done:
 		t.Fatal("java oracle server exited during startup")
+	}
+}
+
+// stopFixture reaps the child and closes any pipes owned by exec.Cmd.
+// A failed Start may leave Process unset.
+func stopFixture(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 	}
 }
 
@@ -132,7 +145,7 @@ func TestOracleGoClientCallsOfficialServer(t *testing.T) {
 	if err := bridge.Start(); err != nil {
 		skipOraclef(t, "cannot start bridge: %v", err)
 	}
-	t.Cleanup(func() { _ = bridge.Process.Kill() })
+	t.Cleanup(func() { stopFixture(bridge) })
 
 	client := echo.NewEchoClient(grpcdc.NewChannel(echo.NewStdioTransport(bridgeIn, bridgeOut)))
 	runOracleScenarios(t, client) // generated driver (oracle-gen.rkt)
@@ -151,7 +164,7 @@ func TestOracleOfficialClientCallsGoServer(t *testing.T) {
 	if err := bridge.Start(); err != nil {
 		skipOraclef(t, "cannot start bridge: %v", err)
 	}
-	t.Cleanup(func() { _ = bridge.Process.Kill() })
+	t.Cleanup(func() { stopFixture(bridge) })
 
 	runJavaClient(t, port)
 }

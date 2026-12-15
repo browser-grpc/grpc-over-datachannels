@@ -67,6 +67,19 @@ function setup(tracer, serviceHandlers = handlers()) {
   return new EchoClient(new Channel(a));
 }
 
+import { parseTraceparent } from "../src/codec.js";
+
+test("traceparent validation and sampling", () => {
+  assert.equal(parseTraceparent("ff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"), null);
+  assert.equal(parseTraceparent("00-00000000000000000000000000000000-bbbbbbbbbbbbbbbb-01"), null);
+  assert.equal(parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0000000000000000-01"), null);
+  assert.equal(parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01-extra"), null);
+  assert.equal(parseTraceparent("00-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-bbbbbbbbbbbbbbbb-01"), null);
+  assert.equal(parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1"), null);
+  assert.equal(parseTraceparent("01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra").sampled, false);
+  assert.equal(parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03").sampled, true);
+});
+
 test("unary propagates one parented trace", async () => {
   const rec = recorder();
   const client = setup(rec.tracer);
@@ -303,4 +316,24 @@ test("not-sampled parent is honored and propagated", async () => {
   assert.deepEqual(rec.ends, []);
   assert.ok(seen.traceparent.startsWith(`00-${traceId}-`));
   assert.ok(seen.traceparent.endsWith("-00"));
+});
+
+test("client spans end once on local abort or deadline", async () => {
+  const rec = recorder();
+  const [a, b] = memoryDataChannelPair();
+  setTracer(rec.tracer);
+  try {
+    const client = new EchoClient(new Channel(a));
+    const controller = new AbortController();
+    b.addEventListener("message", () => controller.abort(), { once: true });
+    await assert.rejects(client.unary(new EchoRequest(), { signal: controller.signal }),
+      { code: StatusCode.CANCELLED });
+    await assert.rejects(client.unary(new EchoRequest(), { timeout: 30 }),
+      { code: StatusCode.DEADLINE_EXCEEDED });
+    assert.deepEqual(rec.ends.map(e => e.status), ["CANCELLED", "DEADLINE_EXCEEDED"]);
+    assert.deepEqual(rec.ends.map(e => e.spanId), rec.starts.map(e => e.spanId));
+  } finally {
+    a.close();
+    setTracer(null);
+  }
 });

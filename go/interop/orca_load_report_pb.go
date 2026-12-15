@@ -85,6 +85,9 @@ func (r *OrcaLoadReportPbReader) varint() (uint64, error) {
 		}
 		b := r.buf[r.pos]
 		r.pos++
+		if shift == 63 && b > 1 {
+			return 0, errors.New("varint overflow")
+		}
 		result |= uint64(b&0x7f) << shift
 		if b&0x80 == 0 {
 			return result, nil
@@ -97,7 +100,7 @@ func (r *OrcaLoadReportPbReader) varint() (uint64, error) {
 }
 
 func (r *OrcaLoadReportPbReader) take(n int) ([]byte, error) {
-	if r.pos+n > len(r.buf) {
+	if n < 0 || n > len(r.buf)-r.pos {
 		return nil, errors.New("truncated field")
 	}
 	v := r.buf[r.pos : r.pos+n]
@@ -107,37 +110,43 @@ func (r *OrcaLoadReportPbReader) take(n int) ([]byte, error) {
 
 // field returns (number, value, done, error); value is uint64 for
 // varints and []byte for length-delimited/fixed fields.
-func (r *OrcaLoadReportPbReader) field() (int, int, any, []byte, bool, error) {
+type OrcaLoadReportPbValue struct {
+	integer uint64
+	data    []byte
+}
+
+func (r *OrcaLoadReportPbReader) field() (int, int, OrcaLoadReportPbValue, []byte, bool, error) {
+	var value OrcaLoadReportPbValue
 	if r.pos >= len(r.buf) {
-		return 0, 0, nil, nil, true, nil
+		return 0, 0, value, nil, true, nil
 	}
 	start := r.pos
 	tag, err := r.varint()
 	if err != nil {
-		return 0, 0, nil, nil, false, err
+		return 0, 0, value, nil, false, err
 	}
 	num := int(tag >> 3)
 	wire := int(tag & 7)
 	switch wire {
 	case 0:
-		v, err := r.varint()
-		return num, wire, v, r.buf[start:r.pos], false, err
+		value.integer, err = r.varint()
 	case 2:
-		n, err := r.varint()
-		if err != nil {
-			return 0, 0, nil, nil, false, err
+		var n uint64
+		n, err = r.varint()
+		if err == nil {
+			if n > uint64(len(r.buf)-r.pos) {
+				return 0, 0, value, nil, false, errors.New("truncated field")
+			}
+			value.data, err = r.take(int(n))
 		}
-		v, err := r.take(int(n))
-		return num, wire, v, r.buf[start:r.pos], false, err
 	case 1:
-		v, err := r.take(8)
-		return num, wire, v, r.buf[start:r.pos], false, err
+		value.data, err = r.take(8)
 	case 5:
-		v, err := r.take(4)
-		return num, wire, v, r.buf[start:r.pos], false, err
+		value.data, err = r.take(4)
 	default:
-		return 0, 0, nil, nil, false, errors.New("bad wire type")
+		err = errors.New("bad wire type")
 	}
+	return num, wire, value, r.buf[start:r.pos], false, err
 }
 
 func encodeOrcaLoadReport_RequestCostEntry(key string, value float64) []byte {
@@ -155,7 +164,7 @@ func decodeOrcaLoadReport_RequestCostEntry(data []byte) (string, float64, error)
 	var value float64
 	r := &OrcaLoadReportPbReader{buf: data}
 	for {
-		num, _, value0, _, done, err := r.field()
+		num, wire, value0, _, done, err := r.field()
 		if err != nil {
 			return key, value, err
 		}
@@ -164,11 +173,15 @@ func decodeOrcaLoadReport_RequestCostEntry(data []byte) (string, float64, error)
 		}
 		switch num {
 		case 1:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
 				key = string(b)
 			}
 		case 2:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
+				if len(b) != 8 {
+					err := errors.New("invalid fixed field length")
+					return key, value, err
+				}
 				value = OrcaLoadReportPbFloat64FromBits(binary.LittleEndian.Uint64(b))
 			}
 		}
@@ -190,7 +203,7 @@ func decodeOrcaLoadReport_UtilizationEntry(data []byte) (string, float64, error)
 	var value float64
 	r := &OrcaLoadReportPbReader{buf: data}
 	for {
-		num, _, value0, _, done, err := r.field()
+		num, wire, value0, _, done, err := r.field()
 		if err != nil {
 			return key, value, err
 		}
@@ -199,11 +212,15 @@ func decodeOrcaLoadReport_UtilizationEntry(data []byte) (string, float64, error)
 		}
 		switch num {
 		case 1:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
 				key = string(b)
 			}
 		case 2:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
+				if len(b) != 8 {
+					err := errors.New("invalid fixed field length")
+					return key, value, err
+				}
 				value = OrcaLoadReportPbFloat64FromBits(binary.LittleEndian.Uint64(b))
 			}
 		}
@@ -267,7 +284,7 @@ func (m *OrcaLoadReport) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &OrcaLoadReportPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -276,19 +293,31 @@ func (m *OrcaLoadReport) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
+				if len(b) != 8 {
+					err := errors.New("invalid fixed field length")
+					return err
+				}
 				m.CpuUtilization = OrcaLoadReportPbFloat64FromBits(binary.LittleEndian.Uint64(b))
 			}
 		case 2:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
+				if len(b) != 8 {
+					err := errors.New("invalid fixed field length")
+					return err
+				}
 				m.MemUtilization = OrcaLoadReportPbFloat64FromBits(binary.LittleEndian.Uint64(b))
 			}
 		case 3:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
+				if len(b) != 8 {
+					err := errors.New("invalid fixed field length")
+					return err
+				}
 				m.RpsFractional = OrcaLoadReportPbFloat64FromBits(binary.LittleEndian.Uint64(b))
 			}
 		case 4:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				k, val, err := decodeOrcaLoadReport_RequestCostEntry(b)
 				if err != nil {
 					return err
@@ -299,7 +328,7 @@ func (m *OrcaLoadReport) UnmarshalDC(data []byte) error {
 				m.RequestCost[k] = val
 			}
 		case 5:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				k, val, err := decodeOrcaLoadReport_UtilizationEntry(b)
 				if err != nil {
 					return err

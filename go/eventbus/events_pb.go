@@ -84,6 +84,9 @@ func (r *EventsPbReader) varint() (uint64, error) {
 		}
 		b := r.buf[r.pos]
 		r.pos++
+		if shift == 63 && b > 1 {
+			return 0, errors.New("varint overflow")
+		}
 		result |= uint64(b&0x7f) << shift
 		if b&0x80 == 0 {
 			return result, nil
@@ -96,7 +99,7 @@ func (r *EventsPbReader) varint() (uint64, error) {
 }
 
 func (r *EventsPbReader) take(n int) ([]byte, error) {
-	if r.pos+n > len(r.buf) {
+	if n < 0 || n > len(r.buf)-r.pos {
 		return nil, errors.New("truncated field")
 	}
 	v := r.buf[r.pos : r.pos+n]
@@ -106,37 +109,43 @@ func (r *EventsPbReader) take(n int) ([]byte, error) {
 
 // field returns (number, value, done, error); value is uint64 for
 // varints and []byte for length-delimited/fixed fields.
-func (r *EventsPbReader) field() (int, int, any, []byte, bool, error) {
+type EventsPbValue struct {
+	integer uint64
+	data    []byte
+}
+
+func (r *EventsPbReader) field() (int, int, EventsPbValue, []byte, bool, error) {
+	var value EventsPbValue
 	if r.pos >= len(r.buf) {
-		return 0, 0, nil, nil, true, nil
+		return 0, 0, value, nil, true, nil
 	}
 	start := r.pos
 	tag, err := r.varint()
 	if err != nil {
-		return 0, 0, nil, nil, false, err
+		return 0, 0, value, nil, false, err
 	}
 	num := int(tag >> 3)
 	wire := int(tag & 7)
 	switch wire {
 	case 0:
-		v, err := r.varint()
-		return num, wire, v, r.buf[start:r.pos], false, err
+		value.integer, err = r.varint()
 	case 2:
-		n, err := r.varint()
-		if err != nil {
-			return 0, 0, nil, nil, false, err
+		var n uint64
+		n, err = r.varint()
+		if err == nil {
+			if n > uint64(len(r.buf)-r.pos) {
+				return 0, 0, value, nil, false, errors.New("truncated field")
+			}
+			value.data, err = r.take(int(n))
 		}
-		v, err := r.take(int(n))
-		return num, wire, v, r.buf[start:r.pos], false, err
 	case 1:
-		v, err := r.take(8)
-		return num, wire, v, r.buf[start:r.pos], false, err
+		value.data, err = r.take(8)
 	case 5:
-		v, err := r.take(4)
-		return num, wire, v, r.buf[start:r.pos], false, err
+		value.data, err = r.take(4)
 	default:
-		return 0, 0, nil, nil, false, errors.New("bad wire type")
+		err = errors.New("bad wire type")
 	}
+	return num, wire, value, r.buf[start:r.pos], false, err
 }
 
 type Tag int32
@@ -203,7 +212,7 @@ func (m *TagValue) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &EventsPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -212,7 +221,7 @@ func (m *TagValue) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.Tag = Tag(int32(v))
 			}
 		case 2:
@@ -220,7 +229,7 @@ func (m *TagValue) UnmarshalDC(data []byte) error {
 			m.DoubleValue = 0
 			m.BoolValue = false
 			m.EnumValue = 0
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				m.StringValue = string(b)
 			}
 		case 3:
@@ -228,7 +237,7 @@ func (m *TagValue) UnmarshalDC(data []byte) error {
 			m.DoubleValue = 0
 			m.BoolValue = false
 			m.EnumValue = 0
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.IntValue = int64(v)
 			}
 		case 4:
@@ -236,7 +245,11 @@ func (m *TagValue) UnmarshalDC(data []byte) error {
 			m.IntValue = 0
 			m.BoolValue = false
 			m.EnumValue = 0
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
+				if len(b) != 8 {
+					err := errors.New("invalid fixed field length")
+					return err
+				}
 				m.DoubleValue = EventsPbFloat64FromBits(binary.LittleEndian.Uint64(b))
 			}
 		case 5:
@@ -244,7 +257,7 @@ func (m *TagValue) UnmarshalDC(data []byte) error {
 			m.IntValue = 0
 			m.DoubleValue = 0
 			m.EnumValue = 0
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.BoolValue = v != 0
 			}
 		case 6:
@@ -252,7 +265,7 @@ func (m *TagValue) UnmarshalDC(data []byte) error {
 			m.IntValue = 0
 			m.DoubleValue = 0
 			m.BoolValue = false
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.EnumValue = int32(v)
 			}
 		default:
@@ -291,7 +304,7 @@ func (m *PublishRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &EventsPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -300,7 +313,7 @@ func (m *PublishRequest) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				var tmpv *TagValue
 				tmp1 := new(TagValue)
 				if err := tmp1.UnmarshalDC(b); err != nil {
@@ -310,11 +323,11 @@ func (m *PublishRequest) UnmarshalDC(data []byte) error {
 				m.Tags = append(m.Tags, tmpv)
 			}
 		case 2:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				m.Payload = b
 			}
 		case 3:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				m.PublisherId = string(b)
 			}
 		default:
@@ -348,7 +361,7 @@ func (m *PublishReply) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &EventsPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -357,7 +370,7 @@ func (m *PublishReply) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.Seq = v
 			}
 		default:
@@ -390,7 +403,7 @@ func (m *SubscribeRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &EventsPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -399,7 +412,7 @@ func (m *SubscribeRequest) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				var tmpv *TagValue
 				tmp1 := new(TagValue)
 				if err := tmp1.UnmarshalDC(b); err != nil {
@@ -454,7 +467,7 @@ func (m *Event) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &EventsPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -463,7 +476,7 @@ func (m *Event) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				var tmpv *TagValue
 				tmp1 := new(TagValue)
 				if err := tmp1.UnmarshalDC(b); err != nil {
@@ -473,19 +486,19 @@ func (m *Event) UnmarshalDC(data []byte) error {
 				m.Tags = append(m.Tags, tmpv)
 			}
 		case 2:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				m.Payload = b
 			}
 		case 3:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.Seq = v
 			}
 		case 4:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				m.PublisherId = string(b)
 			}
 		case 5:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.TimestampUnixMs = int64(v)
 			}
 		default:

@@ -53,6 +53,7 @@ class ClientStream {
       return;
     }
     _terminated = true;
+    endTrace("CANCELLED");
     _endpoint.cancelStream(streamId);
   }
 
@@ -71,6 +72,7 @@ class ClientStream {
               .timeout(deadline!.difference(DateTime.now()));
         } on TimeoutException {
           _terminated = true;
+          endTrace("DEADLINE_EXCEEDED");
           _endpoint.cancelStream(streamId);
           throw StatusException(
               Wire.codeDeadlineExceeded, 'deadline exceeded');
@@ -80,6 +82,7 @@ class ClientStream {
       }
       if (event == null) {
         _terminated = true;
+        endTrace("UNAVAILABLE");
         throw StatusException(Wire.codeUnavailable, 'data channel closed');
       }
       switch (event.kind) {

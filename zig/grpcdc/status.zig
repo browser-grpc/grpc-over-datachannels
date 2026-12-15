@@ -61,7 +61,7 @@ pub fn RecvResult(comptime T: type) type {
     };
 }
 
-// --- Homegrown tracing (beta) (W3C traceparent propagation) -------------
+// --- Homegrown tracing (W3C traceparent propagation) -------------
 // Dormant until setTracer registers an observer. Generated code
 // stays dependency-free: sampling and export are the app's problem.
 
@@ -163,10 +163,13 @@ fn traceNowMs() i64 {
 pub fn parseTraceparent(value: ?[]const u8) ?Parent {
     const v = value orelse return null;
     var it = std.mem.splitScalar(u8, v, '-');
-    _ = it.next() orelse return null;
+    const version = it.next() orelse return null;
     const trace_id = it.next() orelse return null;
     const span_id = it.next() orelse return null;
     const flags = it.next() orelse return null;
+    if (version.len != 2 or !isHex(version) or std.mem.eql(u8, version, "ff")) return null;
+    if (std.mem.eql(u8, version, "00") and it.next() != null) return null;
+    if (std.mem.allEqual(u8, trace_id, '0') or std.mem.allEqual(u8, span_id, '0')) return null;
     if (trace_id.len != 32 or span_id.len != 16) return null;
     if (!isHex(trace_id) or !isHex(span_id)) return null;
     if (flags.len != 2 or !isHex(flags)) return null;

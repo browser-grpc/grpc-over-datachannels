@@ -283,15 +283,18 @@ public final class Endpoint {
 
     /// Abort one stream: RST out; a pending Recv wakes with CANCELLED.
     public func CancelStream(_ id: UInt32) {
+        ResetStream(id, StatusException(Wire.CodeCancelled, "call cancelled"))
+    }
+
+    private func ResetStream(_ id: UInt32, _ status: StatusException) {
         streamsLock.lock()
         let input = streams.removeValue(forKey: id)
         streamsLock.unlock()
-        if let input {
-            input.Put(StreamEvent(kind: .rst, status: StatusException(Wire.CodeCancelled, "call cancelled")))
-            input.Close()
-        }
+        guard let input else { return }
+        input.Put(StreamEvent(kind: .rst, status: status))
+        input.Close()
         try? SendFrame(Codec.StatusFrame(Wire.FrameRst, id,
-                                         StatusException(Wire.CodeCancelled, "call cancelled")))
+                                         status))
     }
 
     private func Stream(_ id: UInt32) -> StreamInput? {
@@ -348,6 +351,9 @@ public final class Endpoint {
         do {
             frame = try Codec.DecodeFrame(data)
         } catch {
+            if let status = error as? StatusException, status.code == Wire.CodeResourceExhausted {
+                ResetStream(Codec.GetU32(data, 1), status)
+            }
             return  // malformed frame: drop, keep the channel up
         }
         let frameType = frame.type

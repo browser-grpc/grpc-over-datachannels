@@ -14,6 +14,7 @@ import (
 
 // DcTransport carries grpcdc frames over one WebRTC DataChannel.
 type DcTransport struct {
+	owner   *dcwebrtc.DcEndpoint
 	channel *dcwebrtc.DataChannel
 	inbox   chan []byte
 }
@@ -25,9 +26,29 @@ func NewDcTransport(channel *dcwebrtc.DataChannel) *DcTransport {
 	channel.OnMessage(func(data []byte, isText bool) {
 		cp := make([]byte, len(data))
 		copy(cp, data)
-		transport.inbox <- cp
+		select {
+		case transport.inbox <- cp:
+		case <-channel.Done():
+		}
 	})
 	return transport
+}
+
+// Close releases the dedicated association for Direct transports.
+// Wrapping an existing channel leaves its sibling channels running.
+func (t *DcTransport) Close() error {
+	if t.owner != nil {
+		t.owner.Close()
+	} else {
+		t.channel.Close()
+	}
+	return nil
+}
+
+func directTransport(endpoint *dcwebrtc.DcEndpoint, channel *dcwebrtc.DataChannel) *DcTransport {
+	t := NewDcTransport(channel)
+	t.owner = endpoint
+	return t
 }
 
 // Stats returns a snapshot of the SCTP association counters
@@ -46,9 +67,16 @@ func (t *DcTransport) Send(payload []byte) error {
 
 // Recv returns the next inbound message.
 func (t *DcTransport) Recv() ([]byte, error) {
-	msg, ok := <-t.inbox
-	if !ok {
-		return nil, io.EOF
+	select {
+	case msg := <-t.inbox:
+		return msg, nil
+	case <-t.channel.Done():
+		// Deliver frames queued before shutdown, including final trailers.
+		select {
+		case msg := <-t.inbox:
+			return msg, nil
+		default:
+			return nil, io.EOF
+		}
 	}
-	return msg, nil
 }

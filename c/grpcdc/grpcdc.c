@@ -143,7 +143,12 @@ grpcdc_trace_context grpcdc_trace_start(const char *kind, const char *method,
     if (parent_traceparent) {
         /* 00-<32>-<16>-<flags> */
         const char *p = parent_traceparent;
-        if (strlen(p) == 55 && p[2] == '-' && p[35] == '-' && p[52] == '-'
+        size_t len = strlen(p);
+        if (len >= 55 && p[2] == '-' && p[35] == '-' && p[52] == '-'
+            && trace_is_hex(p, 2) && memcmp(p, "ff", 2) != 0
+            && (len == 55 || (memcmp(p, "00", 2) != 0 && p[55] == '-'))
+            && memcmp(p + 3, "00000000000000000000000000000000", 32) != 0
+            && memcmp(p + 36, "0000000000000000", 16) != 0
             && trace_is_hex(p + 3, 32) && trace_is_hex(p + 36, 16)
             && trace_is_hex(p + 53, 2)) {
             int flags = 0;
@@ -243,6 +248,8 @@ grpcdc_status grpcdc_decode_frame(const uint8_t *data, size_t len,
     if (plen != len - GRPCDC_HEADER_LEN)
         return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT,
                                   "payload length does not match message size");
+    if (data[0] == GRPCDC_FRAME_DATA && plen > GRPCDC_MAX_DATA_PAYLOAD)
+        return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB");
     out->type = data[0];
     out->stream_id = get_u32(data, 1);
     out->payload = data + GRPCDC_HEADER_LEN;
@@ -281,11 +288,13 @@ grpcdc_status grpcdc_decode_data_message(const uint8_t *payload, size_t len,
 /* ---- timeout grammar ---- */
 char *grpcdc_encode_timeout(int64_t timeout_ms) {
     char buf[32];
-    if (timeout_ms <= 99999999)
-        snprintf(buf, sizeof(buf), "%lld" "m", (long long)timeout_ms);
-    else
-        snprintf(buf, sizeof(buf), "%lld" "S",
-                 (long long)((timeout_ms + 999) / 1000));
+    long long value = timeout_ms < 0 ? 0 : timeout_ms;
+    const char *unit = "mSMH";
+    while (value > 99999999 && *unit != 'H') {
+        value = (value - 1) / (*unit == 'm' ? 1000 : 60) + 1;
+        ++unit;
+    }
+    snprintf(buf, sizeof(buf), "%lld%c", value > 99999999 ? 99999999LL : value, *unit);
     size_t n = strlen(buf);
     char *out = (char *)malloc(n + 1);
     memcpy(out, buf, n + 1);
@@ -904,6 +913,16 @@ grpcdc_status grpcdc_stream_close_send(grpcdc_stream *s) {
     return send_frame(s->channel, GRPCDC_FRAME_HALF_CLOSE, s->id, NULL, 0);
 }
 
+/* Only a validated, oversized DATA frame carries this decode error. */
+static void reset_oversized(grpcdc_transport *transport, uint32_t id, grpcdc_status status) {
+    grpcdc_bytes rst;
+    if (grpcdc_status_is_ok(grpcdc_status_frame(GRPCDC_FRAME_RST, id, status, &rst))) {
+        transport->send(transport->ctx, rst.data, rst.len);
+        grpcdc_bytes_free(&rst);
+    }
+}
+
+
 int grpcdc_stream_recv(grpcdc_stream *s, grpcdc_bytes *out,
                        grpcdc_status *st) {
     if (s->ended) {
@@ -951,6 +970,9 @@ int grpcdc_stream_recv(grpcdc_stream *s, grpcdc_bytes *out,
         grpcdc_frame frame;
         grpcdc_status dst = grpcdc_decode_frame(raw, raw_len, &frame);
         if (!grpcdc_status_is_ok(dst)) {
+            if (dst.code == GRPCDC_RESOURCE_EXHAUSTED && get_u32(raw, 1) == s->id) {
+                reset_oversized(s->channel->transport, s->id, dst);
+            }
             free(raw);
             *st = dst;
             return -1;
@@ -1186,6 +1208,12 @@ static void server_poll_cancelled(server_stream_state *ss) {
         grpcdc_frame frame;
         grpcdc_status dst = grpcdc_decode_frame(raw, raw_len, &frame);
         if (!grpcdc_status_is_ok(dst)) {
+            if (dst.code == GRPCDC_RESOURCE_EXHAUSTED && get_u32(raw, 1) == ss->id) {
+                reset_oversized(ss->transport, ss->id, dst);
+                ss->cancelled = true;
+                free(raw);
+                return;
+            }
             free(raw);
             continue;
         }
@@ -1359,6 +1387,12 @@ static int server_poll_live(server_stream_state *ss) {
     grpcdc_frame frame;
     grpcdc_status dst = grpcdc_decode_frame(raw, raw_len, &frame);
     if (!grpcdc_status_is_ok(dst)) {
+        if (dst.code == GRPCDC_RESOURCE_EXHAUSTED && get_u32(raw, 1) == ss->id) {
+            reset_oversized(ss->transport, ss->id, dst);
+            ss->cancelled = true;
+            free(raw);
+            return 1;
+        }
         free(raw);
         return 1;
     }
@@ -1664,6 +1698,11 @@ grpcdc_status grpcdc_server_serve(grpcdc_server *srv,
         grpcdc_frame frame;
         grpcdc_status dst = grpcdc_decode_frame(raw, raw_len, &frame);
         if (!grpcdc_status_is_ok(dst)) {
+            if (dst.code == GRPCDC_RESOURCE_EXHAUSTED && active && get_u32(raw, 1) == active->id) {
+                reset_oversized(transport, active->id, dst);
+                server_free_stream_state(active);
+                active = NULL;
+            }
             free(raw);
             continue;
         }

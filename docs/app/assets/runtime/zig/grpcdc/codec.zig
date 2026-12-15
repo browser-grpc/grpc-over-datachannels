@@ -82,6 +82,9 @@ pub const Codec = struct {
             return .{ .status = Status.init(wire.codeInvalidArgument,
                 "payload length does not match message size") };
         }
+        if (data[0] == wire.frameData and length > max_data_payload) {
+            return .{ .status = Status.init(wire.codeResourceExhausted, "DATA payload exceeds 16 MiB") };
+        }
         return .{ .frame = .{
             .type = data[0],
             .stream_id = getU32(data, 1),
@@ -205,13 +208,18 @@ pub const Codec = struct {
 
     /// gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
     /// units H/M/S/m/u/n (at most 8 digits). Encoding uses
-    /// milliseconds (seconds past the digit limit), rounded up.
+    /// milliseconds or coarser units, rounded up to fit eight digits.
     /// Caller owns the returned string.
     pub fn encodeTimeout(alloc: std.mem.Allocator, timeout_ms: u64) []u8 {
-        if (timeout_ms <= 99999999) {
-            return std.fmt.allocPrint(alloc, "{d}m", .{timeout_ms}) catch @panic("out of memory");
+        var value = timeout_ms;
+        for ("mSMH") |unit| {
+            if (value <= 99999999 or unit == 'H') {
+                return std.fmt.allocPrint(alloc, "{d}{c}", .{ @min(value, 99999999), unit }) catch @panic("out of memory");
+            }
+            const divisor: u64 = if (unit == 'm') 1000 else 60;
+            value = (value - 1) / divisor + 1;
         }
-        return std.fmt.allocPrint(alloc, "{d}S", .{(timeout_ms + 999) / 1000}) catch @panic("out of memory");
+        unreachable;
     }
 
     /// Decoded grpc-timeout in milliseconds, or null when malformed.

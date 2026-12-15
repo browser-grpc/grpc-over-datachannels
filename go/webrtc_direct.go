@@ -30,12 +30,20 @@ func AcceptDirectTransport(listener *dcwebrtc.DirectListener) (*DcTransport, err
 	}
 	channelCh := make(chan *dcwebrtc.DataChannel, 1)
 	endpoint.SetOnChannel(func(channel *dcwebrtc.DataChannel) {
-		channelCh <- channel
+		if channel.Label == "grpc" {
+			select {
+			case channelCh <- channel:
+			default:
+			}
+		}
 	})
 	select {
 	case channel := <-channelCh:
-		return NewDcTransport(channel), nil
+		return directTransport(endpoint, channel), nil
+	case <-endpoint.Done():
+		return nil, errors.New("webrtc-direct: endpoint closed")
 	case <-time.After(30 * time.Second):
+		endpoint.Close()
 		return nil, errors.New("webrtc-direct: no channel opened")
 	}
 }
@@ -49,7 +57,7 @@ func DirectClientTransport(multiaddr string) (*DcTransport, error) {
 		return nil, err
 	}
 	channel := endpoint.OpenChannel(dcwebrtc.DefaultChannelParams("grpc"))
-	return NewDcTransport(channel), nil
+	return directTransport(endpoint, channel), nil
 }
 
 // DirectClientTurnTransport dials a Direct listener by
@@ -60,7 +68,7 @@ func DirectClientTurnTransport(multiaddr string, turn dcwebrtc.TurnServerConfig)
 		return nil, err
 	}
 	channel := endpoint.OpenChannel(dcwebrtc.DefaultChannelParams("grpc"))
-	return NewDcTransport(channel), nil
+	return directTransport(endpoint, channel), nil
 }
 
 // DirectClientEndpoint dials a Direct listener by multiaddr

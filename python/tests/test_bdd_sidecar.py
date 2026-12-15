@@ -9,10 +9,8 @@ transport-swap claim: one table, every transport.
 """
 
 import os
-import socket
 import subprocess
 import sys
-import threading
 import time
 import unittest
 
@@ -21,6 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "examples"))
 
 import grpcdc
+from sidecar_support import serve_sidecar, start_process
 import echo_grpc_dc
 from echo_pb import EchoRequest, EchoResponse
 from echo_service import EchoService
@@ -64,23 +63,14 @@ class TestBddSidecar(unittest.TestCase):
 
     def setUp(self):
         # Python server behind sidecar `listen`.
-        lang_port = free_port()
-        listen_sock = socket.socket()
-        listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listen_sock.bind(("127.0.0.1", lang_port))
-        listen_sock.listen(1)
-
         server = grpcdc.Server()
         self.service = _CountingEchoService()
         echo_grpc_dc.register_echo_server(server, self.service)
 
-        def serve():
-            conn, _ = listen_sock.accept()
-            server.serve_transport(grpcdc.SidecarTransport.from_socket(conn))
+        lang_port = serve_sidecar(server, self.addCleanup)
 
-        threading.Thread(target=serve, daemon=True).start()
-
-        self.listen_proc = subprocess.Popen(
+        self.listen_proc = start_process(
+            self.addCleanup,
             [SIDECAR, "listen", "--udp", "127.0.0.1:0", "--tcp", f"127.0.0.1:{lang_port}"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -90,7 +80,8 @@ class TestBddSidecar(unittest.TestCase):
 
         # Python client behind sidecar `dial`.
         client_port = free_port()
-        self.dial_proc = subprocess.Popen(
+        self.dial_proc = start_process(
+            self.addCleanup,
             [SIDECAR, "dial", "--multiaddr", multiaddr, "--tcp", f"127.0.0.1:{client_port}"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -101,12 +92,7 @@ class TestBddSidecar(unittest.TestCase):
             grpcdc.SidecarTransport.connect("127.0.0.1", client_port)
         )
         self.client = echo_grpc_dc.EchoClient(self.channel)
-        self.listen_sock = listen_sock
-
-    def tearDown(self):
-        self.dial_proc.terminate()
-        self.listen_proc.terminate()
-        self.listen_sock.close()
+        self.addCleanup(self.channel.endpoint.close)
 
     def test_scenarios(self):
         for (name, kind, messages, count, path, metadata,

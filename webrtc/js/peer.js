@@ -307,16 +307,35 @@ export class Peer {
     const { address: host, port } = parsed;
     const request = new StunMessage(StunMessageType.BINDING_REQUEST);
     const tid = request.transactionId.toString("hex");
-    const responsePromise = new Promise((resolve) => {
-      this.#srflxWaiters.set(tid, resolve);
-    });
-    this.#sendRaw(request.encode(null), port, host);
-    const mapped = await Promise.race([
-      responsePromise,
-      new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs)),
-    ]);
-    this.#srflxWaiters.delete(tid);
-    if (!mapped) return false;
+    if (this.#closed) return false;
+    // Retransmit the same transaction on UDP loss, keeping the original
+    // gathering deadline even when the server never responds.
+    const packet = request.encode(null);
+    let timer;
+    let mapped;
+    try {
+      mapped = await new Promise((resolve, reject) => {
+        this.#srflxWaiters.set(tid, resolve);
+        const deadline = performance.now() + timeoutMs;
+        const send = (rto) => {
+          try {
+            this.#sendRaw(packet, port, host);
+          } catch (err) {
+            reject(err);
+            return;
+          }
+          const remaining = deadline - performance.now();
+          timer = remaining <= rto
+            ? setTimeout(() => resolve(null), Math.max(0, remaining))
+            : setTimeout(() => send(rto * 2), rto);
+        };
+        send(500);
+      });
+    } finally {
+      clearTimeout(timer);
+      this.#srflxWaiters.delete(tid);
+    }
+    if (!mapped || this.#closed) return false;
     if (this.#agent.localCandidates.some((c) => c.address === mapped.address && c.port === mapped.port)) {
       return false; // already have this address (e.g. host on a flat network)
     }
@@ -732,6 +751,7 @@ export class Peer {
   /** Tear down the endpoint and the UDP socket (tests, shutdown). */
   async close() {
     this.#closed = true;
+    for (const resolve of this.#srflxWaiters.values()) resolve(null);
     this.#stopConsentLoop();
     this.turn?.stop();
     try {

@@ -86,6 +86,19 @@ fn channel_close_resets_stream_on_both_sides() {
         }
     }
     assert!(got2, "second channel broken after first closed");
+
+    offerer_ep.shutdown();
+    for endpoint in [&offerer_ep, &answerer_ep] {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            assert!(Instant::now() < deadline, "missing close on endpoint shutdown");
+            match endpoint.recv_event_timeout(Duration::from_millis(100)) {
+                Some(EndpointEvent::ChannelClosed { stream }) if stream == ch2.stream => break,
+                None if !endpoint.is_alive() => panic!("endpoint exited without channel close"),
+                _ => {}
+            }
+        }
+    }
 }
 
 #[test]

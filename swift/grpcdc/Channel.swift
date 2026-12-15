@@ -127,6 +127,7 @@ public final class Channel {
                 return
             }
             terminated = true
+            EndTrace("CANCELLED")
             endpoint.CancelStream(streamId)
         }
 
@@ -143,6 +144,7 @@ public final class Channel {
                     let result = input.Get(deadlineMs: deadlineMs)
                     if result.timedOut {
                         terminated = true
+                        EndTrace("DEADLINE_EXCEEDED")
                         endpoint.CancelStream(streamId)
                         throw StatusException(Wire.CodeDeadlineExceeded, "deadline exceeded")
                     }
@@ -152,6 +154,7 @@ public final class Channel {
                 }
                 guard let event else {
                     terminated = true
+                    EndTrace("UNAVAILABLE")
                     throw StatusException(Wire.CodeUnavailable, "data channel closed")
                 }
                 switch event.kind {

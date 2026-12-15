@@ -469,3 +469,74 @@ func TestDirectOverTurnIPv6Coturn(t *testing.T) {
 		Username: "dcuser", Password: "dcpass", RequestIPv6Relay: true,
 	}, "via-ipv6-turn")
 }
+
+func TestDirectLateChannelRegistration(t *testing.T) {
+	listener, err := NewDirectListener("127.0.0.1:0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan *DcEndpoint, 1)
+	go func() {
+		server, _ := listener.Accept()
+		accepted <- server
+	}()
+	client, err := DirectDialMultiaddr(listener.Multiaddr(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	client.OpenChannel(DefaultChannelParams("early"))
+	server := <-accepted
+	if server == nil {
+		t.Fatal("accept failed")
+	}
+	defer server.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		server.mu.Lock()
+		queued := len(server.pendingChannels)
+		server.mu.Unlock()
+		if queued != 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("inbound channel not queued")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	var labels []string
+	onChannel := func(ch *DataChannel) { labels = append(labels, ch.Label) }
+	server.SetOnChannel(onChannel)
+	server.SetOnChannel(onChannel)
+	if len(labels) != 1 || labels[0] != "early" {
+		t.Fatalf("late callback got %v", labels)
+	}
+	listener.Close()
+	select {
+	case <-server.Done():
+	case <-time.After(time.Second):
+		t.Fatal("listener close left endpoint running")
+	}
+}
+
+func TestDirectCloseUnblocksAccept(t *testing.T) {
+	listener, err := NewDirectListener("127.0.0.1:0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := listener.Accept()
+		done <- err
+	}()
+	listener.Close()
+	select {
+	case err := <-done:
+		if err != net.ErrClosed {
+			t.Fatalf("accept returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("accept still blocked")
+	}
+}

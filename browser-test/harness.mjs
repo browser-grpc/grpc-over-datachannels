@@ -59,10 +59,20 @@ export async function startStaticServer(page, { isolated = false } = {}) {
 // while the suites pass standalone in seconds. 180s
 // matches the wasm matrix pair budget.
 export async function waitHarnessExit(exited, label = "client harness", timeoutMs = 180000) {
-  return Promise.race([
-    exited,
-    new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs)),
-  ]);
+  return withTimeout(exited, timeoutMs, `${label} timed out`);
+}
+
+// A losing timeout must not keep Node alive after the suite has finished.
+export async function withTimeout(operation, timeoutMs, message) {
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    });
+    return await Promise.race([operation, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Poll until `path` exists with non-blank content; return the text.

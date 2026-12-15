@@ -76,6 +76,20 @@ impl Frame {
     }
 
     pub fn decode(msg: &[u8]) -> Result<Self, Status> {
+        let (frame_type, stream_id) = Self::decode_header(msg)?;
+        Ok(Self { frame_type, stream_id, payload: Bytes::copy_from_slice(&msg[HEADER_LEN..]) })
+    }
+
+    /// Consume the transport buffer only after validating it. On error the
+    /// caller can still read the stream id to send a reset.
+    pub(crate) fn take_frame(msg: &mut Bytes) -> Result<Self, Status> {
+        let (frame_type, stream_id) = Self::decode_header(msg)?;
+        let mut payload = std::mem::take(msg);
+        bytes::Buf::advance(&mut payload, HEADER_LEN);
+        Ok(Self { frame_type, stream_id, payload })
+    }
+
+    fn decode_header(msg: &[u8]) -> Result<(u8, u32), Status> {
         if msg.len() < HEADER_LEN {
             return Err(Status::invalid_argument(format!(
                 "frame shorter than 9-byte header: {} bytes",
@@ -91,7 +105,13 @@ impl Frame {
                 msg.len()
             )));
         }
-        Ok(Self { frame_type, stream_id, payload: Bytes::copy_from_slice(&msg[HEADER_LEN..]) })
+        if frame_type == frame_type::DATA && len > MAX_DATA_PAYLOAD {
+            return Err(Status::new(
+                crate::wire_gen::Code::ResourceExhausted,
+                "DATA payload exceeds 16 MiB",
+            ));
+        }
+        Ok((frame_type, stream_id))
     }
 
     pub fn parse_headers(&self) -> Result<Headers, Status> {
@@ -108,22 +128,24 @@ impl Frame {
 
 /// gRPC timeout grammar (grpc-timeout metadata): `<digits><unit>`,
 /// units H/M/S/m/u/n (at most 8 digits). Encoding uses
-/// milliseconds (seconds past the digit limit), rounded up so a
+/// milliseconds, seconds, minutes or hours, rounded up so a
 /// deadline never shrinks in propagation.
 pub fn encode_timeout(timeout: std::time::Duration) -> String {
-    let mut ms = timeout.as_millis();
-    if timeout.subsec_nanos() % 1_000_000 > 0 {
-        ms += 1;
+    let mut value = timeout.as_nanos().div_ceil(1_000_000);
+    for (unit, scale) in [('m', 1), ('S', 1000), ('M', 60), ('H', 60)] {
+        value = value.div_ceil(scale);
+        if value <= 99_999_999 {
+            return format!("{value}{unit}");
+        }
     }
-    if ms <= 99_999_999 {
-        format!("{ms}m")
-    } else {
-        format!("{}S", timeout.as_secs() + u64::from(timeout.subsec_nanos() > 0))
-    }
+    "99999999H".into()
 }
 
 /// Decode a grpc-timeout value; None when malformed.
 pub fn parse_timeout(text: &str) -> Option<std::time::Duration> {
+    if !text.is_ascii() {
+        return None;
+    }
     let (digits, unit) = text.split_at(text.len().checked_sub(1)?);
     if digits.is_empty() || digits.len() > 8 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -194,6 +216,29 @@ mod tests {
             let decoded = Frame::decode(&frame.encode().unwrap()).unwrap();
             assert_eq!(decoded, frame, "decode {}", f["name"]);
         }
+    }
+
+    #[test]
+    fn transport_decode_reuses_payload_storage() {
+        let mut msg = Frame::data(7, vec![42; 1024]).encode().unwrap();
+        let start = msg[HEADER_LEN..].as_ptr();
+        let frame = Frame::take_frame(&mut msg).unwrap();
+        assert!(msg.is_empty());
+        assert_eq!(frame.stream_id, 7);
+        assert_eq!(frame.payload.as_ptr(), start);
+        assert_eq!(frame.payload.len(), 1024);
+        let mut bad = Bytes::from_static(&[1, 2]);
+        assert!(Frame::take_frame(&mut bad).is_err());
+        assert_eq!(bad.as_ref(), &[1, 2]);
+    }
+
+    #[test]
+    fn data_limit_applies_on_receive() {
+        let mut msg = Frame::data(1, vec![0; MAX_DATA_PAYLOAD]).encode().unwrap().to_vec();
+        assert!(Frame::decode(&msg).is_ok());
+        msg.push(0);
+        msg[5..9].copy_from_slice(&((MAX_DATA_PAYLOAD + 1) as u32).to_be_bytes());
+        assert_eq!(Frame::decode(&msg).unwrap_err().code, crate::wire_gen::Code::ResourceExhausted);
     }
 
     #[test]

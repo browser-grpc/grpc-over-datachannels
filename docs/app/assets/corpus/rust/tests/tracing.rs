@@ -108,6 +108,18 @@ impl grpc_dc::status::Tracer for Recorder {
     }
 }
 
+#[test]
+fn traceparent_validation() {
+    assert!(grpc_dc::status::parse_traceparent(Some(&"ff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01".to_string())).is_none());
+    assert!(grpc_dc::status::parse_traceparent(Some(&"00-00000000000000000000000000000000-bbbbbbbbbbbbbbbb-01".to_string())).is_none());
+    assert!(grpc_dc::status::parse_traceparent(Some(&"00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0000000000000000-01".to_string())).is_none());
+    assert!(grpc_dc::status::parse_traceparent(Some(&"00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01-extra".to_string())).is_none());
+    assert!(grpc_dc::status::parse_traceparent(Some(&"00-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-bbbbbbbbbbbbbbbb-01".to_string())).is_none());
+    assert!(grpc_dc::status::parse_traceparent(Some(&"00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1".to_string())).is_none());
+    assert_eq!(grpc_dc::status::parse_traceparent(Some(&"01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra".to_string())).unwrap().sampled, false);
+    assert_eq!(grpc_dc::status::parse_traceparent(Some(&"00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03".to_string())).unwrap().sampled, true);
+}
+
 #[tokio::test]
 async fn tracing_parented_spans() {
     let recorder = Arc::new(Recorder::default());

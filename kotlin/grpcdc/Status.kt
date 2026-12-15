@@ -24,7 +24,7 @@ class StatusException(val code: Int, message: String) : Exception(message) {
 }
 
 /**
- * Homegrown tracing (beta): W3C traceparent propagation with a span
+ * Homegrown tracing: W3C traceparent propagation with a span
  * observer. Dormant until [Tracing.setTracer] registers one;
  * generated code stays dependency-free (sampling and export are
  * the application's problem).
@@ -71,11 +71,13 @@ object Tracing {
 
     fun parseTraceparent(value: String?): Parent? {
         if (value == null) return null
-        val parts = value.split("-")
-        if (parts.size != 4 || parts[1].length != 32 || parts[2].length != 16) return null
-        if (!parts[1].all { it in '0'..'9' || it in 'a'..'f' }) return null
-        if (!parts[2].all { it in '0'..'9' || it in 'a'..'f' }) return null
-        val flags = parts[3].toIntOrNull(16) ?: return null
+        val parts = value.split("-", limit = 5)
+        if (parts.size < 4 || (parts[0] == "00" && parts.size != 4)) return null
+        if (parts[0].length != 2 || parts[0] == "ff" || parts[3].length != 2) return null
+        if (parts[1].length != 32 || parts[2].length != 16) return null
+        if (parts[1].all { it == '0' } || parts[2].all { it == '0' }) return null
+        for (i in 0..3) if (!parts[i].all { it in '0'..'9' || it in 'a'..'f' }) return null
+        val flags = parts[3].toInt(16)
         return Parent(parts[1], parts[2], (flags and 1) == 1)
     }
 

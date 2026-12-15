@@ -65,7 +65,7 @@ grpcdc_status grpcdc_status_make(int code, const char *message);
 grpcdc_status grpcdc_ok(void);
 bool grpcdc_status_is_ok(grpcdc_status st);
 
-/* ---- homegrown tracing (beta) (W3C traceparent propagation) ----
+/* ---- homegrown tracing (W3C traceparent propagation) ----
    Dormant until grpcdc_set_tracer registers an observer.
    Dependency-free: sampling/export are the app's problem. */
 typedef struct {

@@ -39,6 +39,7 @@ func TestGrpcOverGoWebRtcDirect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("direct client: %v", err)
 	}
+	defer transport.Close()
 	client := echo.NewEchoClient(grpcdc.NewChannel(transport))
 	ctx := context.Background()
 
@@ -102,8 +103,11 @@ func TestGrpcOverGoWebRtcDirectRepeated(t *testing.T) {
 			if err != nil {
 				t.Fatalf("iter %d direct client: %v", i, err)
 			}
+			defer transport.Close()
 			client := echo.NewEchoClient(grpcdc.NewChannel(transport))
-			unary, err := client.Unary(context.Background(), &echo.EchoRequest{Message: "hello"})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			unary, err := client.Unary(ctx, &echo.EchoRequest{Message: "hello"})
 			if err != nil {
 				t.Fatalf("iter %d unary: %v", i, err)
 			}

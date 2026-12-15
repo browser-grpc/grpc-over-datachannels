@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "examples"))
 sys.path.insert(0, os.path.dirname(__file__))
 
 import grpcdc
+from sidecar_support import serve_sidecar, start_process
 import orca_grpc_dc
 import test_grpc_dc
 from interop_service import OpenRcaServiceImpl, TestServiceImpl
@@ -127,27 +128,18 @@ class TestInteropServerOracle(unittest.TestCase):
                 timeout=600,
             )
         # Python TestService server behind the sidecar listener.
-        cls.lang_port = free_port()
-        cls.listen_sock = socket.socket()
-        cls.listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        cls.listen_sock.bind(("127.0.0.1", cls.lang_port))
-        cls.listen_sock.listen(1)
         server = grpcdc.Server()
         test_grpc_dc.register_test_service_server(server, TestServiceImpl())
         orca_grpc_dc.register_open_rca_service_server(
             server, OpenRcaServiceImpl())
 
-        def serve():
-            conn, _ = cls.listen_sock.accept()
-            server.serve_transport(grpcdc.SidecarTransport.from_socket(conn))
+        lang_port = serve_sidecar(server, cls.addClassCleanup)
 
-        cls.server_thread = threading.Thread(target=serve, daemon=True)
-        cls.server_thread.start()
-
-        cls.sidecar = subprocess.Popen(
+        cls.sidecar = start_process(
+            cls.addClassCleanup,
             [
                 SIDECAR, "listen", "--udp", "127.0.0.1:0",
-                "--tcp", f"127.0.0.1:{cls.lang_port}",
+                "--tcp", f"127.0.0.1:{lang_port}",
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -156,7 +148,8 @@ class TestInteropServerOracle(unittest.TestCase):
         multiaddr = read_line(cls.sidecar, "MULTIADDR").split(" ", 1)[1]
 
         cls.http2_port = free_port()
-        cls.proxy = subprocess.Popen(
+        cls.proxy = start_process(
+            cls.addClassCleanup,
             [
                 "node", os.path.join(ROOT, "proxy", "grpc-dc-proxy.mjs"),
                 "--dc-dial", multiaddr, "--http2", str(cls.http2_port),
@@ -166,12 +159,6 @@ class TestInteropServerOracle(unittest.TestCase):
         )
         if not wait_for_port(cls.http2_port):
             raise unittest.SkipTest("ingress proxy did not start")
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.proxy.terminate()
-        cls.sidecar.terminate()
-        cls.listen_sock.close()
 
     def run_java_client(self, test_case):
         cp = java_classpath(self)

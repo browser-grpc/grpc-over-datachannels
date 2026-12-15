@@ -53,6 +53,15 @@ private final class Front: EchoGrpcDc.EchoServer {
 
 func TestTracing() throws {
     let rec = Recorder()
+    try Check(Tracing.ParseTraceparent("ff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01") == nil, "invalid parent")
+    try Check(Tracing.ParseTraceparent("00-00000000000000000000000000000000-bbbbbbbbbbbbbbbb-01") == nil, "invalid parent")
+    try Check(Tracing.ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0000000000000000-01") == nil, "invalid parent")
+    try Check(Tracing.ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01-extra") == nil, "invalid parent")
+    try Check(Tracing.ParseTraceparent("00-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-bbbbbbbbbbbbbbbb-01") == nil, "invalid parent")
+    try Check(Tracing.ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1") == nil, "invalid parent")
+    try Check(Tracing.ParseTraceparent("01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra")?.sampled == false, "sampled flag")
+    try Check(Tracing.ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03")?.sampled == true, "sampled flag")
+
     Tracing.SetTracer(rec)
     defer { Tracing.SetTracer(nil) }
 

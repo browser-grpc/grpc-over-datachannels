@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
+import { setImmediate as tick } from "node:timers/promises";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
   Channel,
+  FrameType,
   Server,
   StatusCode,
   StatusError,
@@ -189,4 +192,206 @@ test("concurrent unary calls multiplex over one channel", async () => {
     Array.from({ length: 16 }, (_, i) => client.unary(req(`m${i}`))),
   );
   results.forEach((resp, i) => assert.equal(resp.message, `echo: m${i}`));
+});
+
+test("cancelled calls send no frames, including abort during client setup", async () => {
+  const [a, b] = memoryDataChannelPair();
+  const frames = [];
+  b.addEventListener("message", ({ data }) => frames.push(data[0]));
+  const channel = new Channel(a);
+  const client = new EchoClient(channel);
+  const controller = new AbortController();
+  channel.addInterceptor(() => controller.abort());
+  for (const signal of [AbortSignal.abort(), controller.signal]) {
+    await assert.rejects(client.unary(req("x"), { signal }), { code: StatusCode.CANCELLED });
+  }
+  await tick();
+  assert.deepEqual(frames, []);
+});
+
+test("completed calls release the signal and ignore late abort", async () => {
+  const [a, b] = memoryDataChannelPair();
+  const controller = new AbortController();
+  const { signal } = controller;
+  const frames = [];
+  b.addEventListener("message", ({ data }) => frames.push(data[0]));
+  new Server().addService(createEchoService(handlers())).serve(b);
+  const client = new EchoClient(new Channel(a));
+  await client.unary(req("ok"), { signal });
+  await assert.rejects(client.unary(req("fail"), { signal }), { code: StatusCode.INVALID_ARGUMENT });
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+  controller.abort();
+  await tick();
+  assert.ok(!frames.includes(FrameType.RST));
+});
+
+test("closing the transport rejects a call waiting for its reply", { timeout: 2000 }, async () => {
+  const [a, b] = memoryDataChannelPair();
+  const client = new EchoClient(new Channel(a));
+  const pending = client.unary(req("x"));
+  await tick();
+  b.close();
+  await assert.rejects(pending, { code: StatusCode.UNAVAILABLE });
+});
+
+test("aborting a pending request iterator stops both streaming senders", { timeout: 2000 }, async () => {
+  for (const method of ["clientStream", "bidi"]) {
+    const [a, b] = memoryDataChannelPair();
+    const frames = [];
+    b.addEventListener("message", ({ data }) => frames.push(data[0]));
+    const client = new EchoClient(new Channel(a));
+    const controller = new AbortController();
+    let resume;
+    let returned = 0;
+    let reads = 0;
+    const source = {
+      [Symbol.asyncIterator]() { return this; },
+      next() {
+        if (++reads === 1) return new Promise((resolve) => { resume = resolve; });
+        return { done: true };
+      },
+      return() { returned++; return { done: true }; },
+    };
+    const call = client[method](source, { signal: controller.signal });
+    const pending = method === "bidi" ? (await call)[Symbol.asyncIterator]().next() : call;
+    await tick();
+    controller.abort();
+    await assert.rejects(pending, { code: StatusCode.CANCELLED });
+    resume({ value: req("late"), done: false });
+    await tick();
+    assert.equal(returned, 1);
+    assert.equal(reads, 1);
+    assert.deepEqual(frames, [FrameType.HEADERS, FrameType.RST]);
+  }
+});
+
+test("concurrent reads resolve in order including end of stream", { timeout: 2000 }, async () => {
+  const responses = await setup().serverStream(req("tick", 2));
+  const it = responses[Symbol.asyncIterator]();
+  const [first, second, last] = await Promise.all([it.next(), it.next(), it.next()]);
+  assert.equal(first.value.index, 0);
+  assert.equal(second.value.index, 1);
+  assert.equal(last.done, true);
+});
+
+test("oversized inbound DATA resets only its stream", async () => {
+  const { Endpoint } = await import("../src/endpoint.js");
+  const { MAX_DATA_PAYLOAD, parseStatus } = await import("../src/codec.js");
+  const sent = [];
+  const dc = { send: (bytes) => sent.push(decodeFrame(bytes)) };
+  const endpoint = new Endpoint(dc);
+  const [id, input] = endpoint.openStream();
+  const [other, next] = endpoint.openStream();
+  const bytes = new Uint8Array(9 + MAX_DATA_PAYLOAD + 1);
+  const header = new DataView(bytes.buffer);
+  bytes[0] = FrameType.DATA;
+  header.setUint32(1, id);
+  header.setUint32(5, MAX_DATA_PAYLOAD);
+  assert.equal(decodeFrame(bytes.subarray(0, -1)).payload.length, MAX_DATA_PAYLOAD);
+  header.setUint32(5, MAX_DATA_PAYLOAD + 1);
+  dc.onmessage({ data: bytes });
+  await assert.rejects(input[Symbol.asyncIterator]().next(), { code: StatusCode.RESOURCE_EXHAUSTED });
+  dc.onmessage({ data: encodeFrame(FrameType.DATA, other, Uint8Array.of(42)) });
+  assert.equal((await next[Symbol.asyncIterator]().next()).value.payload[0], 42);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].type, FrameType.RST);
+  assert.equal(sent[0].streamId, id);
+  assert.equal(parseStatus(sent[0].payload).code, StatusCode.RESOURCE_EXHAUSTED);
+  endpoint.closeAll();
+});
+
+test("backpressure waits for drain and releases its listener on shutdown", async () => {
+  const { Endpoint } = await import("../src/endpoint.js");
+  const dc = new EventTarget();
+  const sent = [];
+  dc.send = (bytes) => sent.push(bytes);
+  dc.bufferedAmount = 2 ** 21;
+  const endpoint = new Endpoint(dc);
+  const first = endpoint.sendFrame(Uint8Array.of(1));
+  await tick();
+  assert.equal(sent.length, 0);
+  assert.equal(getEventListeners(dc, "bufferedamountlow").length, 1);
+  dc.bufferedAmount = 0;
+  dc.dispatchEvent(new Event("bufferedamountlow"));
+  await first;
+  assert.equal(sent.length, 1);
+  dc.bufferedAmount = 2 ** 21;
+  const second = endpoint.sendFrame(Uint8Array.of(2));
+  await tick();
+  endpoint.closeAll();
+  await assert.rejects(second, { code: StatusCode.UNAVAILABLE });
+  assert.equal(getEventListeners(dc, "bufferedamountlow").length, 0);
+  assert.equal(sent.length, 1);
+});
+
+test("a paused reader does not block 2048 concurrent calls", { timeout: 15000 }, async () => {
+  const client = setup();
+  const stream = await client.serverStream(req("slow", 64));
+  const reader = stream[Symbol.asyncIterator]();
+  assert.equal((await reader.next()).value.index, 0);
+  await Promise.all(Array.from({ length: 2048 }, async (_, i) => {
+    const response = await client.unary(req(String(i)));
+    assert.equal(response.message, "echo: " + i);
+  }));
+  for (let i = 1; i < 64; i++) assert.equal((await reader.next()).value.index, i);
+  assert.ok((await reader.next()).done);
+});
+
+test("disconnect interrupts a stream and the server accepts a fresh channel", { timeout: 5000 }, async () => {
+  const server = new Server();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  server.addService(createEchoService({
+    ...handlers(),
+    async *serverStream() {
+      yield new EchoResponse({ message: "first" });
+      await gate;
+    },
+  }));
+  const [a, b] = memoryDataChannelPair();
+  server.serve(b);
+  const client = new EchoClient(new Channel(a));
+  const stream = await client.serverStream(req("start"));
+  const reader = stream[Symbol.asyncIterator]();
+  assert.equal((await reader.next()).value.message, "first");
+  const pending = reader.next();
+  b.close();
+  release();
+  await assert.rejects(pending, { code: StatusCode.UNAVAILABLE });
+  const [c, d] = memoryDataChannelPair();
+  server.serve(d);
+  const fresh = new EchoClient(new Channel(c));
+  assert.equal((await fresh.unary(req("new"))).message, "echo: new");
+  c.close();
+});
+
+test("deadline and abort races reset once and ignore late terminal frames", { timeout: 5000 }, async () => {
+  for (const abortFirst of [true, false]) {
+    const [a, b] = memoryDataChannelPair();
+    const controller = new AbortController();
+    const frames = [];
+    b.addEventListener("message", ({ data }) => {
+      const frame = decodeFrame(data);
+      frames.push(frame);
+      if (abortFirst && frame.type === FrameType.HALF_CLOSE) controller.abort();
+    });
+    const client = new EchoClient(new Channel(a));
+    const timeout = abortFirst ? 1000 : 30;
+    await assert.rejects(client.unary(req("race"), { timeout, signal: controller.signal }), {
+      code: abortFirst ? StatusCode.CANCELLED : StatusCode.DEADLINE_EXCEEDED,
+    });
+    await tick();
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+    controller.abort();
+    const id = frames[0].streamId;
+    const late = new TextEncoder().encode('{"code":1,"message":"late"}');
+    for (const type of [FrameType.RST, FrameType.RST, FrameType.TRAILERS]) {
+      b.send(encodeFrame(type, id, late));
+    }
+    await tick();
+    assert.equal(frames.filter(f => f.type === FrameType.RST).length, 1);
+    new Server().addService(createEchoService(handlers())).serve(b);
+    assert.equal((await client.unary(req("ok"))).message, "echo: ok");
+    a.close();
+  }
 });

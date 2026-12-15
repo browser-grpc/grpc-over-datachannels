@@ -20,6 +20,26 @@ class TestGoldenVectors(unittest.TestCase):
         with open(os.path.join(ROOT, "fixtures", "vectors.json")) as f:
             self.vectors = json.load(f)
 
+    def test_inbound_data_limit(self):
+        import struct
+        from grpcdc.codec import MAX_DATA_PAYLOAD, parse_status
+        from grpcdc.wire_gen import CODE_RESOURCE_EXHAUSTED, FRAME_DATA, FRAME_RST
+
+        a, b = grpcdc.memory_transport_pair()
+        ep = grpcdc.Endpoint(a, creator=True)
+        self.addCleanup(ep.close)
+        stream_id, inbox = ep.open_stream()
+        msg = bytearray(struct.pack(">BII", FRAME_DATA, stream_id, MAX_DATA_PAYLOAD))
+        msg.extend(bytes(MAX_DATA_PAYLOAD))
+        self.assertEqual(len(decode_frame(msg)[2]), MAX_DATA_PAYLOAD)
+        msg.append(0)
+        struct.pack_into(">I", msg, 5, MAX_DATA_PAYLOAD + 1)
+        ep._on_bytes(msg)
+        self.assertEqual(inbox.get(timeout=1).status.code, CODE_RESOURCE_EXHAUSTED)
+        kind, target, payload = decode_frame(b.recv())
+        self.assertEqual((kind, target), (FRAME_RST, stream_id))
+        self.assertEqual(parse_status(payload).code, CODE_RESOURCE_EXHAUSTED)
+
     def test_frame_vectors(self):
         for vector in self.vectors["frames"]:
             raw = bytes.fromhex(vector["hex"])

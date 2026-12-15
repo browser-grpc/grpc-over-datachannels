@@ -34,7 +34,7 @@ export class StreamDataChannel extends EventTarget {
       }
     });
     stream.on("error", (err) => {
-      this.dispatchEvent(new ErrorEvent("error", { error: err }));
+      this.dispatchEvent(Object.assign(new Event("error"), { error: err }));
     });
   }
 

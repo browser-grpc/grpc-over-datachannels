@@ -7,6 +7,8 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { chromium, firefox, webkit } from "playwright";
 
+import { withTimeout } from "./harness.mjs";
+
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PORT = 18098;
 
@@ -15,12 +17,12 @@ const server = spawn("node", ["examples/rendezvous/server.mjs"], {
   env: { ...process.env, PORT: String(PORT) },
   stdio: ["ignore", "pipe", "inherit"],
 });
-await new Promise((resolve, reject) => {
+const ready = new Promise((resolve, reject) => {
   server.stdout.on("data", (d) => {
     if (String(d).includes("open http://")) resolve();
   });
   server.once("exit", () => reject(new Error("example server exited early")));
-  setTimeout(() => reject(new Error("example server start timed out")), 15000);
+  server.once("error", reject);
 });
 
 async function runBrowser(name, engine) {
@@ -51,6 +53,7 @@ async function runBrowser(name, engine) {
 }
 
 try {
+  await withTimeout(ready, 15000, "example server start timed out");
   const which = process.argv[2] ?? "chromium";
   if (which === "chromium" || which === "all") await runBrowser("chromium", chromium);
   if (which === "firefox" || which === "all") await runBrowser("firefox", firefox);

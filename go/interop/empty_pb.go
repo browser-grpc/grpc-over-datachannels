@@ -84,6 +84,9 @@ func (r *EmptyPbReader) varint() (uint64, error) {
 		}
 		b := r.buf[r.pos]
 		r.pos++
+		if shift == 63 && b > 1 {
+			return 0, errors.New("varint overflow")
+		}
 		result |= uint64(b&0x7f) << shift
 		if b&0x80 == 0 {
 			return result, nil
@@ -96,7 +99,7 @@ func (r *EmptyPbReader) varint() (uint64, error) {
 }
 
 func (r *EmptyPbReader) take(n int) ([]byte, error) {
-	if r.pos+n > len(r.buf) {
+	if n < 0 || n > len(r.buf)-r.pos {
 		return nil, errors.New("truncated field")
 	}
 	v := r.buf[r.pos : r.pos+n]
@@ -106,37 +109,43 @@ func (r *EmptyPbReader) take(n int) ([]byte, error) {
 
 // field returns (number, value, done, error); value is uint64 for
 // varints and []byte for length-delimited/fixed fields.
-func (r *EmptyPbReader) field() (int, int, any, []byte, bool, error) {
+type EmptyPbValue struct {
+	integer uint64
+	data    []byte
+}
+
+func (r *EmptyPbReader) field() (int, int, EmptyPbValue, []byte, bool, error) {
+	var value EmptyPbValue
 	if r.pos >= len(r.buf) {
-		return 0, 0, nil, nil, true, nil
+		return 0, 0, value, nil, true, nil
 	}
 	start := r.pos
 	tag, err := r.varint()
 	if err != nil {
-		return 0, 0, nil, nil, false, err
+		return 0, 0, value, nil, false, err
 	}
 	num := int(tag >> 3)
 	wire := int(tag & 7)
 	switch wire {
 	case 0:
-		v, err := r.varint()
-		return num, wire, v, r.buf[start:r.pos], false, err
+		value.integer, err = r.varint()
 	case 2:
-		n, err := r.varint()
-		if err != nil {
-			return 0, 0, nil, nil, false, err
+		var n uint64
+		n, err = r.varint()
+		if err == nil {
+			if n > uint64(len(r.buf)-r.pos) {
+				return 0, 0, value, nil, false, errors.New("truncated field")
+			}
+			value.data, err = r.take(int(n))
 		}
-		v, err := r.take(int(n))
-		return num, wire, v, r.buf[start:r.pos], false, err
 	case 1:
-		v, err := r.take(8)
-		return num, wire, v, r.buf[start:r.pos], false, err
+		value.data, err = r.take(8)
 	case 5:
-		v, err := r.take(4)
-		return num, wire, v, r.buf[start:r.pos], false, err
+		value.data, err = r.take(4)
 	default:
-		return 0, 0, nil, nil, false, errors.New("bad wire type")
+		err = errors.New("bad wire type")
 	}
+	return num, wire, value, r.buf[start:r.pos], false, err
 }
 
 type Empty struct {

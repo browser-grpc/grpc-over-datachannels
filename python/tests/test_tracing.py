@@ -44,6 +44,25 @@ class TestTracing(unittest.TestCase):
         grpcdc.set_tracer(None)
         grpcdc.set_trace_filter("")
 
+    def test_cancel_before_read_ends_span_once(self):
+        a, _ = grpcdc.memory_transport_pair()
+        channel = grpcdc.Channel(a)
+        stream = channel.server_stream("/test/idle", EchoRequest())
+        channel.cancel(stream)
+        stream.cancel()
+        self.assertEqual([e[4] for e in self.recorder.ends], ["CANCELLED"])
+
+    def test_traceparent_validation(self):
+        from grpcdc.codec import parse_traceparent
+        self.assertIsNone(parse_traceparent("ff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"))
+        self.assertIsNone(parse_traceparent("00-00000000000000000000000000000000-bbbbbbbbbbbbbbbb-01"))
+        self.assertIsNone(parse_traceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0000000000000000-01"))
+        self.assertIsNone(parse_traceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01-extra"))
+        self.assertIsNone(parse_traceparent("00-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-bbbbbbbbbbbbbbbb-01"))
+        self.assertIsNone(parse_traceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1"))
+        self.assertEqual(parse_traceparent("01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra")[2], False)
+        self.assertEqual(parse_traceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03")[2], True)
+
     def test_unary_propagates_one_trace(self):
         resp = self.client.Unary(EchoRequest(message="hello"))
         self.assertEqual(resp.message, "echo: hello")

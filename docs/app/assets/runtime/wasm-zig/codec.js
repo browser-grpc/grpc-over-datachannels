@@ -74,6 +74,9 @@ export function decodeFrame(data) {
       `payload length ${len} does not match message size ${bytes.length}`,
     );
   }
+  if (type === FrameType.DATA && len > MAX_DATA_PAYLOAD) {
+    throw new StatusError(StatusCode.RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB");
+  }
   return { type, streamId, payload: bytes.slice(HEADER_LEN) };
 }
 
@@ -91,14 +94,16 @@ export function headersFrame(streamId, path, metadata = {}) {
 
 // gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
 // units H/M/S/m/u/n (at most 8 digits). Encoding uses
-// milliseconds (seconds past the digit limit), rounded up so a
+// milliseconds, seconds, minutes or hours, rounded up so a
 // deadline never shrinks in propagation.
 const TIMEOUT_UNITS_MS = { H: 3600000, M: 60000, S: 1000, m: 1, u: 0.001, n: 0.000001 };
 
 export function encodeTimeout(timeoutMs) {
-  const ms = Math.ceil(timeoutMs);
-  if (ms <= 99999999) return `${ms}m`;
-  return `${Math.ceil(timeoutMs / 1000)}S`;
+  for (const unit of ["m", "S", "M", "H"]) {
+    const value = Math.ceil(Math.max(0, timeoutMs) / TIMEOUT_UNITS_MS[unit]);
+    if (value <= 99999999) return `${value}${unit}`;
+  }
+  return "99999999H";
 }
 
 export function parseTimeout(text) {
@@ -153,7 +158,7 @@ export function fromHex(hex) {
   return out;
 }
 
-// --- Homegrown tracing (beta) (W3C traceparent propagation) -------------
+// --- Homegrown tracing (W3C traceparent propagation) -------------
 // Dormant until setTracer() registers an observer with
 // onStart(kind, method, traceId, spanId, parentSpanId) and
 // onEnd(kind, method, traceId, spanId, statusName). Generated code
@@ -200,10 +205,12 @@ export function formatTraceparent(traceId, spanId, sampled = true) {
 
 export function parseTraceparent(value) {
   if (typeof value !== "string") return null;
-  const parts = value.split("-");
-  if (parts.length !== 4) return null;
-  const [, traceId, spanId, flags] = parts;
-  if (!/^[0-9a-f]{32}$/.test(traceId) || !/^[0-9a-f]{16}$/.test(spanId)) return null;
+  const parts = value.split("-", 5);
+  const [version, traceId, spanId, flags] = parts;
+  if (parts.length < 4 || (version === "00" && parts.length !== 4)) return null;
+  if (!/^[0-9a-f]{2}$/.test(version) || version === "ff") return null;
+  if (!/^[0-9a-f]{32}$/.test(traceId) || traceId === "0".repeat(32)) return null;
+  if (!/^[0-9a-f]{16}$/.test(spanId) || spanId === "0".repeat(16)) return null;
   if (!/^[0-9a-f]{2}$/.test(flags)) return null;
   return { traceId, spanId, sampled: (parseInt(flags, 16) & 1) === 1 };
 }

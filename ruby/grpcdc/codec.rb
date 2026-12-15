@@ -43,7 +43,7 @@ module Grpcdc
   # The call completed OK (client-side stream end).
   class CallClosed < EOFError; end
 
-  # --- Homegrown tracing (beta) (W3C traceparent propagation) ----------
+  # --- Homegrown tracing (W3C traceparent propagation) ----------
   # Dormant until Grpcdc.set_tracer registers an observer with
   # on_start(kind, method, trace_id, span_id, parent_span_id) and
   # on_end(kind, method, trace_id, span_id, status_name, duration_ms).
@@ -84,10 +84,12 @@ module Grpcdc
   def self.parse_traceparent(value)
     return nil unless value.is_a?(String)
 
-    parts = value.split("-")
-    return nil unless parts.length == 4
+    parts = value.split("-", 5)
+    return nil if parts.length < 4 || (parts[0] == "00" && parts.length != 4)
+    return nil unless parts[0].match?(/\A[0-9a-f]{2}\z/) && parts[0] != "ff"
 
     trace_id, span_id, flags = parts[1], parts[2], parts[3]
+    return nil if trace_id == "0" * 32 || span_id == "0" * 16
     return nil unless trace_id.length == 32 && span_id.length == 16
     return nil unless trace_id.match?(/\A[0-9a-f]+\z/) && span_id.match?(/\A[0-9a-f]+\z/)
     return nil unless flags.length == 2 && flags.match?(/\A[0-9a-f]+\z/)
@@ -221,6 +223,9 @@ module Grpcdc
           "payload length #{length} does not match message size #{data.bytesize}"
         )
       end
+      if frame_type == FRAME_DATA && length > MAX_DATA_PAYLOAD
+        raise StatusError.new(CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
+      end
 
       [frame_type, stream_id, data.byteslice(HEADER_LEN..-1) || "".b]
     end
@@ -251,12 +256,14 @@ module Grpcdc
 
         # gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
     # units H/M/S/m/u/n (at most 8 digits). Encoding uses
-    # milliseconds (seconds past the digit limit), rounded up.
+    # milliseconds or coarser units, rounded up to fit eight digits.
     def encode_timeout(seconds)
-      ms = (seconds * 1000.0).ceil
-      return "#{ms}m" if ms <= 99999999
-
-      "#{seconds.ceil}S"
+      return "0m" unless seconds > 0
+      return "#{(seconds * 1000.0).ceil}m" if seconds * 1000.0 <= 99999999
+      return "#{seconds.ceil}S" if seconds <= 99999999
+      return "#{(seconds / 60.0).ceil}M" if seconds <= 99999999 * 60
+      return "#{(seconds / 3600.0).ceil}H" if seconds <= 99999999 * 3600
+      "99999999H"
     end
 
     # Decoded grpc-timeout in seconds, or nil when malformed.

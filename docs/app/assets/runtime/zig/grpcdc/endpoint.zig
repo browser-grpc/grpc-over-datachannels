@@ -454,15 +454,18 @@ pub const Endpoint = struct {
 
     /// Abort one stream: RST out; a pending get wakes with CANCELLED.
     pub fn cancelStream(self: *Endpoint, id: u32) void {
+        self.resetStream(id, Status.init(wire.codeCancelled, "call cancelled"));
+    }
+
+    fn resetStream(self: *Endpoint, id: u32, status: Status) void {
         self.streams_mutex.lock();
         const input = self.streams.fetchRemove(id);
         self.streams_mutex.unlock();
-        if (input) |kv| {
-            const msg = self.alloc.dupe(u8, "call cancelled") catch "";
-            kv.value.put(self.alloc, .{ .kind = .rst, .status = Status.init(wire.codeCancelled, msg) });
-            kv.value.close();
-        }
-        const frame = switch (Codec.statusFrame(self.alloc, wire.frameRst, id, Status.init(wire.codeCancelled, "call cancelled"))) {
+        const kv = input orelse return;
+        const msg = self.alloc.dupe(u8, status.message) catch "";
+        kv.value.put(self.alloc, .{ .kind = .rst, .status = Status.init(status.code, msg) });
+        kv.value.close();
+        const frame = switch (Codec.statusFrame(self.alloc, wire.frameRst, id, status)) {
             .bytes => |b| b,
             .status => return,
         };
@@ -514,7 +517,10 @@ pub const Endpoint = struct {
         if (self.closed) return;
         const frame = switch (Codec.decodeFrame(data)) {
             .frame => |f| f,
-            .status => return, // malformed frame: drop, keep the channel up
+            .status => |e| {
+                if (e.code == wire.codeResourceExhausted) self.resetStream(Codec.getU32(data, 1), e);
+                return;
+            }, // malformed frame: drop, keep the channel up
         };
         if (frame.type == wire.frameHeaders) {
             self.onHeaders(frame.stream_id, frame.payload);

@@ -11,7 +11,7 @@ type memoryTransport struct {
 	in     chan []byte
 	out    chan []byte
 	closed chan struct{}
-	once   sync.Once
+	once   *sync.Once
 }
 
 func (t *memoryTransport) Send(data []byte) error {
@@ -22,8 +22,12 @@ func (t *memoryTransport) Send(data []byte) error {
 	}
 	cp := make([]byte, len(data))
 	copy(cp, data)
-	t.out <- cp
-	return nil
+	select {
+	case t.out <- cp:
+		return nil
+	case <-t.closed:
+		return NewStatus(CodeUnavailable, "data channel is not open")
+	}
 }
 
 func (t *memoryTransport) Recv() ([]byte, error) {
@@ -46,9 +50,9 @@ func (t *memoryTransport) Close() error {
 func MemoryTransportPair() (Transport, Transport) {
 	ab := make(chan []byte, 1024)
 	ba := make(chan []byte, 1024)
-	a := &memoryTransport{in: ba, out: ab, closed: make(chan struct{})}
-	b := &memoryTransport{in: ab, out: ba, closed: make(chan struct{})}
-	// Closing either side ends both receive loops.
-	go func() { <-a.closed; b.Close() }()
+	// A shared signal wakes both readers and blocked writers immediately.
+	closed, once := make(chan struct{}), new(sync.Once)
+	a := &memoryTransport{in: ba, out: ab, closed: closed, once: once}
+	b := &memoryTransport{in: ab, out: ba, closed: closed, once: once}
 	return a, b
 }

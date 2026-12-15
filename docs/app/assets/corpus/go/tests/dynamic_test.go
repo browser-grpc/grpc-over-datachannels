@@ -203,7 +203,7 @@ func TestDynamicOracleClientCallsOfficialServer(t *testing.T) {
 	if err := bridge.Start(); err != nil {
 		skipOraclef(t, "cannot start bridge: %v", err)
 	}
-	t.Cleanup(func() { _ = bridge.Process.Kill() })
+	t.Cleanup(func() { stopFixture(bridge) })
 
 	client := grpcdc.NewDynamicClient(
 		grpcdc.NewChannel(echo.NewStdioTransport(bridgeIn, bridgeOut)), model)
@@ -223,7 +223,7 @@ func TestDynamicOracleOfficialClientCallsDynamicServer(t *testing.T) {
 	if err := bridge.Start(); err != nil {
 		skipOraclef(t, "cannot start bridge: %v", err)
 	}
-	t.Cleanup(func() { _ = bridge.Process.Kill() })
+	t.Cleanup(func() { stopFixture(bridge) })
 
 	runJavaClient(t, port)
 }

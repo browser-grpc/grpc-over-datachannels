@@ -51,6 +51,15 @@ class _Front extends EchoServiceImpl {
 /// Tracing: nested callee call joins the trace via the bound channel.
 Future<void> testTracing() async {
   final rec = _Recorder();
+  check(parseTraceparent("ff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01") == null, "invalid parent");
+  check(parseTraceparent("00-00000000000000000000000000000000-bbbbbbbbbbbbbbbb-01") == null, "invalid parent");
+  check(parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0000000000000000-01") == null, "invalid parent");
+  check(parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01-extra") == null, "invalid parent");
+  check(parseTraceparent("00-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-bbbbbbbbbbbbbbbb-01") == null, "invalid parent");
+  check(parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1") == null, "invalid parent");
+  check(parseTraceparent("01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra")?.sampled == false, "sampled flag");
+  check(parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03")?.sampled == true, "sampled flag");
+
   setTracer(rec);
   try {
     final (a2, b2) = memoryTransportPair();

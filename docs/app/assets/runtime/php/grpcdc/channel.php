@@ -243,11 +243,13 @@ class ClientStream
             if ($event === null) {
                 if ($this->deadline !== null && Endpoint::nowSeconds() >= $this->deadline) {
                     $this->terminated = true;
+                    $this->endTrace("DEADLINE_EXCEEDED");
                     $this->endpoint->cancelStream($this->streamId);
                     throw new StatusError(Wire::CODE_DEADLINE_EXCEEDED, "deadline exceeded");
                 }
                 if ($this->input->closedFlag) {
                     $this->terminated = true;
+                    $this->endTrace("UNAVAILABLE");
                     throw new StatusError(Wire::CODE_UNAVAILABLE, "data channel closed");
                 }
                 $input = $this->input;
@@ -292,6 +294,7 @@ class ClientStream
             return;
         }
         $this->terminated = true;
+        $this->endTrace("CANCELLED");
         $this->endpoint->cancelStream($this->streamId);
     }
 

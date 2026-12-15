@@ -55,6 +55,8 @@ void TestDeadline() {
   Check(grpcdc::Codec::ParseTimeout(grpcdc::Codec::EncodeTimeout(milliseconds(250)))
             == milliseconds(250),
         "timeout round trip");
+  Check(grpcdc::Codec::EncodeTimeout(milliseconds(100000000000LL)) == "1666667M", "long timeout");
+  Check(grpcdc::Codec::EncodeTimeout(milliseconds(6000000001000LL)) == "1666667H", "long timeout");
   Check(!grpcdc::Codec::ParseTimeout("10x").has_value(), "junk timeout");
 
   auto pair = grpcdc::MemoryTransportPair();

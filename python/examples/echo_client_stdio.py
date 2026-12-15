@@ -18,7 +18,10 @@ def req(message, count=0):
 
 
 def main():
-    transport = StdioTransport(sys.stdout.buffer, sys.stdin.buffer)
+    # The daemon reader may still be waiting for EOF at interpreter exit.
+    # Read from FileIO so it cannot hold stdin's buffered lock during shutdown.
+    # StdioTransport already loops to assemble partial reads.
+    transport = StdioTransport(sys.stdout.buffer, sys.stdin.buffer.raw)
     client = echo_grpc_dc.EchoClient(grpcdc.Channel(transport))
 
     unary = client.Unary(req("hello"))

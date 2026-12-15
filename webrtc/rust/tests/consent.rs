@@ -156,10 +156,9 @@ fn consent_failure_fires_when_remote_endpoint_shuts_down() {
     );
     assert!(offerer_ep.is_alive());
 
-    // Kill the remote: endpoint shutdown stops its demux
-    // thread, so consent checks go unanswered and expiry must
-    // surface locally (callback + endpoint shutdown).
-    answerer_ep.shutdown();
+    // Simulate a silent disconnect. Graceful shutdown would send
+    // SCTP SHUTDOWN and end the association before consent expired.
+    drop(answerer_ep);
     rx.recv_timeout(Duration::from_secs(10))
         .expect("consent failure never fired after the peer died");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);

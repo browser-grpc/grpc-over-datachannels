@@ -45,7 +45,7 @@ final class Status
         return Wire::STATUS_NAMES[$code] ?? ("CODE_" . $code);
     }
 
-    // --- Homegrown tracing (beta) (W3C traceparent propagation) --------
+    // --- Homegrown tracing (W3C traceparent propagation) --------
     // Dormant until Status::setTracer registers an observer with
     // traceStart/traceEnd-style callbacks. Provide an object with
     // onStart($kind, $method, $traceId, $spanId, $parentSpanId)
@@ -99,12 +99,12 @@ final class Status
         if ($value === null) {
             return null;
         }
-        $parts = explode("-", $value);
-        if (count($parts) !== 4 || strlen($parts[1]) !== 32 || strlen($parts[2]) !== 16) {
-            return null;
-        }
-        if (!ctype_xdigit($parts[1]) || !ctype_xdigit($parts[2])
-            || strlen($parts[3]) !== 2 || !ctype_xdigit($parts[3])) {
+        $parts = explode("-", $value, 5);
+        if (count($parts) < 4 || ($parts[0] === "00" && count($parts) !== 4)
+            || strlen($parts[0]) !== 2 || $parts[0] === "ff" || strlen($parts[3]) !== 2
+            || strlen($parts[1]) !== 32 || strlen($parts[2]) !== 16
+            || $parts[1] === str_repeat("0", 32) || $parts[2] === str_repeat("0", 16)
+            || preg_match('/[^0-9a-f]/', $parts[0] . $parts[1] . $parts[2] . $parts[3])) {
             return null;
         }
         return [$parts[1], $parts[2], (hexdec($parts[3]) & 1) === 1];
@@ -250,6 +250,9 @@ final class Codec
                 "payload length $length does not match message size " . strlen($data)
             );
         }
+        if ($parts["type"] === Wire::FRAME_DATA && $length > self::MAX_DATA_PAYLOAD) {
+            throw new StatusError(Wire::CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB");
+        }
         return [$parts["type"], $parts["stream"], substr($data, self::HEADER_LEN)];
     }
 
@@ -284,14 +287,14 @@ final class Codec
 
     // gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
     // units H/M/S/m/u/n (at most 8 digits). Encoding uses
-    // milliseconds (seconds past the digit limit), rounded up.
+    // milliseconds or coarser units, rounded up to fit eight digits.
     public static function encodeTimeout(float $seconds): string
     {
-        $ms = (int)ceil($seconds * 1000.0);
-        if ($ms <= 99999999) {
-            return $ms . "m";
+        if (!($seconds > 0)) return "0m";
+        foreach (["m" => $seconds * 1000, "S" => $seconds, "M" => $seconds / 60, "H" => $seconds / 3600] as $unit => $value) {
+            if ($value <= 99999999) return ((int)ceil($value)) . $unit;
         }
-        return ((int)ceil($seconds)) . "S";
+        return "99999999H";
     }
 
     /** Decoded grpc-timeout in seconds, or null when malformed. */

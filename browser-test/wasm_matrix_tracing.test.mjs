@@ -14,7 +14,7 @@
 // over the JS bridge.
 
 import assert from "node:assert/strict";
-import { launchBrowser, runEngines, startStaticServer } from "./harness.mjs";
+import { launchBrowser, runEngines, startStaticServer, withTimeout } from "./harness.mjs";
 
 import { Peer } from "../webrtc/js/peer.js";
 
@@ -326,15 +326,11 @@ async function runPair(name, pair) {
     // Per-pair deadline: a wedged pair must fail with its name
     // attached, not eat the whole suite's timeout (a hung
     // evaluate otherwise stalls every later pair).
-    const result = await Promise.race([
+    const result = await withTimeout(
       clientPg.evaluate((fn) => window[fn](), pair.runClient),
-      new Promise((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`pair timed out after 180s: ${pair.clientLabel} -> ${pair.serverLabel}`)),
-          180000,
-        ),
-      ),
-    ]);
+      180000,
+      `pair timed out after 180s: ${pair.clientLabel} -> ${pair.serverLabel}`,
+    );
     assert.equal(pair.exactSingle ? result.message : result.unary, "echo: hello");
 
     // Server span ends can land a tick after the client sees the

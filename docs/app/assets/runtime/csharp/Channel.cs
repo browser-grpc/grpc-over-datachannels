@@ -84,15 +84,14 @@ public class Channel
         internal bool StructCodec;
         internal Tracing.TraceContext TraceCtx;
         internal string TracePath;
-        private bool _traceEnded;
+        private int _traceEnded;
         private bool _terminated;
         private bool _disposed;
 
         internal void EndTrace(string status)
         {
-            if (!_traceEnded)
+            if (System.Threading.Interlocked.Exchange(ref _traceEnded, 1) == 0)
             {
-                _traceEnded = true;
                 Tracing.TraceEnd("client", TracePath, TraceCtx, status);
             }
         }
@@ -125,6 +124,7 @@ public class Channel
                 return;
             }
             _terminated = true;
+            EndTrace("CANCELLED");
             _endpoint.CancelStream(StreamId);
         }
 
@@ -157,6 +157,7 @@ public class Channel
             }
             catch (TimeoutException)
             {
+                EndTrace("DEADLINE_EXCEEDED");
                 Cancel();
                 throw new StatusException(Wire.CodeDeadlineExceeded, "deadline exceeded");
             }
@@ -175,6 +176,7 @@ public class Channel
                 if (evt == null)
                 {
                     _terminated = true;
+                    EndTrace("UNAVAILABLE");
                     throw new StatusException(Wire.CodeUnavailable, "data channel closed");
                 }
                 switch (evt.Kind)

@@ -24,7 +24,7 @@ object StatusException {
 }
 
 /**
- * Homegrown tracing (beta): W3C traceparent propagation with a span
+ * Homegrown tracing: W3C traceparent propagation with a span
  * observer. Dormant until Tracing.setTracer registers one;
  * generated code stays dependency-free (sampling and export are
  * the application's problem).
@@ -71,13 +71,13 @@ object Tracing {
 
   def parseTraceparent(value: String): Parent = {
     if (value == null) return null
-    val parts = value.split("-")
-    if (parts.length != 4 || parts(1).length != 32 || parts(2).length != 16) return null
-    if (!parts(1).forall(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return null
-    if (!parts(2).forall(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return null
-    var flags = -1
-    try { flags = Integer.parseInt(parts(3), 16) } catch { case _: Throwable => () }
-    if (flags < 0) return null
+    val parts = value.split("-", 5)
+    if (parts.length < 4 || (parts(0) == "00" && parts.length != 4)) return null
+    if (parts(0).length != 2 || parts(0) == "ff" || parts(3).length != 2) return null
+    if (parts(1).length != 32 || parts(2).length != 16) return null
+    if (parts(1).forall(_ == '0') || parts(2).forall(_ == '0')) return null
+    if (!parts.take(4).forall(_.forall(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))) return null
+    val flags = Integer.parseInt(parts(3), 16)
     Parent(parts(1), parts(2), (flags & 1) == 1)
   }
 

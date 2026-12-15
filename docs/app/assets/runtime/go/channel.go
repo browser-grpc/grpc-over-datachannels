@@ -62,7 +62,7 @@ type ClientStream struct {
 	ctx        context.Context
 	traceCtx   *traceContext
 	tracePath  string
-	traceEnded bool
+	traceOnce  sync.Once
 	structCodec bool
 	done       chan struct{}
 	finishOnce sync.Once
@@ -94,10 +94,9 @@ func (s *ClientStream) Trailer() map[string]string {
 }
 
 func (s *ClientStream) endTrace(status string) {
-	if !s.traceEnded {
-		s.traceEnded = true
+	s.traceOnce.Do(func() {
 		traceEnd("client", s.tracePath, s.traceCtx, status)
-	}
+	})
 }
 
 // Recv decodes the next response into resp. io.EOF means the call
@@ -106,21 +105,31 @@ func (s *ClientStream) Recv(resp Unmarshaler) error {
 	for {
 		var ev streamEvent
 		var ok bool
+		var done <-chan struct{}
 		if s.ctx != nil {
-			select {
-			case ev, ok = <-s.in.events:
-			case <-s.ctx.Done():
-				s.finish()
-				s.ep.cancelStream(s.id)
-				if errors.Is(s.ctx.Err(), context.DeadlineExceeded) {
-					return NewStatus(CodeDeadlineExceeded, "deadline exceeded")
-				}
-				return NewStatus(CodeCancelled, "call cancelled")
+			done = s.ctx.Done()
+		}
+		select {
+		case <-s.in.stopped:
+			s.finish()
+			if err := callContextError(s.ctx); err != nil {
+				s.endTrace(Status(err).Code.Name())
+				return err
 			}
-		} else {
-			ev, ok = <-s.in.events
+			s.endTrace(s.in.err.Code.Name())
+			return s.in.err
+		default:
+		}
+		select {
+		case ev, ok = <-s.in.events:
+		case <-s.in.stopped:
+			continue // report shutdown above, ahead of buffered events
+		case <-done:
+			s.Cancel()
+			return callContextError(s.ctx)
 		}
 		if !ok {
+			s.endTrace("UNAVAILABLE")
 			s.finish()
 			return NewStatus(CodeUnavailable, "data channel closed")
 		}
@@ -187,7 +196,23 @@ func (ch *Channel) AddClientInterceptor(interceptor ClientInterceptor) {
 	ch.interceptors = append(ch.interceptors, interceptor)
 }
 
+func callContextError(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	switch ctx.Err() {
+	case context.DeadlineExceeded:
+		return NewStatus(CodeDeadlineExceeded, "deadline exceeded")
+	case context.Canceled:
+		return NewStatus(CodeCancelled, "call cancelled")
+	}
+	return nil
+}
+
 func (ch *Channel) open(ctx context.Context, path string, metadata map[string]string) (*ClientStream, error) {
+	if err := callContextError(ctx); err != nil {
+		return nil, err
+	}
 	if metadata == nil {
 		metadata = map[string]string{}
 	}
@@ -200,6 +225,9 @@ func (ch *Channel) open(ctx context.Context, path string, metadata map[string]st
 		if ctx == nil {
 			ctx = context.Background()
 		}
+	}
+	if err := callContextError(ctx); err != nil {
+		return nil, err
 	}
 	var traceCtx *traceContext
 	_, hasDeadline := ctx.Deadline()
@@ -259,8 +287,21 @@ func (ch *Channel) open(ctx context.Context, path string, metadata map[string]st
 // returns CodeCancelled (or CodeDeadlineExceeded when the abort
 // came from the context deadline).
 func (s *ClientStream) Cancel() {
+	if s.ctx != nil && s.ctx.Err() == context.DeadlineExceeded {
+		s.endTrace("DEADLINE_EXCEEDED")
+	} else {
+		s.endTrace("CANCELLED")
+	}
 	s.finish()
 	s.ep.cancelStream(s.id)
+}
+
+func (stream *ClientStream) sendFrame(frame []byte) error {
+	if err := callContextError(stream.ctx); err != nil {
+		stream.Cancel()
+		return err
+	}
+	return stream.ep.SendFrame(frame)
 }
 
 func (ch *Channel) sendMessage(stream *ClientStream, msg Marshaler) error {
@@ -272,7 +313,7 @@ func (ch *Channel) sendMessage(stream *ClientStream, msg Marshaler) error {
 	if err != nil {
 		return err
 	}
-	return ch.ep.SendFrame(frame)
+	return stream.sendFrame(frame)
 }
 
 func (ch *Channel) halfClose(stream *ClientStream) error {
@@ -280,7 +321,7 @@ func (ch *Channel) halfClose(stream *ClientStream) error {
 	if err != nil {
 		return err
 	}
-	return ch.ep.SendFrame(frame)
+	return stream.sendFrame(frame)
 }
 
 // Unary runs a unary call, decoding the single response into resp.

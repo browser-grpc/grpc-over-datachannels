@@ -17,6 +17,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`bdd_schemas_test.go`](bdd_schemas_test.go) — BDD scenario suite (generated)
 - [`bdd_sidecar_test.go`](bdd_sidecar_test.go) — BDD scenario suite (generated)
 - [`bdd_test.go`](bdd_test.go) — BDD scenario suite (generated)
+- [`cancellation_test.go`](cancellation_test.go) — Generated suite/example
 - [`codec_test.go`](codec_test.go) — Wire codec vectors
 - [`connectmux_parity_test.go`](connect/connectmux_parity_test.go) — Generated suite/example
 - [`connectmux_test.go`](connect/connectmux_test.go) — Generated suite/example
@@ -25,12 +26,15 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`deadline_test.go`](deadline_test.go) — Deadline propagation and enforcement
 - [`dynamic_test.go`](dynamic_test.go) — Generated suite/example
 - [`echo_e2e_test.go`](echo_e2e_test.go) — Echo: all four call shapes
+- [`allocation_test.go`](eventbus/allocation_test.go) — Generated suite/example
 - [`coverage_bus_test.go`](eventbus/coverage_bus_test.go) — Generated suite/example
 - [`pb_bench_test.go`](eventbus/pb_bench_test.go) — Generated suite/example
 - [`eventbus_test.go`](eventbus_test.go) — Event bus end-to-end
+- [`codec_properties_test.go`](examples/codec_properties_test.go) — Wire codec vectors
 - [`coverage_examples_test.go`](examples/coverage_examples_test.go) — Generated suite/example
 - [`echo_pb_test.go`](examples/echo_pb_test.go) — Echo: all four call shapes
 - [`otlp_tracer_test.go`](examples/otlp_tracer_test.go) — Tracing: traceparent propagation, span observers, nested calls
+- [`frame_properties_test.go`](frame_properties_test.go) — Generated suite/example
 - [`http2_oracle_test.go`](http2_oracle_test.go) — Official-implementation oracle, via the proxy
 - [`http2_stats_test.go`](http2_stats_test.go) — HTTP/2 transport
 - [`http_signaling_test.go`](http_signaling_test.go) — Generated suite/example
@@ -47,8 +51,10 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`oracle_driver_generated_test.go`](oracle_driver_generated_test.go) — Official-implementation oracle, via the proxy
 - [`oracle_test.go`](oracle_test.go) — Official-implementation oracle, via the proxy
 - [`pb_messages_test.go`](pb_messages_test.go) — Generated suite/example
+- [`peer_cancel_test.go`](peer_cancel_test.go) — Generated suite/example
 - [`registration_test.go`](registration_test.go) — Generated suite/example
 - [`registry_test.go`](registry_test.go) — Generated suite/example
+- [`reliability_test.go`](reliability_test.go) — Generated suite/example
 - [`rendezvous_auth_test.go`](rendezvous_auth_test.go) — Generated suite/example
 - [`rendezvous_test.go`](rendezvous_test.go) — Generated suite/example
 - [`sidecar_test.go`](sidecar_test.go) — Sidecar transport
@@ -59,6 +65,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 
 ## Examples
 
+- [`codec_properties_test.go`](examples/codec_properties_test.go) — Wire codec vectors
 - [`coverage_examples_test.go`](examples/coverage_examples_test.go) — Generated suite/example
 - [`main.go`](examples/direct_echo/main.go) — Generated suite/example
 - [`dynamic_echo.go`](examples/dynamic_echo.go) — Echo: all four call shapes

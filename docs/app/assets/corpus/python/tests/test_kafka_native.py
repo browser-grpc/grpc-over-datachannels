@@ -336,6 +336,16 @@ class TestKafkaNativeSasl(unittest.TestCase):
 
 @unittest.skipUnless(LIB and TLS_BROKER and TLS_CA, "TLS native env unset")
 class TestKafkaNativeTls(unittest.TestCase):
+    def test_tls_rejects_wrong_server_name(self):
+        from grpcdc.kafka_native import NativeKafkaError
+        client = NativeKafkaClient(TLS_BROKER, tls_ca_cert=TLS_CA,
+                                   tls_server_name="wrong-broker.invalid")
+        try:
+            with self.assertRaisesRegex(NativeKafkaError, "kafka tls handshake"):
+                client.Metadata(kafka_pb.MetadataRequest(topics=[]))
+        finally:
+            client.close()
+
     def test_tls_metadata(self):
         client = NativeKafkaClient(TLS_BROKER, tls_ca_cert=TLS_CA)
         try:

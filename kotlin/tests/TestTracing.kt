@@ -51,6 +51,15 @@ private class Front(private val downstreamChannel: Channel) : EchoGrpcDc.EchoSer
 
 fun testTracing() {
     val rec = Recorder()
+    check(Tracing.parseTraceparent("ff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01") == null, "invalid parent")
+    check(Tracing.parseTraceparent("00-00000000000000000000000000000000-bbbbbbbbbbbbbbbb-01") == null, "invalid parent")
+    check(Tracing.parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0000000000000000-01") == null, "invalid parent")
+    check(Tracing.parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01-extra") == null, "invalid parent")
+    check(Tracing.parseTraceparent("00-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-bbbbbbbbbbbbbbbb-01") == null, "invalid parent")
+    check(Tracing.parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1") == null, "invalid parent")
+    check(Tracing.parseTraceparent("01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra")?.sampled == false, "sampled flag")
+    check(Tracing.parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03")?.sampled == true, "sampled flag")
+
     Tracing.setTracer(rec)
     try {
         val (a2, b2) = MemoryTransport.pair()

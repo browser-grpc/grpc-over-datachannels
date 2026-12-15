@@ -59,7 +59,7 @@ func Status(err error) *StatusError {
 	return NewStatus(CodeInternal, err.Error())
 }
 
-// --- Homegrown tracing (beta) (W3C traceparent propagation) -------------
+// --- Homegrown tracing (W3C traceparent propagation) -------------
 // Dormant until SetTracer registers an observer. Generated code
 // stays dependency-free: sampling and export are the app's problem.
 
@@ -148,20 +148,21 @@ func FormatTraceparent(traceID, spanID string, sampled bool) string {
 
 // ParseTraceparent parses a traceparent header value.
 func ParseTraceparent(value string) *traceContext {
-	parts := strings.Split(value, "-")
-	if len(parts) != 4 || len(parts[1]) != 32 || len(parts[2]) != 16 {
+	parts := strings.SplitN(value, "-", 5)
+	if len(parts) < 4 || (parts[0] == "00" && len(parts) != 4) ||
+		len(parts[0]) != 2 || parts[0] == "ff" || len(parts[3]) != 2 ||
+		len(parts[1]) != 32 || len(parts[2]) != 16 ||
+		parts[1] == "00000000000000000000000000000000" || parts[2] == "0000000000000000" {
 		return nil
 	}
-	if _, err := hex.DecodeString(parts[1]); err != nil {
-		return nil
+	for _, part := range parts[:4] {
+		for _, c := range part {
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+				return nil
+			}
+		}
 	}
-	if _, err := hex.DecodeString(parts[2]); err != nil {
-		return nil
-	}
-	flags, err := hex.DecodeString(parts[3])
-	if err != nil || len(flags) != 1 {
-		return nil
-	}
+	flags, _ := hex.DecodeString(parts[3])
 	return &traceContext{TraceID: parts[1], SpanID: parts[2], Sampled: flags[0]&1 == 1}
 }
 
@@ -337,7 +338,11 @@ func DecodeFrame(data []byte) (FrameType, uint32, []byte, error) {
 		return 0, 0, nil, NewStatus(CodeInvalidArgument,
 			fmt.Sprintf("payload length %d does not match message size %d", length, len(data)))
 	}
-	return FrameType(data[0]), binary.BigEndian.Uint32(data[1:5]), data[HeaderLen:], nil
+	frameType, id := FrameType(data[0]), binary.BigEndian.Uint32(data[1:5])
+	if frameType == FrameData && length > MaxDataPayload {
+		return frameType, id, nil, NewStatus(CodeResourceExhausted, "DATA payload exceeds 16 MiB")
+	}
+	return frameType, id, data[HeaderLen:], nil
 }
 
 type headersBody struct {
@@ -354,14 +359,20 @@ type Headers struct {
 
 // gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
 // units H/M/S/m/u/n (at most 8 digits). Encoding uses
-// milliseconds (seconds past the digit limit), rounded up so a
+// milliseconds, seconds, minutes or hours, rounded up so a
 // deadline never shrinks in propagation.
 func EncodeTimeout(d time.Duration) string {
-	ms := (d + time.Millisecond - 1) / time.Millisecond
-	if ms <= 99999999 {
-		return fmt.Sprintf("%dm", ms)
+	if d <= 0 {
+		return "0m"
 	}
-	return fmt.Sprintf("%dS", (d+time.Second-1)/time.Second)
+	for i, unit := range [...]time.Duration{time.Millisecond, time.Second, time.Minute, time.Hour} {
+		// Subtract before dividing so rounding cannot overflow.
+		n := (d-1)/unit + 1
+		if n <= 99999999 {
+			return fmt.Sprintf("%d%c", n, "mSMH"[i])
+		}
+	}
+	return "99999999H"
 }
 
 // ParseTimeout decodes a grpc-timeout value; ok is false when malformed.
@@ -392,6 +403,10 @@ func ParseTimeout(text string) (time.Duration, bool) {
 			return 0, false
 		}
 		n = n*10 + int(c-'0')
+	}
+	const maxDuration = time.Duration(1<<63 - 1)
+	if time.Duration(n) > maxDuration/unit {
+		return maxDuration, true
 	}
 	return time.Duration(n) * unit, true
 }

@@ -3,36 +3,49 @@
 """In-memory transport pair for tests (one queue per direction)."""
 
 import queue
+import threading
 
 from .endpoint import Transport
 
 _SENTINEL = object()
 
 
+class _MemoryLink:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.closed = False
+
+
 class _MemoryTransport(Transport):
-    def __init__(self, inbox, outbox):
+    def __init__(self, inbox, outbox, link):
         self._inbox = inbox
         self._outbox = outbox
-        self._closed = False
+        self._link = link
 
     def send(self, data):
-        if self._closed:
-            raise EOFError("transport closed")
-        self._outbox.put(bytes(data))
+        with self._link.lock:
+            if self._link.closed:
+                raise EOFError("transport closed")
+            self._outbox.put(bytes(data))
 
     def recv(self):
         item = self._inbox.get()
         if item is _SENTINEL:
+            self._inbox.put(_SENTINEL)
             raise EOFError("transport closed")
         return item
 
     def close(self):
-        self._closed = True
-        self._inbox.put(_SENTINEL)
+        with self._link.lock:
+            if not self._link.closed:
+                self._link.closed = True
+                self._inbox.put(_SENTINEL)
+                self._outbox.put(_SENTINEL)
 
 
 def memory_transport_pair():
     """Two connected in-memory transports."""
     a_to_b = queue.Queue()
     b_to_a = queue.Queue()
-    return _MemoryTransport(b_to_a, a_to_b), _MemoryTransport(a_to_b, b_to_a)
+    link = _MemoryLink()
+    return _MemoryTransport(b_to_a, a_to_b, link), _MemoryTransport(a_to_b, b_to_a, link)

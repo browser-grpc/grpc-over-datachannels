@@ -184,6 +184,9 @@ function Codec.decodeFrame(data)
     raise(Status.new(wire.CODE_INVALID_ARGUMENT,
       "payload length " .. length .. " does not match message size " .. #data))
   end
+  if data:byte(1) == wire.FRAME_DATA and length > Codec.MAX_DATA_PAYLOAD then
+    raise(Status.new(wire.CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB"))
+  end
   return {
     type = data:byte(1),
     streamId = getU32(data, 2),
@@ -231,13 +234,14 @@ end
 
 --- gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
 --- units H/M/S/m/u/n (at most 8 digits). Encoding uses
---- milliseconds (seconds past the digit limit), rounded up.
+--- milliseconds or coarser units, rounded up to fit eight digits.
 function Codec.encodeTimeout(seconds)
-  local ms = math.ceil(seconds * 1000)
-  if ms <= 99999999 then
-    return string.format("%dm", ms)
-  end
-  return string.format("%dS", math.ceil(seconds))
+  if not (seconds > 0) then return "0m" end
+  if seconds * 1000.0 <= 99999999 then return string.format("%dm", math.ceil(seconds * 1000.0)) end
+  if seconds <= 99999999 then return string.format("%dS", math.ceil(seconds)) end
+  if seconds <= 99999999 * 60 then return string.format("%dM", math.ceil(seconds / 60)) end
+  if seconds <= 99999999 * 3600 then return string.format("%dH", math.ceil(seconds / 3600)) end
+  return "99999999H"
 end
 
 --- Decoded grpc-timeout in seconds, or nil when malformed.

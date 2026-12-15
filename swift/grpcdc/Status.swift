@@ -29,7 +29,7 @@ public struct StatusException: Error, CustomStringConvertible {
     }
 }
 
-/// Homegrown tracing (beta): W3C traceparent propagation with a span
+/// Homegrown tracing: W3C traceparent propagation with a span
 /// observer. Dormant until Tracing.SetTracer registers one;
 /// generated code stays dependency-free (sampling and export are
 /// the application's problem).
@@ -80,9 +80,12 @@ public enum Tracing {
 
     public static func ParseTraceparent(_ value: String?) -> Parent? {
         guard let value else { return nil }
-        let parts = value.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 4, parts[1].count == 32, parts[2].count == 16 else { return nil }
+        let parts = value.split(separator: "-", maxSplits: 4, omittingEmptySubsequences: false)
         let isHex: (Unicode.Scalar) -> Bool = { ($0.value >= 48 && $0.value <= 57) || ($0.value >= 97 && $0.value <= 102) }
+        guard parts.count >= 4, parts[0] != "00" || parts.count == 4,
+              parts[0].count == 2, parts[0] != "ff", parts[0].unicodeScalars.allSatisfy(isHex),
+              parts[1].count == 32, parts[2].count == 16,
+              parts[1].contains(where: { $0 != "0" }), parts[2].contains(where: { $0 != "0" }) else { return nil }
         guard parts[1].unicodeScalars.allSatisfy(isHex),
               parts[2].unicodeScalars.allSatisfy(isHex) else { return nil }
         guard parts[3].count == 2, parts[3].unicodeScalars.allSatisfy(isHex),

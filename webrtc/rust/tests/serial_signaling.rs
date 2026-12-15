@@ -211,7 +211,7 @@ fn sleep_wake_reconnects_over_serial() {
     // down, its side of the link goes silent. Consent expiry
     // must surface the loss on the awake side.
     drop(b_channel);
-    b_ep.shutdown();
+    drop(b_ep);
     fail_rx
         .recv_timeout(Duration::from_secs(10))
         .expect("consent failure fires when the peer sleeps");

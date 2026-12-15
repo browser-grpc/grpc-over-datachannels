@@ -58,9 +58,28 @@ public final class TestDeadline {
         }
     }
 
+    static void cancelOnce() {
+        var frames = new java.util.ArrayList<byte[]>();
+        Endpoint ep = new Endpoint(new Transport() {
+            public void send(byte[] frame) { frames.add(frame); }
+            public byte[] recv() { throw new AssertionError("unexpected read"); }
+        }, true);
+        long id = ep.openStream().id();
+        ep.cancelStream(id);
+        ep.cancelStream(id);
+        long completed = ep.openStream().id();
+        ep.closeStream(completed);
+        ep.cancelStream(completed);
+        check(frames.size() == 1 && frames.get(0)[0] == Wire.FRAME_RST,
+                "only live streams should send a reset");
+    }
+
     public static void main(String[] args) throws Exception {
+        cancelOnce();
         check(Codec.parseTimeout(Codec.encodeTimeout(Duration.ofMillis(250))).equals(Duration.ofMillis(250)),
                 "timeout round trip");
+        check(Codec.encodeTimeout(Duration.ofSeconds(100000000L)).equals("1666667M"), "long timeout");
+        check(Codec.encodeTimeout(Duration.ofSeconds(6000000001L)).equals("1666667H"), "long timeout");
         check(Codec.parseTimeout("10x") == null, "junk timeout");
 
         Transport[] pair = MemoryTransport.pair();

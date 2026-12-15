@@ -73,6 +73,15 @@ class Front : public echo::EchoServiceImpl {
 
 void TestTracing() {
   Recorder rec;
+  Check(!grpcdc::Tracing::ParseTraceparent("ff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"), "invalid parent");
+  Check(!grpcdc::Tracing::ParseTraceparent("00-00000000000000000000000000000000-bbbbbbbbbbbbbbbb-01"), "invalid parent");
+  Check(!grpcdc::Tracing::ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0000000000000000-01"), "invalid parent");
+  Check(!grpcdc::Tracing::ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01-extra"), "invalid parent");
+  Check(!grpcdc::Tracing::ParseTraceparent("00-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-bbbbbbbbbbbbbbbb-01"), "invalid parent");
+  Check(!grpcdc::Tracing::ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1"), "invalid parent");
+  Check(grpcdc::Tracing::ParseTraceparent("01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra").value().sampled == false, "sampled flag");
+  Check(grpcdc::Tracing::ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03").value().sampled == true, "sampled flag");
+
   grpcdc::Tracing::SetTracer(&rec);
   // The tracer slot is process-global; clear it on exit via scope.
   struct ClearTracer {

@@ -33,40 +33,36 @@ type streamEvent struct {
 	status  *StatusError
 }
 
-// streamInput is the receiving queue of one stream. The channel closes
-// after a terminal (trailers/RST) event has been delivered. All sends
-// and the close are serialized on mu: the read loop, cancelStream and
-// failAll may touch one stream concurrently, and a send racing a close
-// would panic.
+// Only the endpoint read loop writes events and closes the queue after
+// peer trailers/RST. Local shutdown must also wake a blocked delivery
+// when the buffer is full, so it uses a separate signal.
 type streamInput struct {
-	events chan streamEvent
-	mu     sync.Mutex
-	closed bool
+	events  chan streamEvent
+	stopped chan struct{}
+	once    sync.Once
+	err     *StatusError // published by closing stopped
+	cancel  context.CancelFunc // set before publishing an inbound call
 }
 
 func newStreamInput() *streamInput {
-	return &streamInput{events: make(chan streamEvent, 256)}
+	return &streamInput{events: make(chan streamEvent, 256), stopped: make(chan struct{})}
 }
 
-// deliver queues ev unless the stream already terminated.
 func (in *streamInput) deliver(ev streamEvent) {
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	if !in.closed {
-		in.events <- ev
+	select {
+	case in.events <- ev:
+	case <-in.stopped:
 	}
 }
 
-// terminate delivers the terminal event and closes the queue, once.
-func (in *streamInput) terminate(ev streamEvent) {
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	if in.closed {
-		return
-	}
-	in.closed = true
-	in.events <- ev
-	close(in.events)
+func (in *streamInput) stop(err *StatusError) {
+	in.once.Do(func() {
+		in.err = err
+		close(in.stopped)
+		if in.cancel != nil {
+			in.cancel()
+		}
+	})
 }
 
 // Dispatcher handles one inbound call (installed by Server). The
@@ -196,18 +192,22 @@ func (ep *Endpoint) openStream() (uint32, *streamInput) {
 }
 
 func (ep *Endpoint) closeStream(id uint32) {
-	ep.streams.Delete(id)
+	if in, ok := ep.streams.LoadAndDelete(id); ok {
+		in.(*streamInput).stop(NewStatus(CodeCancelled, "call closed"))
+	}
 }
 
-// cancelStream aborts one stream with RST and forgets it locally.
-// The goroutine blocked in Recv selects on the call context, so it
-// wakes on its own; the synthetic event covers races where Recv is
-// entered after the abort.
 func (ep *Endpoint) cancelStream(id uint32) {
-	if in, ok := ep.streams.LoadAndDelete(id); ok {
-		in.(*streamInput).terminate(streamEvent{kind: eventRST, status: NewStatus(CodeCancelled, "call cancelled")})
+	ep.resetStream(id, NewStatus(CodeCancelled, "call cancelled"))
+}
+
+func (ep *Endpoint) resetStream(id uint32, status *StatusError) {
+	in, ok := ep.streams.LoadAndDelete(id)
+	if !ok {
+		return
 	}
-	if frame, err := statusFrame(FrameRst, id, NewStatus(CodeCancelled, "call cancelled")); err == nil {
+	in.(*streamInput).stop(status)
+	if frame, err := statusFrame(FrameRst, id, status); err == nil {
 		_ = ep.SendFrame(frame)
 	}
 }
@@ -233,7 +233,7 @@ func (ep *Endpoint) Close() {
 
 func (ep *Endpoint) failAll() {
 	ep.streams.Range(func(key, value any) bool {
-		value.(*streamInput).terminate(streamEvent{kind: eventRST, status: NewStatus(CodeUnavailable, "data channel closed")})
+		value.(*streamInput).stop(NewStatus(CodeUnavailable, "data channel closed"))
 		ep.streams.Delete(key)
 		return true
 	})
@@ -258,6 +258,9 @@ func (ep *Endpoint) readLoop() {
 func (ep *Endpoint) onBytes(data []byte) {
 	frameType, streamID, payload, err := DecodeFrame(data)
 	if err != nil {
+		if status := Status(err); status.Code == CodeResourceExhausted {
+			ep.resetStream(streamID, status)
+		}
 		return // malformed frame: drop, keep the channel up
 	}
 	switch frameType {
@@ -278,8 +281,16 @@ func (ep *Endpoint) onBytes(data []byte) {
 
 func (ep *Endpoint) onTerminal(streamID uint32, payload []byte, kind eventKind) {
 	if in := ep.stream(streamID); in != nil {
-		in.terminate(streamEvent{kind: kind, status: parseStatus(payload)})
-		ep.streams.Delete(streamID)
+		status := parseStatus(payload)
+		if in.cancel != nil {
+			// An inbound handler may be waiting on its context, not Recv.
+			in.stop(status)
+		} else {
+			// Clients must drain already queued responses before trailers.
+			in.deliver(streamEvent{kind: kind, status: status})
+			close(in.events)
+		}
+		ep.streams.CompareAndDelete(streamID, in)
 	}
 }
 
@@ -318,21 +329,38 @@ func (ep *Endpoint) onHeaders(streamID uint32, payload []byte) {
 		return
 	}
 	in := newStreamInput()
+	ctx := context.WithValue(context.Background(), metadataKey{}, headers.Metadata)
+	if d, ok := ParseTimeout(headers.Metadata["grpc-timeout"]); ok {
+		ctx, in.cancel = context.WithTimeout(ctx, d)
+	} else {
+		ctx, in.cancel = context.WithCancel(ctx)
+	}
 	ep.streams.Store(streamID, in)
+	// Close can race the read loop between its done check and Store.
+	select {
+	case <-ep.done:
+		ep.streams.CompareAndDelete(streamID, in)
+		in.stop(NewStatus(CodeUnavailable, "data channel closed"))
+		return
+	default:
+	}
 	sink := &responseSink{ep: ep, id: streamID}
 	go func() {
-		defer ep.streams.Delete(streamID)
-		// No eager HEADERS: initial metadata flushes lazily via
-		// the sink (first DATA, or here on a DATA-less success)
-		// so handlers can SetHeader first. Errors end
-		// trailers-only, as gRPC allows.
-		ctx := context.WithValue(context.Background(), metadataKey{}, headers.Metadata)
-		if d, ok := ParseTimeout(headers.Metadata["grpc-timeout"]); ok {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, d)
-			defer cancel()
+		defer ep.streams.CompareAndDelete(streamID, in)
+		defer in.stop(NewStatus(CodeCancelled, "call closed"))
+		if _, timed := ctx.Deadline(); timed {
+			// Wake request readers even if the peer never sends another frame.
+			stop := context.AfterFunc(ctx, func() { in.stop(Status(callContextError(ctx))) })
+			defer stop()
 		}
 		status := ep.dispatcher(ctx, headers, in, sink)
+		if ctx.Err() == context.Canceled {
+			return // reset or transport shutdown already terminated the call
+		}
+		if ctx.Err() == context.DeadlineExceeded {
+			status = NewStatus(CodeDeadlineExceeded, "deadline exceeded")
+		}
+		// Flush response headers lazily so handlers can set metadata first.
 		if status == nil {
 			status = NewStatus(CodeOk, "")
 			_ = sink.FlushHeaders()

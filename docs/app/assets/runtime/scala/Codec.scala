@@ -59,6 +59,9 @@ object Codec {
         Wire.CODE_INVALID_ARGUMENT,
         s"payload length $length does not match message size ${data.length}")
     }
+    if (data(0).toInt == Wire.FRAME_DATA && length > MAX_DATA_PAYLOAD) {
+      throw StatusException(Wire.CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
+    }
     val payload = new Array[Byte](data.length - HEADER_LEN)
     System.arraycopy(data, HEADER_LEN, payload, 0, payload.length)
     Frame(data(0).toInt & 0xff, getU32(data, 1), payload)
@@ -117,14 +120,17 @@ object Codec {
 
   // gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
   // units H/M/S/m/u/n (at most 8 digits). Encoding uses
-  // milliseconds (seconds past the digit limit), rounded up.
+  // milliseconds or coarser units, rounded up to fit eight digits.
   def encodeTimeout(timeout: java.time.Duration): String = {
-    var ms = timeout.toMillis
-    if (timeout.minusMillis(ms).toNanos > 0) ms += 1
+    if (timeout.isNegative || timeout.isZero) return "0m"
+    if (timeout.getSeconds >= 359999996400L) return "99999999H"
+    val ms = timeout.toMillis + (if (timeout.getNano % 1000000 == 0) 0 else 1)
     if (ms <= 99999999L) return s"${ms}m"
-    var secs = timeout.toSeconds
-    if (timeout.minusSeconds(secs).toNanos > 0) secs += 1
-    s"${secs}S"
+    val secs = (ms - 1) / 1000 + 1
+    if (secs <= 99999999L) return s"${secs}S"
+    val mins = (secs - 1) / 60 + 1
+    if (mins <= 99999999L) return s"${mins}M"
+    s"${(mins - 1) / 60 + 1}H"
   }
 
   /** Decoded grpc-timeout, or null when malformed/absent. */

@@ -23,6 +23,8 @@ import { fileURLToPath } from "node:url";
 import { chromium, firefox, webkit } from "playwright";
 import dgram from "node:dgram";
 
+import { buildGoServer, firstStdoutLine } from "./rendezvous_server.mjs";
+
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript" };
 const hasCoturn = spawnSync("turnserver", ["-h"], { encoding: "utf8" }).error == null;
@@ -36,16 +38,6 @@ async function freePort() {
   return port;
 }
 
-async function firstStdoutLine(proc) {
-  let buf = "";
-  for await (const chunk of proc.stdout) {
-    buf += chunk;
-    const at = buf.indexOf("\n");
-    if (at >= 0) return buf.slice(0, at);
-  }
-  throw new Error("server exited without a descriptor line");
-}
-
 if (!hasCoturn) {
   console.log("rendezvous-over-coturn: turnserver not on PATH; skipping");
   process.exit(0);
@@ -56,12 +48,7 @@ execFileSync("cargo", ["build", "--features", "webrtc", "--example", "rendezvous
   stdio: "inherit",
 });
 const rustBin = join(ROOT, "rust", "target", "debug", "examples", "rendezvous_echo");
-const goBin = join(ROOT, "browser-test", ".rendezvous-go-server");
-execFileSync("go", ["build", "-o", goBin, "./cmd/rendezvous_server"], {
-  cwd: join(ROOT, "go"),
-  stdio: "inherit",
-  env: { ...process.env, GOFLAGS: "-buildvcs=false" },
-});
+const goBin = buildGoServer();
 
 const turnPort = await freePort();
 const turn = spawn("turnserver", [

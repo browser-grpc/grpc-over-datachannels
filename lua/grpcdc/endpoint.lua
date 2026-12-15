@@ -195,14 +195,13 @@ end
 --- Abort one stream: RST towards the peer; a pending recv wakes
 --- with the cancellation status (the local input is closed with
 --- a synthetic RST event).
-function Endpoint:cancelStream(id)
-  local status = Status.new(wire.CODE_CANCELLED, "call cancelled")
+function Endpoint:cancelStream(id, status)
+  status = status or Status.new(wire.CODE_CANCELLED, "call cancelled")
   local input = self.streams[id]
   self.streams[id] = nil
-  if input ~= nil then
-    input:put({ kind = "rst", status = status })
-    input:close()
-  end
+  if input == nil then return end
+  input:put({ kind = "rst", status = status })
+  input:close()
   pcall(function()
     self:sendFrame(Codec.statusFrame(wire.FRAME_RST, id, status))
   end)
@@ -251,7 +250,12 @@ end
 function Endpoint:onBytes(data)
   if self.closed then return end
   local ok, frame = pcall(Codec.decodeFrame, data)
-  if not ok then return end -- malformed frame: drop, keep the channel up
+  if not ok then
+    if type(frame) == "table" and frame.code == wire.CODE_RESOURCE_EXHAUSTED then
+      self:cancelStream(Codec.getU32(data, 2), frame)
+    end
+    return
+  end -- malformed frame: drop, keep the channel up
 if frame.type == wire.FRAME_HEADERS then
     self:onHeaders(frame.streamId, frame.payload)
   elseif frame.type == wire.FRAME_DATA then

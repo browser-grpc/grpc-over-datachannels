@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { launchBrowser, newPage, runEngines, startStaticServer } from "./harness.mjs";
+import { launchBrowser, newPage, runEngines, startStaticServer, withTimeout } from "./harness.mjs";
 
 import { Peer } from "../webrtc/js/peer.js";
 import { parse } from "../webrtc/js/sdp.js";
@@ -73,10 +73,7 @@ async function runBrowser(name) {
     assert.notEqual(parse(restartAnswer).ufrag, parse(answer).ufrag, "answer ufrag must rotate");
     await page.evaluate((sdp) => window.__acceptAnswer(sdp), restartAnswer);
 
-    await Promise.race([
-      renominated,
-      new Promise((_, reject) => setTimeout(() => reject(new Error("renomination timed out")), 20000)),
-    ]);
+    await withTimeout(renominated, 20000, "renomination timed out");
     await page.waitForFunction(
       () => ["connected", "completed"].includes(window.__iceState()),
       null,

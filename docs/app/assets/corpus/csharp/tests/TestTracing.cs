@@ -50,6 +50,15 @@ public static class TestTracing
     public static void Run()
     {
         var rec = new Recorder();
+        Program.Check(Tracing.ParseTraceparent("ff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01") == null, "invalid parent");
+        Program.Check(Tracing.ParseTraceparent("00-00000000000000000000000000000000-bbbbbbbbbbbbbbbb-01") == null, "invalid parent");
+        Program.Check(Tracing.ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0000000000000000-01") == null, "invalid parent");
+        Program.Check(Tracing.ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01-extra") == null, "invalid parent");
+        Program.Check(Tracing.ParseTraceparent("00-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-bbbbbbbbbbbbbbbb-01") == null, "invalid parent");
+        Program.Check(Tracing.ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1") == null, "invalid parent");
+        Program.Check(Tracing.ParseTraceparent("01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra")?.Sampled == false, "sampled flag");
+        Program.Check(Tracing.ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03")?.Sampled == true, "sampled flag");
+
         Tracing.SetTracer(rec);
         try
         {

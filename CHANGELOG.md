@@ -3,7 +3,27 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
-## v0.52.0 — 2026-12-08
+## v0.53.0 — 2026-12-15
+
+- **Tracing is stable** across all 16 runtimes. Parsers reject zero IDs,
+  reserved and malformed versions, and invalid flags. Clients now close
+  spans on local cancellation and deadlines. Tracing remains opt-in.
+- The Python `grpc-dc` package now declares Production/Stable status.
+  The package version stays on the 0.x series.
+- Oversized inbound DATA frames reset the affected stream. Timeout
+  encoding stays within eight digits, including long deadlines.
+- Fixed blocked Go handlers on disconnect and cancellation, and improved
+  cleanup of abandoned calls in JavaScript, Python and Rust.
+- Generated Go protobuf decoders avoid field boxing. Rust reuses frame
+  buffers and JavaScript reserves space for large byte fields.
+- The npm tarball includes the Node WebRTC adapters and their Wasm
+  dependencies. All public entry points are tested after installation.
+- Fixed Kafka ListOffsets v6 leader epoch decoding and handling of
+  bracketed IPv6 broker addresses during TLS verification.
+- Added reconnect, allocation, fuzz and cross-language recovery checks.
+  Cooperative transports still check deadlines between messages.
+
+## v0.52.0 — 2026-12-08 (published to GitHub/npm/PyPI/GHCR/NuGet/Maven Central/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR)
 
 - **Generator hardening**: segment programs and the quoted-data
   specs (BDD, SCTP) are now validated at load time in both the

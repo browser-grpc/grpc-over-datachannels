@@ -153,6 +153,7 @@ type DirectListener struct {
 	pending      map[string][][]byte
 	pendingPeers map[string]*net.UDPAddr
 	pendingOrder []string
+	done         chan struct{}
 	pendingReady chan struct{}
 }
 
@@ -184,6 +185,7 @@ func NewDirectListener(addr string, cert *Certificate) (*DirectListener, error) 
 		routes:       make(map[string]chan []byte),
 		pending:      make(map[string][][]byte),
 		pendingPeers: make(map[string]*net.UDPAddr),
+		done:         make(chan struct{}),
 		pendingReady: make(chan struct{}, 1),
 	}
 	go l.readLoop()
@@ -192,6 +194,7 @@ func NewDirectListener(addr string, cert *Certificate) (*DirectListener, error) 
 
 // readLoop routes every inbound datagram by sender address.
 func (l *DirectListener) readLoop() {
+	defer close(l.done)
 	buf := make([]byte, 65536)
 	for {
 		n, addr, err := l.conn.ReadFromUDP(buf)
@@ -207,10 +210,10 @@ func (l *DirectListener) readLoop() {
 		if route, ok := l.routes[key]; ok {
 			select {
 			case route <- msg:
-				l.mu.Unlock()
-				continue
-			default:
+			default: // A full route drops the packet, never queues another Accept.
 			}
+			l.mu.Unlock()
+			continue
 		}
 		if _, ok := l.pending[key]; !ok {
 			l.pendingPeers[key] = addr
@@ -220,10 +223,14 @@ func (l *DirectListener) readLoop() {
 			default:
 			}
 		}
-		l.pending[key] = append(l.pending[key], msg)
+		if len(l.pending[key]) < directInboxSize {
+			l.pending[key] = append(l.pending[key], msg)
+		}
 		l.mu.Unlock()
 	}
 }
+
+const directInboxSize = 256
 
 // claim registers the next unclaimed peer and returns its IO,
 // seeded with datagrams that arrived before the claim.
@@ -240,7 +247,7 @@ func (l *DirectListener) claim() *directServerIO {
 			peer := l.pendingPeers[key]
 			delete(l.pending, key)
 			delete(l.pendingPeers, key)
-			inbox := make(chan []byte, 256)
+			inbox := make(chan []byte, directInboxSize)
 			for _, msg := range queued {
 				inbox <- msg
 			}
@@ -249,7 +256,11 @@ func (l *DirectListener) claim() *directServerIO {
 			return &directServerIO{conn: l.conn, peer: peer, inbox: inbox}
 		}
 		l.mu.Unlock()
-		<-l.pendingReady
+		select {
+		case <-l.pendingReady:
+		case <-l.done:
+			return nil
+		}
 	}
 }
 
@@ -269,11 +280,28 @@ func (l *DirectListener) Multiaddr() string { return DirectMultiaddr(l.Addr(), l
 // and returns its datachannel endpoint.
 func (l *DirectListener) Accept() (*DcEndpoint, error) {
 	io := l.claim()
+	if io == nil {
+		return nil, net.ErrClosed
+	}
+	release := func() {
+		l.mu.Lock()
+		delete(l.routes, io.peer.String())
+		l.mu.Unlock()
+	}
 	dtls, err := DtlsAccept(io, DtlsConfig{Certificate: l.cert})
 	if err != nil {
+		release()
 		return nil, err
 	}
-	return NewDcEndpoint(dtls, "server"), nil
+	endpoint := newDcEndpoint(dtls, "server", release)
+	go func() {
+		select {
+		case <-l.done:
+			endpoint.Close()
+		case <-endpoint.Done():
+		}
+	}()
+	return endpoint, nil
 }
 
 // Close closes the listener socket.
@@ -316,7 +344,7 @@ func DirectDial(remote *net.UDPAddr, certhash string, cert *Certificate) (*DcEnd
 		_ = conn.Close()
 		return nil, err
 	}
-	return NewDcEndpoint(dtls, "client"), nil
+	return newDcEndpoint(dtls, "client", func() { _ = conn.Close() }), nil
 }
 
 // DirectDialMultiaddr dials by multiaddr:
@@ -396,7 +424,7 @@ func DirectDialTurn(remote *net.UDPAddr, certhash string, cert *Certificate, tur
 		peer.Close()
 		return nil, err
 	}
-	return NewDcEndpoint(dtls, "client"), nil
+	return newDcEndpoint(dtls, "client", peer.Close), nil
 }
 
 // DirectDialTurnMultiaddr dials by multiaddr through a TURN

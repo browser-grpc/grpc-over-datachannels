@@ -60,6 +60,9 @@ class Codec {
       throw StatusException(Wire.codeInvalidArgument,
           'payload length $length does not match message size ${data.length}');
     }
+    if (data[0] == Wire.frameData && length > maxDataPayload) {
+      throw StatusException(Wire.codeResourceExhausted, "DATA payload exceeds 16 MiB");
+    }
     return (
       type: data[0],
       streamId: getU32(data, 1),
@@ -137,14 +140,15 @@ class Codec {
 
   /// gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
   /// units H/M/S/m/u/n (at most 8 digits). Encoding uses
-  /// milliseconds (seconds past the digit limit), rounded up.
+  /// milliseconds or coarser units, rounded up to fit eight digits.
   static String encodeTimeout(Duration timeout) {
-    var ms = timeout.inMilliseconds;
-    if (timeout - Duration(milliseconds: ms) > Duration.zero) ms++;
-    if (ms <= 99999999) return '${ms}m';
-    var secs = timeout.inSeconds;
-    if (timeout - Duration(seconds: secs) > Duration.zero) secs++;
-    return '${secs}S';
+    if (timeout <= Duration.zero) return '0m';
+    var value = (timeout.inMicroseconds - 1) ~/ 1000 + 1;
+    for (final unit in const ['m', 'S', 'M', 'H']) {
+      if (value <= 99999999) return '$value$unit';
+      value = (value - 1) ~/ (unit == 'm' ? 1000 : 60) + 1;
+    }
+    return '99999999H';
   }
 
   /// Decoded grpc-timeout, or null when malformed/absent.

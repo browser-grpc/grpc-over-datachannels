@@ -32,6 +32,8 @@ module TestDeadline
 
     TestUtil.assert_eq(Grpcdc::Codec.parse_timeout(Grpcdc::Codec.encode_timeout(0.25)), 0.25,
                        "timeout round trip")
+    TestUtil.assert_eq(Grpcdc::Codec.encode_timeout(100000000.0), "1666667M", "long timeout")
+    TestUtil.assert_eq(Grpcdc::Codec.encode_timeout(6000000001.0), "1666667H", "long timeout")
     TestUtil.assert_eq(Grpcdc::Codec.parse_timeout("10x"), nil, "junk timeout")
 
     a, b = Grpcdc.memory_transport_pair

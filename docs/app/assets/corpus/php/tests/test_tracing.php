@@ -52,6 +52,15 @@ class TestTracing
     public static function run(): void
     {
         $rec = new TracingRecorder();
+        T::check(Status::parseTraceparent("ff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01") === null, "invalid parent");
+        T::check(Status::parseTraceparent("00-00000000000000000000000000000000-bbbbbbbbbbbbbbbb-01") === null, "invalid parent");
+        T::check(Status::parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0000000000000000-01") === null, "invalid parent");
+        T::check(Status::parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01-extra") === null, "invalid parent");
+        T::check(Status::parseTraceparent("00-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-bbbbbbbbbbbbbbbb-01") === null, "invalid parent");
+        T::check(Status::parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1") === null, "invalid parent");
+        T::check(Status::parseTraceparent("01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra")[2] === false, "sampled flag");
+        T::check(Status::parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03")[2] === true, "sampled flag");
+
         Status::setTracer($rec);
         try {
             [$a2, $b2] = \Grpcdc\memoryTransportPair();

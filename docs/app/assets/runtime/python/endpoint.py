@@ -23,6 +23,7 @@ def _monotonic():
 from .wire_gen import (
     CODE_CANCELLED,
     CODE_INTERNAL,
+    CODE_RESOURCE_EXHAUSTED,
     CODE_UNAVAILABLE,
     CODE_UNIMPLEMENTED,
     FRAME_RST,
@@ -210,8 +211,12 @@ class Endpoint:
     def set_dispatcher(self, dispatcher):
         self.dispatcher = dispatcher
 
-    def send_frame(self, frame):
+    def send_frame(self, frame, *, request_stream=None):
         with self._send_lock:
+            # Encoding can overlap a reset. Recheck before writing DATA
+            # or HALF_CLOSE so neither can follow RST on the transport.
+            if request_stream is not None and self._stream(request_stream) is None:
+                return
             self.transport.send(frame)
 
     def open_stream(self):
@@ -234,12 +239,15 @@ class Endpoint:
         cancellation status (the local input is closed with a
         synthetic RST event).
         """
-        status = StatusError(CODE_CANCELLED, "call cancelled")
+        self._reset_stream(stream_id, StatusError(CODE_CANCELLED, "call cancelled"))
+
+    def _reset_stream(self, stream_id, status):
         with self._streams_lock:
             stream_input = self._streams.pop(stream_id, None)
-        if stream_input is not None:
-            stream_input.put(StreamEvent(EVENT_RST, status=status))
-            stream_input.close()
+        if stream_input is None:
+            return
+        stream_input.put(StreamEvent(EVENT_RST, status=status))
+        stream_input.close()
         try:
             self.send_frame(status_frame(FRAME_RST, stream_id, status))
         except Exception:
@@ -288,7 +296,9 @@ class Endpoint:
     def _on_bytes(self, data):
         try:
             frame_type, stream_id, payload = decode_frame(data)
-        except StatusError:
+        except StatusError as exc:
+            if exc.code == CODE_RESOURCE_EXHAUSTED:
+                self._reset_stream(int.from_bytes(data[1:5], "big"), exc)
             return  # malformed frame: drop, keep the channel up
         _dispatch = {
             1: lambda: self._on_headers(stream_id, payload),

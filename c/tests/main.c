@@ -103,6 +103,12 @@ static void test_codec(void) {
     char *t = grpcdc_encode_timeout(250);
     check(strcmp(t, "250m") == 0, "timeout encode ms");
     free(t);
+    t = grpcdc_encode_timeout(100000000000LL);
+    check(strcmp(t, "1666667M") == 0, "long timeout");
+    free(t);
+    t = grpcdc_encode_timeout(6000000001000LL);
+    check(strcmp(t, "1666667H") == 0, "long timeout");
+    free(t);
     int64_t ms = 0;
     check(grpcdc_parse_timeout("100S", &ms) && ms == 100000,
           "timeout parse S");
@@ -2727,6 +2733,15 @@ static void test_tracing(void) {
     tracer.on_start = trace_on_start;
     tracer.on_end = trace_on_end;
     grpcdc_set_tracer(&tracer);
+    check(grpcdc_trace_start("client", "/test", "ff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01").parent_span_id[0] == 0, "invalid parent");
+    check(grpcdc_trace_start("client", "/test", "00-00000000000000000000000000000000-bbbbbbbbbbbbbbbb-01").parent_span_id[0] == 0, "invalid parent");
+    check(grpcdc_trace_start("client", "/test", "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0000000000000000-01").parent_span_id[0] == 0, "invalid parent");
+    check(grpcdc_trace_start("client", "/test", "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01-extra").parent_span_id[0] == 0, "invalid parent");
+    check(grpcdc_trace_start("client", "/test", "00-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-bbbbbbbbbbbbbbbb-01").parent_span_id[0] == 0, "invalid parent");
+    check(grpcdc_trace_start("client", "/test", "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1").parent_span_id[0] == 0, "invalid parent");
+    check(grpcdc_trace_start("client", "/test", "01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra").sampled == 0, "sampled flag");
+    check(grpcdc_trace_start("client", "/test", "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03").sampled == 1, "sampled flag");
+    trace_start_count = 0;
 
     grpcdc_memory_pair *back_pair = grpcdc_memory_pair_new();
     grpcdc_transport ba, bb;

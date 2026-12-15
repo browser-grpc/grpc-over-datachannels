@@ -43,6 +43,7 @@ function ClientStream:nextEvent()
     if event ~= nil then return event end
     if self.input.closedFlag then
       self.terminated = true
+      self:endTrace("UNAVAILABLE")
       raise(Status.new(wire.CODE_UNAVAILABLE, "data channel closed"))
     end
     if self.deadline ~= nil then
@@ -52,6 +53,7 @@ function ClientStream:nextEvent()
       local now = Endpoint.nowSeconds()
       if now ~= nil and now >= self.deadline then
         self.terminated = true
+        self:endTrace("DEADLINE_EXCEEDED")
         self.endpoint:cancelStream(self.streamId)
         raise(Status.new(wire.CODE_DEADLINE_EXCEEDED, "deadline exceeded"))
       end
@@ -60,6 +62,7 @@ function ClientStream:nextEvent()
       elseif self.endpoint.transport.peerPump and self.endpoint.transport:peerPump() then
         -- peer progress
       elseif self.endpoint.closed then
+        self:endTrace("UNAVAILABLE")
         raise(Status.new(wire.CODE_UNAVAILABLE, "data channel closed"))
       end
       -- Otherwise idle but open: loop and re-check the deadline
@@ -286,6 +289,7 @@ end
 function ClientStream:cancel()
   if self.terminated then return end
   self.terminated = true
+  self:endTrace("CANCELLED")
   self.endpoint:cancelStream(self.streamId)
 end
 

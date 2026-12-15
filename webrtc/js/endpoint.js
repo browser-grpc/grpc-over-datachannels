@@ -104,6 +104,7 @@ export class DataChannel {
 
   /** RTCDataChannel-shaped send: string or binary (Uint8Array/Buffer). */
   send(data) {
+    if (this.readyState !== "open") throw new Error("data channel is closed or closing");
     if (typeof data === "string") {
       this._endpoint._sendData(this, Buffer.from(data, "utf8"), true);
     } else {
@@ -186,7 +187,7 @@ export class DcEndpoint {
       const init = this.assoc.connect(this._now());
       this.dtls.sendApp(init).catch(() => {});
     }
-    this._pumpTask = this._pump();
+    this._pumpTask = this._pump().finally(() => this._finish());
   }
 
   _now() {
@@ -194,6 +195,7 @@ export class DcEndpoint {
   }
 
   openChannel(params = {}) {
+    if (this._closed) throw new Error("endpoint closed");
     const full = { ...defaultParams(), ...params };
     const stream = this.nextStream;
     this.nextStream += 2;
@@ -256,7 +258,7 @@ export class DcEndpoint {
       // have many records queued in the socket, and processing
       // one per 10ms wakeup lets the kernel buffer overflow
       // (tail drops then cost a full RTO to recover).
-      while (packet !== null) {
+      while (!this._closed && packet !== null) {
         const { packets, events } = this.assoc.handlePacket(packet, this._now());
         this._sendPackets(packets);
         for (const event of events) this._onSctpEvent(event);
@@ -267,6 +269,7 @@ export class DcEndpoint {
           return;
         }
       }
+      if (this._closed) return;
       const tick = this.assoc.tick(this._now());
       this._sendPackets(tick.packets);
       for (const event of tick.events) this._onSctpEvent(event);
@@ -274,9 +277,15 @@ export class DcEndpoint {
   }
 
   _onSctpEvent(event) {
+    if (this._closed) return;
+    if (event.type === "closed") {
+      this._finish();
+      return;
+    }
     if (event.type === "stream-reset") {
       const channel = this.channels.get(event.stream);
       this.channels.delete(event.stream);
+      this._pendingChannels = this._pendingChannels.filter((ch) => ch !== channel);
       channel?._emitClose();
       return;
     }
@@ -319,9 +328,21 @@ export class DcEndpoint {
     return { sctp: this.stats(), tcp: null, http2: null };
   }
 
-  async close() {
+  _finish() {
+    if (this._closed) return;
     this._closed = true;
-    const packets = this.assoc.close(this._now());
-    this._sendPackets(packets);
+    const channels = [...this.channels.values()];
+    this.channels.clear();
+    this._pendingChannels.length = 0;
+    for (const channel of channels) channel._emitClose();
+  }
+
+  async close() {
+    if (this._closed) return;
+    try {
+      this._sendPackets(this.assoc.close(this._now()));
+    } finally {
+      this._finish();
+    }
   }
 }

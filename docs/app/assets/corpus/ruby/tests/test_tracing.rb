@@ -48,6 +48,15 @@ module TestTracing
 
   def self.run
     rec = Recorder.new
+    TestUtil.assert_eq(Grpcdc.parse_traceparent("ff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"), nil, "invalid parent")
+    TestUtil.assert_eq(Grpcdc.parse_traceparent("00-00000000000000000000000000000000-bbbbbbbbbbbbbbbb-01"), nil, "invalid parent")
+    TestUtil.assert_eq(Grpcdc.parse_traceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0000000000000000-01"), nil, "invalid parent")
+    TestUtil.assert_eq(Grpcdc.parse_traceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01-extra"), nil, "invalid parent")
+    TestUtil.assert_eq(Grpcdc.parse_traceparent("00-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-bbbbbbbbbbbbbbbb-01"), nil, "invalid parent")
+    TestUtil.assert_eq(Grpcdc.parse_traceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1"), nil, "invalid parent")
+    TestUtil.assert_eq(Grpcdc.parse_traceparent("01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra")[2], false, "sampled flag")
+    TestUtil.assert_eq(Grpcdc.parse_traceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03")[2], true, "sampled flag")
+
     Grpcdc.set_tracer(rec)
     begin
       a2, b2 = Grpcdc.memory_transport_pair

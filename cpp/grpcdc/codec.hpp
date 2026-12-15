@@ -232,6 +232,9 @@ struct Codec {
                                 " does not match message size " +
                                 std::to_string(data.size()));
     }
+    if (data[0] == wire::kFrameData && length > kMaxDataPayload) {
+      throw StatusException(wire::kCodeResourceExhausted, "DATA payload exceeds 16 MiB");
+    }
     Frame f;
     f.type = data[0];
     f.stream_id = GetU32(data, 1);
@@ -291,13 +294,15 @@ struct Codec {
 
   /// gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
   /// units H/M/S/m/u/n (at most 8 digits). Encoding uses
-  /// milliseconds (seconds past the digit limit), rounded up.
+  /// milliseconds or coarser units, rounded up to fit eight digits.
   static std::string EncodeTimeout(std::chrono::milliseconds timeout) {
     long long ms = timeout.count();
-    if (ms <= 99999999LL) {
-      return std::to_string(ms) + "m";
+    if (ms <= 0) return "0m";
+    for (char unit : std::string("mSMH")) {
+      if (ms <= 99999999) return std::to_string(ms) + unit;
+      ms = (ms - 1) / (unit == 'm' ? 1000 : 60) + 1;
     }
-    return std::to_string((ms + 999) / 1000) + "S";
+    return "99999999H";
   }
 
   /// Decoded grpc-timeout, or nullopt when malformed.

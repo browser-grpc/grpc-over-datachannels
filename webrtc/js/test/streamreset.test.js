@@ -60,6 +60,17 @@ test("channel close resets the stream on both sides", { timeout: 30000 }, async 
   const ch2 = epA.openChannel({ label: "two" });
   ch2.send(Buffer.from("after-close"));
   assert.equal(await waitFor(() => messages[1]), "after-close");
+
+  let closes = 0;
+  ch2.onclose = () => { closes++; };
+  remoteClosed = false;
+  await epA.close();
+  await epA.close();
+  assert.equal(closes, 1);
+  assert.equal(ch2.readyState, "closed");
+  assert.throws(() => ch2.send("late"), /closed/);
+  assert.throws(() => epA.openChannel(), /closed/);
+  assert.equal(await waitFor(() => remoteClosed, 2000), true);
 });
 
 test("reset defers until sender-last-assigned TSN is cumulative", () => {

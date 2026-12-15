@@ -40,6 +40,8 @@ private class SlowEcho : EchoGrpcDc.EchoServer {
 fun testDeadline() {
     check(Codec.parseTimeout(Codec.encodeTimeout(Duration.ofMillis(250)))?.equals(Duration.ofMillis(250)) == true,
         "timeout round trip")
+    check(Codec.encodeTimeout(Duration.ofSeconds(100000000L)) == "1666667M", "long timeout")
+    check(Codec.encodeTimeout(Duration.ofSeconds(6000000001L)) == "1666667H", "long timeout")
     check(Codec.parseTimeout("10x") == null, "junk timeout")
 
     val (a, b) = MemoryTransport.pair()

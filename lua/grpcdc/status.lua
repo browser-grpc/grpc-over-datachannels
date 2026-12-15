@@ -46,7 +46,7 @@ local function raise(status)
   error(status, 0)
 end
 
--- --- Homegrown tracing (beta) (W3C traceparent propagation) -------------
+-- --- Homegrown tracing (W3C traceparent propagation) -------------
 -- Dormant until setTracer registers an observer table with
 -- onStart(kind, method, traceId, spanId, parentSpanId) and
 -- onEnd(kind, method, traceId, spanId, statusName, durationMs) fields.
@@ -112,16 +112,10 @@ end
 
 local function parseTraceparent(value)
   if type(value) ~= "string" then return nil end
-  local parts = {}
-  for part in string.gmatch(value, "[^-]+") do
-    parts[#parts + 1] = part
-  end
-  if #parts ~= 4 then return nil end
-  local traceId, spanId = parts[2], parts[3]
-  if #traceId ~= 32 or #spanId ~= 16 then return nil end
-  local flags = parts[4]
-  if traceId:find("[^0-9a-f]") or spanId:find("[^0-9a-f]") then return nil end
-  if #flags ~= 2 or flags:find("[^0-9a-f]") then return nil end
+  local version, traceId, spanId, flags = value:match("^([0-9a-f][0-9a-f])%-([0-9a-f]+)%-([0-9a-f]+)%-([0-9a-f][0-9a-f])")
+  if not version or version == "ff" or #traceId ~= 32 or #spanId ~= 16 then return nil end
+  if #value > 55 and (version == "00" or value:sub(56, 56) ~= "-") then return nil end
+  if traceId == string.rep("0", 32) or spanId == string.rep("0", 16) then return nil end
   return { traceId = traceId, spanId = spanId, sampled = (tonumber(flags, 16) % 2) == 1 }
 end
 

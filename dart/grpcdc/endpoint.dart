@@ -208,15 +208,18 @@ class Endpoint {
 
   /// Abort one stream: RST out; a pending recv wakes with CANCELLED.
   void cancelStream(int id) {
+    _resetStream(id, StatusException(Wire.codeCancelled, 'call cancelled'));
+  }
+
+  void _resetStream(int id, StatusException status) {
     final input = _streams.remove(id);
-    if (input != null) {
-      input.put(StreamEvent(EventKind.rst,
-          status: StatusException(Wire.codeCancelled, 'call cancelled')));
-      input.close();
-    }
+    if (input == null) return;
+    input.put(StreamEvent(EventKind.rst,
+        status: status));
+    input.close();
     try {
       sendFrame(Codec.statusFrame(Wire.frameRst, id,
-          StatusException(Wire.codeCancelled, 'call cancelled')));
+          status));
     } catch (_) {
       // Transport already gone; the local abort still stands.
     }
@@ -274,7 +277,8 @@ class Endpoint {
   ({int type, int streamId, Uint8List payload})? _tryDecode(Uint8List data) {
     try {
       return Codec.decodeFrame(data);
-    } on StatusException {
+    } on StatusException catch (e) {
+      if (e.code == Wire.codeResourceExhausted) _resetStream(Codec.getU32(data, 1), e);
       return null;
     }
   }

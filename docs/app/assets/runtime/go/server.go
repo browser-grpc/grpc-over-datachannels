@@ -27,7 +27,13 @@ type RequestStream struct {
 // RecvRaw returns the next request payload; io.EOF at half-close.
 func (s *RequestStream) RecvRaw() ([]byte, error) {
 	for {
-		ev, ok := <-s.in.events
+		var ev streamEvent
+		var ok bool
+		select {
+		case ev, ok = <-s.in.events:
+		case <-s.in.stopped:
+			return nil, s.in.err
+		}
 		if !ok {
 			return nil, NewStatus(CodeUnavailable, "data channel closed")
 		}

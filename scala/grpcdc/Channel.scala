@@ -69,7 +69,7 @@ class Channel(val endpoint: Endpoint) {
     @volatile
     private var terminated: Boolean = false
 
-    def endTrace(status: String): Unit = {
+    def endTrace(status: String): Unit = synchronized {
       if (!traceEnded) {
         traceEnded = true
         Tracing.traceEnd("client", tracePath, traceCtx, status)
@@ -90,6 +90,7 @@ class Channel(val endpoint: Endpoint) {
     def cancel(): Unit = {
       if (!terminated) {
         terminated = true
+        endTrace("CANCELLED")
         endpoint.cancelStream(streamId)
       }
     }
@@ -103,6 +104,7 @@ class Channel(val endpoint: Endpoint) {
         val event = input.get()
         if (event == null) {
           terminated = true
+          endTrace("UNAVAILABLE")
           throw StatusException(Wire.CODE_UNAVAILABLE, "data channel closed")
         }
         return event
@@ -113,12 +115,14 @@ class Channel(val endpoint: Endpoint) {
         val event = input.getNanos(remaining)
         if (event == null) {
           terminated = true
+          endTrace("UNAVAILABLE")
           throw StatusException(Wire.CODE_UNAVAILABLE, "data channel closed")
         }
         event
       } catch {
         case e: java.util.concurrent.TimeoutException =>
           terminated = true
+          endTrace("DEADLINE_EXCEEDED")
           endpoint.cancelStream(streamId)
           throw StatusException(Wire.CODE_DEADLINE_EXCEEDED, "deadline exceeded")
       }

@@ -14,7 +14,7 @@ import {
   headersFrame,
   asTraceParent,
   parseTraceparent,
-  statusFrame,
+  StatusCode,
   traceEnd,
   traceStart,
 } from "./codec.js";
@@ -26,70 +26,21 @@ import {
   unmarshalForCodec,
 } from "./structdc.js";
 
-// AsyncIterable wrapper whose iterator keeps ONE read in
-// flight at a time (no read-ahead). for-await on an async
-// generator runs next() with no pipelining, so by the time a
-// consumer breaks, the generator may already be parked in a
-// read for an event nobody will consume; unwinding then has
-// to wait for that read to settle, which for a quiet
-// server-streaming call may be never. This wrapper hands the
-// consumer an iterator over a one-slot queue instead: the
-// inner generator is pumped into the queue only as fast as
-// events arrive, .return() releases the consumer immediately,
-// and the abandoned pump is dropped (its pending read is
-// released by the cancel: the RST makes the server end the
-// call, which settles the read with trailers).
+// Async generators serialize concurrent next() calls. Cancel before
+// queuing return() so a pending read on a quiet stream can finish.
 function responsesIterable(inner, cancel) {
   return {
-    [Symbol.asyncIterator]() {
-      const iterator = inner[Symbol.asyncIterator]();
-      const queue = [];
-      let waiter = null;
-      let done = false;
-      let failure = null;
-      const notify = () => {
-        if (waiter) {
-          const wake = waiter;
-          waiter = null;
-          wake();
-        }
-      };
-      (async () => {
-        try {
-          for (;;) {
-            const step = await iterator.next();
-            if (step.done) break;
-            queue.push(step.value);
-            notify();
-          }
-        } catch (e) {
-          failure = e;
-        } finally {
-          done = true;
-          notify();
-        }
-      })();
-      return {
-        [Symbol.asyncIterator]() {
-          return this;
-        },
-        async next() {
-          for (;;) {
-            if (queue.length) return { value: queue.shift(), done: false };
-            if (failure) throw failure;
-            if (done) return { value: undefined, done: true };
-            await new Promise((resolve) => { waiter = resolve; });
-          }
-        },
-        async return(value) {
-          done = true;
-          cancel();
-          notify();
-          return { value, done: true };
-        },
-      };
+    [Symbol.asyncIterator]() { return this; },
+    next() { return inner.next(); },
+    return(value) {
+      cancel();
+      return inner.return(value);
     },
   };
+}
+
+function checkSignal(signal) {
+  if (signal?.aborted) throw new StatusError(StatusCode.CANCELLED, "call cancelled");
 }
 
 export class Channel {
@@ -167,6 +118,7 @@ export class Channel {
   }
 
   async #open(path, metadata, timeout, signal = null) {
+    checkSignal(signal);
     if (this.#metadataProvider !== null) {
       const provided =
         typeof this.#metadataProvider === "function"
@@ -178,8 +130,10 @@ export class Channel {
       const extra = await interceptor({ path, metadata });
       if (extra && typeof extra === "object") metadata = extra;
     }
+    checkSignal(signal);
     let deadline = null;
     if (timeout !== undefined && timeout !== null) {
+      if (timeout <= 0) throw new StatusError(StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
       deadline = Date.now() + timeout;
       metadata = { ...metadata, "grpc-timeout": encodeTimeout(timeout) };
     }
@@ -203,16 +157,13 @@ export class Channel {
     const [id, input] = this.#endpoint.openStream();
     if (traceCtx !== null) this.#traces.set(id, { ctx: traceCtx, path });
     if (signal) {
-      // Per-call cancellation: an aborted AbortSignal aborts
-      // the stream (RST CANCELLED; pending reads fail with
-      // CANCELLED). Stream ids are never reused, so a late
-      // abort after completion is a harmless no-op.
-      const onAbort = () => this.#endpoint.cancelStream(id);
+      const onAbort = () => this.cancel(id);
+      signal.addEventListener("abort", onAbort, { once: true });
+      input.onEnd(() => signal.removeEventListener("abort", onAbort));
       if (signal.aborted) onAbort();
-      else signal.addEventListener("abort", onAbort, { once: true });
     }
     try {
-      await this.#endpoint.sendFrame(headersFrame(id, path, metadata));
+      await this.#endpoint.sendFrame(headersFrame(id, path, metadata), input);
     } catch (e) {
       this.#endTrace(id, "UNAVAILABLE");
       this.#endpoint.closeStream(id);
@@ -236,6 +187,7 @@ export class Channel {
     if (deadline === null) return iterator.next();
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
+      this.#endTrace(id, "DEADLINE_EXCEEDED");
       await this.cancel(id).catch(() => {});
       throw new StatusError(4, "deadline exceeded");
     }
@@ -244,14 +196,19 @@ export class Channel {
       return await Promise.race([
         iterator.next(),
         new Promise((_, reject) => {
-          timer = setTimeout(
-            () => reject(new StatusError(4, "deadline exceeded")),
-            remaining,
-          );
+          // Hosts clamp larger delays to a few milliseconds. Re-arm
+          // against the same absolute deadline without starting a second read.
+          const check = () => {
+            const left = deadline - Date.now();
+            if (left <= 0) reject(new StatusError(4, "deadline exceeded"));
+            else timer = setTimeout(check, Math.min(left, 0x7fffffff));
+          };
+          check();
         }),
       ]);
     } catch (e) {
       if (e instanceof StatusError && e.code === 4) {
+        this.#endTrace(id, "DEADLINE_EXCEEDED");
         await this.cancel(id).catch(() => {});
       }
       throw e;
@@ -260,9 +217,10 @@ export class Channel {
     }
   }
 
-  async #sendMessage(id, ReqType, request) {
+  async #sendMessage(id, input, ReqType, request) {
+    if (input.ended) return;
     await this.#endpoint.sendFrame(
-      encodeFrame(FrameType.DATA, id, marshalForCodec(this.#structCodec, ReqType, request)),
+      encodeFrame(FrameType.DATA, id, marshalForCodec(this.#structCodec, ReqType, request)), input,
     );
   }
 
@@ -306,40 +264,9 @@ export class Channel {
   async *#responses(id, input, RespType, deadline = null, hooks = {}) {
     const iterator = input[Symbol.asyncIterator]();
     let completed = false;
-    // A caller-owned ReadHandle makes `.return()` asynchronous
-    // with an internal queue, so wrapping the iterator handed
-    // to the consumer in a pausable shim is what lets a break
-    // actually cancel the call. The shim carries no buffering:
-    // events are pulled one at a time straight from `iterator`.
-    const consumer = {
-      [Symbol.asyncIterator]() {
-        return this;
-      },
-      next: () => this.#next(id, iterator, deadline),
-      return: async () => {
-        completed = false;
-        this.#endpoint.cancelStream(id);
-        return { value: undefined, done: true };
-      },
-    };
-    // The in-flight read and its abort: StreamInput resolves a
-    // pending read only on stream events, and the endpoint
-    // deliberately never fails locally-initiated streams, so
-    // on early exit (.return()) nothing else would release a
-    // read the race below abandoned. The abort fails that read
-    // with CANCELLED, which propagates out of the abandoned
-    // read without disturbing the yielded-event flow.
-    let abortReading = null;
     try {
       for (;;) {
-        const step = await new Promise((resolve, reject) => {
-          abortReading = () =>
-            reject(new StatusError(StatusCode.CANCELLED, "call cancelled"));
-          consumer.next().then(
-            (s) => { abortReading = null; resolve(s); },
-            (e) => { abortReading = null; reject(e); },
-          );
-        });
+        const step = await this.#next(id, iterator, deadline);
         if (step.done) break;
         const event = step.value;
         if (event.kind === "headers") {
@@ -359,43 +286,55 @@ export class Channel {
         }
       }
       throw StatusError.unavailable("data channel closed");
+    } catch (err) {
+      this.#endTrace(id, StatusName[err.code] ?? "UNAVAILABLE");
+      throw err;
     } finally {
-      this.#endTrace(id, "UNAVAILABLE");
-      // Consumer stopped early (broke out of iteration): cancel
-      // so the server stops producing instead of streaming into
-      // the void. A completed call just closes locally. This
-      // finally runs while the abandoned read above is still
-      // pending; abort it so its rejection cannot surface as an
-      // unhandled rejection after this generator completes.
-      if (abortReading) {
-        const abort = abortReading;
-        abortReading = null;
-        abort();
-      }
+      this.#endTrace(id, completed ? "UNAVAILABLE" : "CANCELLED");
       if (completed) this.#endpoint.closeStream(id);
       else this.#endpoint.cancelStream(id);
     }
   }
 
-  async #pump(id, requests, ReqType) {
+  async #pump(id, input, requests, ReqType) {
+    if (input.ended) return;
     try {
-      for await (const request of requests) {
-        await this.#sendMessage(id, ReqType, request);
+      const iterator = requests[Symbol.asyncIterator]?.() ?? requests[Symbol.iterator]();
+      let finished = false;
+      input.onEnd(() => {
+        if (!finished) Promise.resolve().then(() => iterator.return?.()).catch(() => {});
+      });
+      while (!input.ended) {
+        const step = await iterator.next();
+        if (input.ended) return;
+        if (step.done) {
+          finished = true;
+          await this.#endpoint.sendFrame(encodeFrame(FrameType.HALF_CLOSE, id), input);
+          return;
+        }
+        await this.#sendMessage(id, input, ReqType, await step.value);
       }
-      await this.#endpoint.sendFrame(encodeFrame(FrameType.HALF_CLOSE, id));
     } catch (e) {
       const status = e instanceof StatusError ? e : StatusError.internal(e?.message ?? String(e));
-      await this.#endpoint
-        .sendFrame(statusFrame(FrameType.RST, id, status))
-        .catch(() => {});
+      this.#endpoint.cancelStream(id, status);
+    }
+  }
+
+  async #sendSingle(id, input, ReqType, request) {
+    try {
+      await this.#sendMessage(id, input, ReqType, request);
+      await this.#endpoint.sendFrame(encodeFrame(FrameType.HALF_CLOSE, id), input);
+    } catch (e) {
+      this.#endTrace(id, "UNAVAILABLE");
+      this.#endpoint.cancelStream(id);
+      throw e;
     }
   }
 
   /** Unary: one request, one response. */
   async unary(path, request, ReqType, RespType, { metadata = {}, timeout, onHeaders, onTrailers, signal } = {}) {
     const [id, input, deadline] = await this.#open(path, metadata, timeout, signal);
-    await this.#sendMessage(id, ReqType, request);
-    await this.#endpoint.sendFrame(encodeFrame(FrameType.HALF_CLOSE, id));
+    await this.#sendSingle(id, input, ReqType, request);
     return this.#collectOne(id, input, RespType, deadline, { onHeaders, onTrailers });
   }
 
@@ -403,36 +342,31 @@ export class Channel {
   serverStream(path, request, ReqType, RespType, { metadata = {}, timeout, onHeaders, onTrailers, signal } = {}) {
     return (async () => {
       const [id, input, deadline] = await this.#open(path, metadata, timeout, signal);
-      await this.#sendMessage(id, ReqType, request);
-      await this.#endpoint.sendFrame(encodeFrame(FrameType.HALF_CLOSE, id));
-      return responsesIterable(this.#responses(id, input, RespType, deadline, { onHeaders, onTrailers }), () => this.#endpoint.cancelStream(id));
+      await this.#sendSingle(id, input, ReqType, request);
+      return responsesIterable(this.#responses(id, input, RespType, deadline, { onHeaders, onTrailers }), () => this.cancel(id));
     })();
   }
 
   /** Client-streaming: async iterable of requests, one response. */
   async clientStream(path, requests, ReqType, RespType, { metadata = {}, timeout, onHeaders, onTrailers, signal } = {}) {
     const [id, input, deadline] = await this.#open(path, metadata, timeout, signal);
-    const pump = this.#pump(id, requests, ReqType);
-    try {
-      return await this.#collectOne(id, input, RespType, deadline, { onHeaders, onTrailers });
-    } finally {
-      pump.catch(() => {});
-    }
+    void this.#pump(id, input, requests, ReqType);
+    return this.#collectOne(id, input, RespType, deadline, { onHeaders, onTrailers });
   }
 
   /** Bidirectional: async iterable of requests and of responses. */
   bidi(path, requests, ReqType, RespType, { metadata = {}, timeout, onHeaders, onTrailers, signal } = {}) {
     return (async () => {
       const [id, input, deadline] = await this.#open(path, metadata, timeout, signal);
-      const pump = this.#pump(id, requests, ReqType);
-      pump.catch(() => {});
-      return responsesIterable(this.#responses(id, input, RespType, deadline, { onHeaders, onTrailers }), () => this.#endpoint.cancelStream(id));
+      void this.#pump(id, input, requests, ReqType);
+      return responsesIterable(this.#responses(id, input, RespType, deadline, { onHeaders, onTrailers }), () => this.cancel(id));
     })();
   }
 
   /** Abort a call: sends RST CANCELLED. */
   /** Abort a call: RST CANCELLED to the peer, CANCELLED locally. */
   async cancel(streamId) {
+    this.#endTrace(streamId, "CANCELLED");
     this.#endpoint.cancelStream(streamId);
   }
 }

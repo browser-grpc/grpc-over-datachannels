@@ -76,6 +76,9 @@ public final class Codec {
             throw new StatusException(Wire.CODE_INVALID_ARGUMENT,
                     "payload length " + length + " does not match message size " + data.length);
         }
+        if (data[0] == Wire.FRAME_DATA && length > MAX_DATA_PAYLOAD) {
+            throw new StatusException(Wire.CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB");
+        }
         byte[] payload = new byte[data.length - HEADER_LEN];
         System.arraycopy(data, HEADER_LEN, payload, 0, payload.length);
         return new Frame(data[0] & 0xff, getU32(data, 1), payload);
@@ -141,20 +144,16 @@ public final class Codec {
 
     // gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
     // units H/M/S/m/u/n (at most 8 digits). Encoding uses
-    // milliseconds (seconds past the digit limit), rounded up.
+    // milliseconds or coarser units, rounded up to fit eight digits.
     public static String encodeTimeout(java.time.Duration timeout) {
-        long ms = timeout.toMillis();
-        if (timeout.minusMillis(ms).toNanos() > 0) {
-            ms++;
+        if (timeout.isNegative() || timeout.isZero()) return "0m";
+        if (timeout.getSeconds() >= 359999996400L) return "99999999H";
+        long value = timeout.toMillis() + (timeout.getNano() % 1000000 == 0 ? 0 : 1);
+        for (char unit : "mSMH".toCharArray()) {
+            if (value <= 99999999L) return Long.toString(value) + unit;
+            value = (value - 1) / (unit == 'm' ? 1000 : 60) + 1;
         }
-        if (ms <= 99999999L) {
-            return ms + "m";
-        }
-        long secs = timeout.toSeconds();
-        if (timeout.minusSeconds(secs).toNanos() > 0) {
-            secs++;
-        }
-        return secs + "S";
+        return "99999999H";
     }
 
     /** Decoded grpc-timeout, or null when malformed/absent. */

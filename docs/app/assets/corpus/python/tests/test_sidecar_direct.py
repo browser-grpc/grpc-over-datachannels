@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "examples"))
 
 import grpcdc
+from sidecar_support import serve_sidecar, start_process
 import echo_grpc_dc
 from echo_pb import EchoRequest
 from echo_service import EchoService
@@ -66,54 +67,38 @@ class TestSidecarDirect(unittest.TestCase):
 
     def test_python_grpc_over_rust_webrtc_direct(self):
         # Python server behind sidecar `listen`.
-        lang_port = free_port()
-        listen_sock = socket.socket()
-        listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listen_sock.bind(("127.0.0.1", lang_port))
-        listen_sock.listen(1)
-
         server = grpcdc.Server()
         echo_grpc_dc.register_echo_server(server, EchoService())
 
-        def serve():
-            conn, _ = listen_sock.accept()
-            server.serve_transport(grpcdc.SidecarTransport.from_socket(conn))
+        lang_port = serve_sidecar(server, self.addCleanup)
 
-        server_thread = threading.Thread(target=serve, daemon=True)
-        server_thread.start()
-
-        listen_proc = subprocess.Popen(
+        listen_proc = start_process(
+            self.addCleanup,
             [SIDECAR, "listen", "--udp", "127.0.0.1:0", "--tcp", f"127.0.0.1:{lang_port}"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
         )
-        try:
-            multiaddr = read_line(listen_proc, "MULTIADDR").split(" ", 1)[1]
-            self.assertIn("/webrtc-direct/certhash/f", multiaddr)
+        multiaddr = read_line(listen_proc, "MULTIADDR").split(" ", 1)[1]
+        self.assertIn("/webrtc-direct/certhash/f", multiaddr)
 
-            # Python client behind sidecar `dial`.
-            client_port = free_port()
-            dial_proc = subprocess.Popen(
-                [SIDECAR, "dial", "--multiaddr", multiaddr, "--tcp", f"127.0.0.1:{client_port}"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            )
-            try:
-                read_line(dial_proc, "TCP")
-                client = echo_grpc_dc.EchoClient(
-                    grpcdc.Channel(grpcdc.SidecarTransport.connect("127.0.0.1", client_port))
-                )
-                resp = client.Unary(EchoRequest(message="hello", count=0))
-                self.assertEqual(resp.message, "echo: hello")
-                responses = list(client.ServerStream(EchoRequest(message="tick", count=3)))
-                self.assertEqual([r.index for r in responses], [0, 1, 2])
-            finally:
-                dial_proc.terminate()
-        finally:
-            listen_proc.terminate()
-            listen_sock.close()
+        # Python client behind sidecar `dial`.
+        client_port = free_port()
+        dial_proc = start_process(
+            self.addCleanup,
+            [SIDECAR, "dial", "--multiaddr", multiaddr, "--tcp", f"127.0.0.1:{client_port}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        read_line(dial_proc, "TCP")
+        channel = grpcdc.Channel(grpcdc.SidecarTransport.connect("127.0.0.1", client_port))
+        self.addCleanup(channel.endpoint.close)
+        client = echo_grpc_dc.EchoClient(channel)
+        resp = client.Unary(EchoRequest(message="hello", count=0))
+        self.assertEqual(resp.message, "echo: hello")
+        responses = list(client.ServerStream(EchoRequest(message="tick", count=3)))
+        self.assertEqual([r.index for r in responses], [0, 1, 2])
 
 
 if __name__ == "__main__":

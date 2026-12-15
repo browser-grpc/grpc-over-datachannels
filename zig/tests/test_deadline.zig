@@ -47,6 +47,16 @@ pub fn testDeadline(alloc: std.mem.Allocator) void {
         util.check(grpcdc.codec.Codec.parseTimeout(enc) == 250, "timeout round trip");
         util.check(grpcdc.codec.Codec.parseTimeout("10x") == null, "junk timeout");
     }
+    {
+        const enc = grpcdc.codec.Codec.encodeTimeout(alloc, 100000000000);
+        defer alloc.free(enc);
+        util.check(std.mem.eql(u8, enc, "1666667M"), "long timeout");
+    }
+    {
+        const enc = grpcdc.codec.Codec.encodeTimeout(alloc, 6000000001000);
+        defer alloc.free(enc);
+        util.check(std.mem.eql(u8, enc, "1666667H"), "long timeout");
+    }
 
     var pair = grpcdc.memory_transport.memoryTransportPair(alloc);
     defer pair.deinit(alloc);

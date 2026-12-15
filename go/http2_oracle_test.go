@@ -83,7 +83,7 @@ func TestHttp2GoClientTLS(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		skipOraclef(t, "node unavailable: %v", err)
 	}
-	defer func() { _ = cmd.Process.Kill() }()
+	defer stopFixture(cmd)
 	line, err := bufio.NewReader(stdout).ReadString('\n')
 	if err != nil || !strings.HasPrefix(line, "READY") {
 		skipOraclef(t, "TLS fixture did not start: %q %v", line, err)

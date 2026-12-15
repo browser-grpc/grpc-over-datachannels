@@ -23,6 +23,14 @@ export class StreamInput {
   #waiters = [];
   #error = null;
   #ended = false;
+  #cleanup = [];
+
+  get ended() { return this.#ended; }
+
+  onEnd(fn) {
+    if (this.#ended) fn();
+    else this.#cleanup.push(fn);
+  }
 
   push(item) {
     if (this.#ended) return;
@@ -34,14 +42,15 @@ export class StreamInput {
   end() {
     if (this.#ended) return;
     this.#ended = true;
-    for (const w of this.#waiters.splice(0)) w({ value: undefined, done: true });
+    for (const fn of this.#cleanup.splice(0)) fn();
+    for (const w of this.#waiters.splice(0)) w({ error: this.#error, done: true });
   }
 
   fail(error) {
     if (this.#ended) return;
-    this.#ended = true;
+    this.#items.length = 0;
     this.#error = error;
-    for (const w of this.#waiters.splice(0)) w({ error, done: true });
+    this.end();
   }
 
   [Symbol.asyncIterator]() {
@@ -70,6 +79,7 @@ export class Endpoint {
   #streams = new Map();
   #nextId;
   #sendChain = Promise.resolve();
+  #closed = false;
   #dispatcher = null;
   #pendingCalls = new Map(); // streamId -> frames arrived before dispatcher attach
 
@@ -117,6 +127,7 @@ export class Endpoint {
     } catch {
       /* structural channels may not expose binaryType */
     }
+    const onClose = () => this.closeAll();
     const onMessage = (event) => {
       const data = event?.data ?? event;
       if (data instanceof Blob) {
@@ -131,8 +142,17 @@ export class Endpoint {
     };
     if (typeof dc.addEventListener === "function") {
       dc.addEventListener("message", onMessage);
+      dc.addEventListener("close", onClose);
+      dc.addEventListener("error", onClose);
     } else {
       dc.onmessage = onMessage;
+      for (const name of ["onclose", "onerror"]) {
+        const previous = dc[name];
+        dc[name] = (event) => {
+          onClose();
+          previous?.call(dc, event);
+        };
+      }
     }
   }
 
@@ -142,6 +162,7 @@ export class Endpoint {
 
   /** Allocate a locally-initiated stream. Returns [id, input]. */
   openStream() {
+    if (this.#closed) throw StatusError.unavailable("data channel closed");
     const id = this.#nextId;
     this.#nextId += 2;
     const input = new StreamInput();
@@ -159,22 +180,21 @@ export class Endpoint {
 
   /** Abort one stream: RST (CANCELLED) to the peer, and any
    * local reader wakes with that CANCELLED status. */
-  cancelStream(id) {
-    const status = new StatusError(StatusCode.CANCELLED, "call cancelled");
+  cancelStream(id, status = new StatusError(StatusCode.CANCELLED, "call cancelled")) {
     const input = this.#streams.get(id);
-    if (input) {
-      input.push({ kind: "rst", status, trailers: {} });
-      this.#streams.delete(id);
-    }
+    if (!input) return;
+    this.#streams.delete(id);
+    input.fail(status);
     this.sendFrame(statusFrame(FrameType.RST, id, status)).catch(() => {});
   }
 
-  async sendFrame(frameBytes) {
+  async sendFrame(frameBytes, input = null) {
     // Serialize sends so HEADERS never overtakes a previous frame on the
     // wire, and pause while the SCTP send buffer is above the threshold.
     const run = async () => {
-      await this.#waitForDrain();
-      if (this.#dc.readyState && this.#dc.readyState !== "open") {
+      await this.#waitForDrain(input);
+      if (input?.ended) return;
+      if (this.#closed || (this.#dc.readyState && this.#dc.readyState !== "open")) {
         throw StatusError.unavailable("data channel is not open");
       }
       this.#dc.send(frameBytes);
@@ -183,36 +203,44 @@ export class Endpoint {
     return this.#sendChain;
   }
 
-  async #waitForDrain() {
+  async #waitForDrain(input) {
     const dc = this.#dc;
-    if (typeof dc.bufferedAmount !== "number" || dc.bufferedAmount <= DRAIN_THRESHOLD) return;
-    await new Promise((resolve) => {
-      if (typeof dc.addEventListener === "function") {
+    while (!this.#closed && !input?.ended && dc.bufferedAmount > DRAIN_THRESHOLD) {
+      await new Promise((resolve) => {
+        if (typeof dc.addEventListener !== "function") {
+          setTimeout(resolve, 10);
+          return;
+        }
         try {
           dc.bufferedAmountLowThreshold = DRAIN_THRESHOLD / 2;
         } catch {
           /* optional */
         }
         const done = () => {
+          clearTimeout(timer);
           dc.removeEventListener?.("bufferedamountlow", done);
           resolve();
         };
+        const timer = setTimeout(done, 50); // fallback poll for structural channels
         dc.addEventListener("bufferedamountlow", done);
-        setTimeout(done, 50); // fallback poll for structural channels
-      } else {
-        setTimeout(resolve, 10);
-      }
-    });
-    if (typeof dc.bufferedAmount === "number" && dc.bufferedAmount > DRAIN_THRESHOLD) {
-      return this.#waitForDrain();
+      });
     }
   }
 
   #onBytes(bytes) {
+    if (this.#closed) return;
     let frame;
     try {
       frame = decodeFrame(bytes);
-    } catch {
+    } catch (err) {
+      if (err.code === StatusCode.RESOURCE_EXHAUSTED) {
+        const id = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(1);
+        if (this.#pendingCalls.delete(id)) {
+          this.sendFrame(statusFrame(FrameType.RST, id, err)).catch(() => {});
+        } else {
+          this.cancelStream(id, err);
+        }
+      }
       return; // malformed frame: drop, keep the channel up
     }
     const { type, streamId, payload } = frame;
@@ -251,8 +279,10 @@ export class Endpoint {
 
   #terminal(streamId, payload, kind) {
     const status = parseStatus(payload);
-    this.#streams.get(streamId)?.push({ kind, status, trailers: status.trailers ?? {} });
+    const input = this.#streams.get(streamId);
     this.#streams.delete(streamId);
+    input?.push({ kind, status, trailers: status.trailers ?? {} });
+    input?.end();
   }
 
   async #onHeaders(streamId, payload) {
@@ -323,6 +353,7 @@ export class Endpoint {
 
   /** Fail every live stream (channel teardown). */
   closeAll() {
+    this.#closed = true;
     for (const input of this.#streams.values()) {
       input.fail(StatusError.unavailable("data channel closed"));
     }

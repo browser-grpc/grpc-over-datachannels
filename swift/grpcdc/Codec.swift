@@ -72,6 +72,9 @@ public enum Codec {
             throw StatusException(Wire.CodeInvalidArgument,
                                   "payload length \(length) does not match message size \(data.count)")
         }
+        if Int(data[0]) == Wire.FrameData && Int(length) > MaxDataPayload {
+            throw StatusException(Wire.CodeResourceExhausted, "DATA payload exceeds 16 MiB")
+        }
         return Frame(type: Int(data[0]), streamId: GetU32(data, 1),
                      payload: Array(data[HeaderLen...]))
     }
@@ -114,13 +117,13 @@ public enum Codec {
 
     /// gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
     /// units H/M/S/m/u/n (at most 8 digits). Encoding uses
-    /// milliseconds (seconds past the digit limit), rounded up.
+    /// milliseconds or coarser units, rounded up to fit eight digits.
     public static func EncodeTimeout(_ timeout: Double) -> String {
-        let ms = Int64((timeout * 1000.0).rounded(.up))
-        if ms <= 99999999 {
-            return "\(ms)m"
+        if !(timeout > 0) { return "0m" }
+        for (value, unit) in [(timeout * 1000, "m"), (timeout, "S"), (timeout / 60, "M"), (timeout / 3600, "H")] {
+            if value <= 99999999 { return "\(Int64(value.rounded(.up)))\(unit)" }
         }
-        return "\(Int64(timeout.rounded(.up)))S"
+        return "99999999H"
     }
 
     /// Decoded grpc-timeout, or nil when malformed/absent.

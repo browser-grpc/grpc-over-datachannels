@@ -263,15 +263,18 @@ class Endpoint(private val transport: Transport, creator: Boolean) {
 
     /** Abort one stream: RST out; a pending recv wakes with CANCELLED. */
     fun cancelStream(id: Long) {
+        resetStream(id, StatusException(Wire.CODE_CANCELLED, "call cancelled"))
+    }
+
+    private fun resetStream(id: Long, status: StatusException) {
         val input = streams.remove(id)
-        if (input != null) {
-            input.put(StreamEvent(EventKind.RST, null, null,
-                StatusException(Wire.CODE_CANCELLED, "call cancelled")))
-            input.close()
-        }
+        if (input == null) return
+        input.put(StreamEvent(EventKind.RST, null, null,
+            status))
+        input.close()
         try {
             sendFrame(Codec.statusFrame(Wire.FRAME_RST, id,
-                StatusException(Wire.CODE_CANCELLED, "call cancelled")))
+                status))
         } catch (e: Exception) {
             // Transport already gone; the local abort still stands.
         }
@@ -322,6 +325,7 @@ class Endpoint(private val transport: Transport, creator: Boolean) {
         try {
             frame = Codec.decodeFrame(data)
         } catch (e: StatusException) {
+            if (e.code == Wire.CODE_RESOURCE_EXHAUSTED) resetStream(Codec.getU32(data, 1), e)
             return // malformed frame: drop, keep the channel up
         }
         val frameType = frame.type

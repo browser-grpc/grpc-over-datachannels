@@ -14,31 +14,10 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, firefox, webkit } from "playwright";
 
+import { buildGoServer, firstStdoutLine } from "./rendezvous_server.mjs";
+
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript" };
-
-function firstStdoutLine(proc) {
-  return new Promise((resolve, reject) => {
-    let buf = "";
-    proc.stdout.on("data", (chunk) => {
-      buf += chunk;
-      const at = buf.indexOf("\n");
-      if (at >= 0) resolve(buf.slice(0, at));
-    });
-    proc.on("exit", (code) => reject(new Error(`server exited early (${code}): ${buf}`)));
-    setTimeout(() => reject(new Error(`server printed no descriptor: ${buf}`)), 120000);
-  });
-}
-
-async function buildGoServer() {
-  const bin = join(ROOT, "browser-test", ".rendezvous-go-server");
-  execFileSync("go", ["build", "-o", bin, "./cmd/rendezvous_server"], {
-    cwd: join(ROOT, "go"),
-    stdio: "inherit",
-    env: { ...process.env, GOFLAGS: "-buildvcs=false" },
-  });
-  return bin;
-}
 
 async function buildRustServer() {
   execFileSync("cargo", ["build", "--features", "webrtc", "--example", "rendezvous_echo"], {
@@ -111,6 +90,6 @@ async function runBrowser(name, engine, pageUrl, stackName) {
   }
 }
 
-await runStack("go", await buildGoServer());
+await runStack("go", buildGoServer());
 await runStack("rust", await buildRustServer());
 console.log("rendezvous stacks browser test passed");

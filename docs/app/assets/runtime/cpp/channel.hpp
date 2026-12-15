@@ -127,14 +127,17 @@ class Channel {
           auto result = input_->GetFor(
               evt, remaining.count() < 0 ? std::chrono::milliseconds(0) : remaining);
           if (result == Endpoint::StreamInput::GetResult::kTimeout) {
+            EndTrace("DEADLINE_EXCEEDED");
             if (endpoint_) endpoint_->CancelStream(stream_id_);
             terminated_ = true;
             throw StatusException(wire::kCodeDeadlineExceeded, "deadline exceeded");
           }
           if (result == Endpoint::StreamInput::GetResult::kClosed) {
+            EndTrace("UNAVAILABLE");
             throw StatusException(wire::kCodeUnavailable, "data channel closed");
           }
         } else if (!input_->Get(evt)) {
+          EndTrace("UNAVAILABLE");
           throw StatusException(wire::kCodeUnavailable, "data channel closed");
         }
         switch (evt.kind) {
@@ -193,6 +196,7 @@ class Channel {
       if (!terminated_ && endpoint_) {
         terminated_ = true;
         try {
+          EndTrace("CANCELLED");
           endpoint_->CancelStream(stream_id_);
         } catch (...) {
         }
@@ -215,8 +219,7 @@ class Channel {
 
   /// Abort an open ClientStream (sends RST, wakes pending Recv).
   void Cancel(ClientStream& stream) {
-    endpoint_->CancelStream(stream.stream_id());
-    stream.terminated_ = true;
+    stream.Cancel();
   }
 
   /// Run a unary call, decoding the single response into resp.

@@ -155,6 +155,23 @@ pub struct Conn {
 }
 
 
+#[cfg(feature = "kafka-tls")]
+fn broker_tls_host(addr: &str) -> &str {
+    let host = addr.rsplit_once(':').map_or(addr, |(host, _)| host);
+    // Socket addresses bracket IPv6 literals, but rustls expects a bare IP.
+    host.strip_prefix('[')
+        .and_then(|ip| ip.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+#[cfg(feature = "kafka-tls")]
+#[test]
+fn broker_tls_host_preserves_ipv6_literals() {
+    assert_eq!(broker_tls_host("[2001:db8::1]:9093"), "2001:db8::1");
+    assert_eq!(broker_tls_host("127.0.0.1:9093"), "127.0.0.1");
+    assert_eq!(broker_tls_host("kafka.example:9093"), "kafka.example");
+}
+
 /// Wrap a TCP stream in TLS (rustls). Without the `kafka-tls`
 /// feature this reports an error.
 #[cfg(feature = "kafka-tls")]
@@ -186,7 +203,7 @@ async fn tls_wrap(stream: TcpStream, addr: &str, tls: &TlsConfig) -> Result<Io, 
     let name = tls
         .server_name
         .clone()
-        .unwrap_or_else(|| addr.rsplit(':').next_back().unwrap_or(addr).to_string());
+        .unwrap_or_else(|| broker_tls_host(addr).to_string());
     let server_name = ServerName::try_from(name)
         .map_err(|_| bad("kafka tls: invalid server name"))?;
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
@@ -1749,6 +1766,31 @@ pub fn build_record_batch(
     Ok(batch.0)
 }
 
+fn read_offset_partition(r: &mut R<'_>) -> Result<(i64, i64, i32), Status> {
+    let _p = r.i32().map_err(bad)?;
+    let err = r.i16().map_err(bad)? as i32;
+    let ts = r.i64().map_err(bad)?;
+    let off = r.i64().map_err(bad)?;
+    let _leader_epoch = r.i32().map_err(bad)?; // ListOffsets v6, before tagged fields
+    r.skip_tagged().map_err(bad)?;
+    Ok((off, ts, err))
+}
+
+#[test]
+fn list_offsets_v6_preserves_partition_errors() {
+    // The broker can return UNKNOWN_TOPIC_OR_PARTITION during topic creation.
+    let mut body = W::new();
+    body.i32(0);
+    body.i16(3);
+    body.i64(-1);
+    body.i64(-1);
+    body.i32(-1); // unknown leader epoch
+    body.tagged_none();
+    let mut reader = R::new(&body.0);
+    assert_eq!(read_offset_partition(&mut reader).unwrap(), (-1, -1, 3));
+    assert_eq!(reader.remaining(), 0);
+}
+
 impl Broker {
     #[allow(clippy::too_many_arguments)]
     pub async fn produce(
@@ -2059,12 +2101,7 @@ impl Broker {
             let _name = r.cstr().map_err(bad)?;
             let np = r.carr_len().map_err(bad)?;
             for _ in 0..np {
-                let _p = r.i32().map_err(bad)?;
-                let err = r.i16().map_err(bad)? as i32;
-                let ts = r.i64().map_err(bad)?;
-                let off = r.i64().map_err(bad)?;
-                r.skip_tagged().map_err(bad)?;
-                return Ok((off, ts, err));
+                return read_offset_partition(&mut r);
             }
             r.skip_tagged().map_err(bad)?;
         }

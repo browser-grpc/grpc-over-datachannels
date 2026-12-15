@@ -15,7 +15,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, firefox, webkit } from "playwright";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import dgram from "node:dgram";
 
 import { Server } from "../js/index.js";
@@ -24,6 +24,8 @@ import { createEchoService } from "../js/examples/echo_grpc_dc.js";
 import { serveRendezvous } from "../js/src/rendezvous_server.js";
 import { StunMessage, xorMappedAddress } from "../webrtc/js/stun.js";
 import { StunAttribute, StunMessageType } from "../webrtc/js/proto_gen.js";
+
+import { buildGoServer, firstStdoutLine } from "./rendezvous_server.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript" };
@@ -148,24 +150,10 @@ if (which === "webkit" || which === "all") await runBrowser("webkit", webkit);
 // Go listener, same STUN setup (descriptor host rewritten to
 // loopback like the JS leg).
 {
-  const goBin = join(ROOT, "browser-test", ".rendezvous-go-server");
-  execFileSync("go", ["build", "-o", goBin, "./cmd/rendezvous_server"], {
-    cwd: join(ROOT, "go"),
-    stdio: "inherit",
-    env: { ...process.env, GOFLAGS: "-buildvcs=false" },
-  });
+  const goBin = buildGoServer();
   const proc = spawn(goBin, [], { stdio: ["ignore", "pipe", "inherit"] });
   try {
-    const line = await new Promise((resolve, reject) => {
-      let buf = "";
-      proc.stdout.on("data", (chunk) => {
-        buf += chunk;
-        const at = buf.indexOf("\n");
-        if (at >= 0) resolve(buf.slice(0, at));
-      });
-      proc.on("exit", (code) => reject(new Error(`go server exited (${code}): ${buf}`)));
-      setTimeout(() => reject(new Error(`go server printed no descriptor: ${buf}`)), 120000);
-    });
+    const line = await firstStdoutLine(proc);
     const goDescriptor = JSON.parse(line);
     goDescriptor.host = "127.0.0.1";
     currentDescriptor = goDescriptor;

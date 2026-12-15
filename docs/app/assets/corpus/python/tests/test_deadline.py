@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "examples"))
 import grpcdc
 import echo_grpc_dc
 from grpcdc.codec import encode_timeout, parse_timeout
+from grpcdc.wire_gen import CODE_UNAVAILABLE
 from echo_pb import EchoRequest, EchoResponse
 from echo_service import EchoService
 
@@ -42,10 +43,32 @@ class SlowService(EchoService):
             stream.send(EchoResponse(message=request.message, index=i))
 
 
+class TestLoopbackShutdown(unittest.TestCase):
+    def test_peer_close_ends_reader_and_rejects_writes(self):
+        a, b = grpcdc.memory_transport_pair()
+        endpoint = grpcdc.Endpoint(a, creator=True)
+        self.addCleanup(endpoint.close)
+        _, inbox = endpoint.open_stream()
+        endpoint.start()
+        b.close()
+        event = inbox.get(timeout=1)
+        self.assertEqual(event.status.code, CODE_UNAVAILABLE)
+        with self.assertRaises(EOFError):
+            a.send(b"after close")
+
+
 class TestTimeoutCodec(unittest.TestCase):
     def test_round_trip(self):
         self.assertEqual(parse_timeout(encode_timeout(0.25)), 0.25)
         self.assertEqual(parse_timeout(encode_timeout(90.0)), 90.0)
+
+    def test_long_timeouts_and_ascii_digits(self):
+        for seconds in (100_000_001, 6_000_000_000):
+            wire = encode_timeout(seconds)
+            self.assertLessEqual(len(wire), 9)
+            self.assertGreaterEqual(parse_timeout(wire), seconds)
+        self.assertIsNone(parse_timeout("²m"))
+        self.assertIsNone(parse_timeout("１S"))
 
     def test_units_and_junk(self):
         self.assertEqual(parse_timeout("100m"), 0.1)
@@ -65,6 +88,30 @@ class TestDeadlines(unittest.TestCase):
         server.serve_transport(b)
         self.channel = grpcdc.Channel(a)
         self.client = echo_grpc_dc.EchoClient(self.channel)
+
+    def test_only_live_streams_send_resets(self):
+        from unittest.mock import patch
+        from grpcdc.wire_gen import FRAME_RST
+
+        ep = self.channel.endpoint
+        with patch.object(ep, "send_frame") as send:
+            stream_id, _ = ep.open_stream()
+            ep.cancel_stream(stream_id)
+            ep.cancel_stream(stream_id)
+            completed, _ = ep.open_stream()
+            ep.close_stream(completed)
+            ep.cancel_stream(completed)
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(send.call_args.args[0][0], FRAME_RST)
+
+    def test_already_expired_call_sends_nothing(self):
+        from unittest.mock import patch
+
+        with patch.object(self.channel.endpoint, "send_frame") as send:
+            with self.assertRaises(grpcdc.StatusError) as ctx:
+                self.client.Unary(req("expired"), timeout=0)
+            self.assertEqual(ctx.exception.code, 4)
+            send.assert_not_called()
 
     def test_unary_times_out_fast(self):
         start = time.monotonic()

@@ -87,7 +87,7 @@ func TestSidecarDirectGo(t *testing.T) {
 	}()
 
 	listenCmd := exec.Command(bin, "listen", "--udp", "127.0.0.1:0", "--tcp", fmt.Sprintf("127.0.0.1:%d", langPort))
-	defer func() { if listenCmd.Process != nil { _ = listenCmd.Process.Kill() } }()
+	defer stopFixture(listenCmd)
 	multiaddr := strings.SplitN(readSidecarLine(t, listenCmd, "MULTIADDR"), " ", 2)[1]
 	if !strings.Contains(multiaddr, "/webrtc-direct/certhash/f") {
 		t.Fatalf("multiaddr = %s", multiaddr)
@@ -96,7 +96,7 @@ func TestSidecarDirectGo(t *testing.T) {
 	// Go client behind sidecar `dial`.
 	clientPort := sidecarFreePort(t)
 	dialCmd := exec.Command(bin, "dial", "--multiaddr", multiaddr, "--tcp", fmt.Sprintf("127.0.0.1:%d", clientPort))
-	defer func() { if dialCmd.Process != nil { _ = dialCmd.Process.Kill() } }()
+	defer stopFixture(dialCmd)
 	_ = readSidecarLine(t, dialCmd, "TCP")
 
 	transport, err := grpcdc.DialSidecar(fmt.Sprintf("127.0.0.1:%d", clientPort))
@@ -140,12 +140,12 @@ func TestSidecarMultiConnGo(t *testing.T) {
 	}()
 
 	listenCmd := exec.Command(bin, "listen", "--udp", "127.0.0.1:0", "--tcp", fmt.Sprintf("127.0.0.1:%d", langPort))
-	defer func() { if listenCmd.Process != nil { _ = listenCmd.Process.Kill() } }()
+	defer stopFixture(listenCmd)
 	multiaddr := strings.SplitN(readSidecarLine(t, listenCmd, "MULTIADDR"), " ", 2)[1]
 
 	clientPort := sidecarFreePort(t)
 	dialCmd := exec.Command(bin, "dial", "--multiaddr", multiaddr, "--tcp", fmt.Sprintf("127.0.0.1:%d", clientPort))
-	defer func() { if dialCmd.Process != nil { _ = dialCmd.Process.Kill() } }()
+	defer stopFixture(dialCmd)
 	_ = readSidecarLine(t, dialCmd, "TCP")
 
 	errs := make(chan error, 3)

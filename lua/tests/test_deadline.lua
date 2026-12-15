@@ -21,6 +21,8 @@ end
 local function testDeadline()
   util.check(codecModule.parseTimeout(codecModule.encodeTimeout(0.25)) == 0.25,
     "timeout round trip")
+  util.check(codecModule.encodeTimeout(100000000.0) == "1666667M", "long timeout")
+  util.check(codecModule.encodeTimeout(6000000001.0) == "1666667H", "long timeout")
   util.check(codecModule.parseTimeout("10x") == nil, "junk timeout")
 
   local seenCtx = nil

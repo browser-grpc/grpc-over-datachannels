@@ -64,6 +64,7 @@ pub const ClientStream = struct {
 
     /// Abort this stream (sends RST, wakes a pending recv).
     pub fn cancel(self: *ClientStream) void {
+        self.endTrace("CANCELLED");
         self.endpoint.cancelStream(self.stream_id);
         self.terminated = true;
     }
@@ -75,12 +76,15 @@ pub const ClientStream = struct {
         while (true) {
             var event = switch (self.input.getUntil(self.deadline_ms)) {
                 .timeout => {
+                    self.endTrace("DEADLINE_EXCEEDED");
                     self.endpoint.cancelStream(self.stream_id);
                     self.terminated = true;
                     return .{ .status = Status.init(wire.codeDeadlineExceeded, "deadline exceeded") };
                 },
-                .event => |ev| ev orelse
-                    return .{ .status = Status.init(wire.codeUnavailable, "data channel closed") },
+                .event => |ev| ev orelse {
+                    self.endTrace("UNAVAILABLE");
+                    return .{ .status = Status.init(wire.codeUnavailable, "data channel closed") };
+                },
             };
             switch (event.kind) {
                 .headers => {
@@ -145,6 +149,7 @@ pub const ClientStream = struct {
         if (!self.terminated) {
             // Abandoning a call that never terminated: RST
             // CANCELLED so the peer stops producing.
+            self.endTrace("CANCELLED");
             self.endpoint.cancelStream(self.stream_id);
             self.terminated = true;
         }

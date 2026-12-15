@@ -98,7 +98,15 @@ Kotlin/Wasm inline mode) a handler already running inline
 cannot be preempted — the deadline is checked between
 messages.
 
-## Tracing (homegrown, opt-in, beta)
+## Tracing (opt-in)
+
+The tracing hooks and propagation contract are stable as of v0.53.0.
+A valid `traceparent` uses lowercase hexadecimal fields and nonzero
+trace and parent IDs. Version `00` requires exactly four fields. Version
+`ff` is reserved. On later versions, runtimes read the four known
+fields and ignore extensions after the flags delimiter. An invalid
+header provides no parent. The least significant flag bit controls
+sampling. See [W3C Trace Context](https://www.w3.org/TR/trace-context/#traceparent-header).
 
 Runtimes carry W3C Trace Context propagation without any
 dependency: when the application registers a span observer

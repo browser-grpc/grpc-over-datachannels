@@ -249,16 +249,19 @@ public class Endpoint
     /// <summary>Abort one stream: RST out; a pending Recv wakes with Cancelled.</summary>
     public void CancelStream(uint id)
     {
-        if (_streams.TryRemove(id, out StreamInput input))
-        {
-            input.Put(new StreamEvent(EventKind.Rst, null, null,
-                new StatusException(Wire.CodeCancelled, "call cancelled")));
-            input.Close();
-        }
+        ResetStream(id, new StatusException(Wire.CodeCancelled, "call cancelled"));
+    }
+
+    private void ResetStream(uint id, StatusException status)
+    {
+        if (!_streams.TryRemove(id, out StreamInput input)) return;
+        input.Put(new StreamEvent(EventKind.Rst, null, null,
+            status));
+        input.Close();
         try
         {
             SendFrame(Codec.StatusFrame(Wire.FrameRst, id,
-                new StatusException(Wire.CodeCancelled, "call cancelled")));
+                status));
         }
         catch
         {
@@ -319,8 +322,9 @@ public class Endpoint
         {
             frame = Codec.DecodeFrame(data);
         }
-        catch (StatusException)
+        catch (StatusException e)
         {
+            if (e.Code == Wire.CodeResourceExhausted) ResetStream(Codec.GetU32(data, 1), e);
             return; // malformed frame: drop, keep the channel up
         }
         int frameType = frame.Type;

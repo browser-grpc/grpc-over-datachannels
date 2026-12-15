@@ -33,7 +33,7 @@ public class StatusException : Exception
 }
 
 /// <summary>
-/// Homegrown tracing (beta): W3C traceparent propagation with a span
+/// Homegrown tracing: W3C traceparent propagation with a span
 /// observer. Dormant until Tracing.SetTracer registers one;
 /// generated code stays dependency-free (sampling and export are
 /// the application's problem).
@@ -96,12 +96,15 @@ public static class Tracing
         {
             return null;
         }
-        string[] parts = value.Split('-');
-        if (parts.Length != 4 || parts[1].Length != 32 || parts[2].Length != 16)
+        string[] parts = value.Split(new[] { '-' }, 5);
+        if (parts.Length < 4 || (parts[0] == "00" && parts.Length != 4)
+            || parts[0].Length != 2 || parts[0] == "ff" || parts[3].Length != 2
+            || parts[1].Length != 32 || parts[2].Length != 16
+            || parts[1] == new string('0', 32) || parts[2] == new string('0', 16))
         {
             return null;
         }
-        foreach (char c in parts[1] + parts[2])
+        foreach (char c in parts[0] + parts[1] + parts[2] + parts[3])
         {
             bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
             if (!hex)

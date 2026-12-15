@@ -62,6 +62,8 @@ final class TestDeadline
     public static function run(): void
     {
         T::assertEq(\Grpcdc\Codec::parseTimeout(\Grpcdc\Codec::encodeTimeout(0.25)), 0.25, "timeout round trip");
+        T::assertEq(\Grpcdc\Codec::encodeTimeout(100000000.0), "1666667M", "long timeout");
+        T::assertEq(\Grpcdc\Codec::encodeTimeout(6000000001.0), "1666667H", "long timeout");
         T::assertEq(\Grpcdc\Codec::parseTimeout("10x"), null, "junk timeout");
 
         [$a, $b] = \Grpcdc\memoryTransportPair();

@@ -314,8 +314,10 @@ class Endpoint : public std::enable_shared_from_this<Endpoint> {
   /// Abort one stream: RST towards the peer and wakes any local
   /// thread blocked in Recv with the cancellation status.
   void CancelStream(std::uint32_t id) {
-    auto status = std::make_shared<StatusException>(wire::kCodeCancelled,
-                                                    "call cancelled");
+    ResetStream(id, std::make_shared<StatusException>(wire::kCodeCancelled, "call cancelled"));
+  }
+
+  void ResetStream(std::uint32_t id, std::shared_ptr<StatusException> status) {
     std::shared_ptr<StreamInput> input;
     {
       std::lock_guard<std::mutex> lock(mu_);
@@ -325,13 +327,12 @@ class Endpoint : public std::enable_shared_from_this<Endpoint> {
         streams_.erase(it);
       }
     }
-    if (input) {
-      StreamEvent evt;
-      evt.kind = EventKind::kRst;
-      evt.status = status;
-      input->Put(std::move(evt));
-      input->Close();
-    }
+    if (!input) return;
+    StreamEvent evt;
+    evt.kind = EventKind::kRst;
+    evt.status = status;
+    input->Put(std::move(evt));
+    input->Close();
     try {
       SendFrame(Codec::StatusFrame(wire::kFrameRst, id, *status));
     } catch (...) {
@@ -393,7 +394,8 @@ class Endpoint : public std::enable_shared_from_this<Endpoint> {
     Codec::Frame frame;
     try {
       frame = Codec::DecodeFrame(data);
-    } catch (const StatusException&) {
+    } catch (const StatusException& e) {
+      if (e.code() == wire::kCodeResourceExhausted) ResetStream(Codec::GetU32(data, 1), std::make_shared<StatusException>(e));
       return;  // malformed frame: drop, keep the channel up
     }
     int frame_type = frame.type;

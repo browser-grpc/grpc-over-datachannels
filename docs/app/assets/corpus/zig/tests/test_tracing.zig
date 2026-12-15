@@ -86,6 +86,15 @@ fn frontUnary(ctx: *anyopaque, call_ctx: *CallContext, request: *const EchoReque
 /// Tracing: nested callee call joins the trace via the bound channel.
 pub fn testTracing(alloc: std.mem.Allocator) void {
     var recorder = Recorder{};
+    util.check(status_mod.parseTraceparent("ff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01") == null, "invalid parent");
+    util.check(status_mod.parseTraceparent("00-00000000000000000000000000000000-bbbbbbbbbbbbbbbb-01") == null, "invalid parent");
+    util.check(status_mod.parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0000000000000000-01") == null, "invalid parent");
+    util.check(status_mod.parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01-extra") == null, "invalid parent");
+    util.check(status_mod.parseTraceparent("00-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-bbbbbbbbbbbbbbbb-01") == null, "invalid parent");
+    util.check(status_mod.parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1") == null, "invalid parent");
+    util.check(status_mod.parseTraceparent("01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra").?.sampled == false, "sampled flag");
+    util.check(status_mod.parseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03").?.sampled == true, "sampled flag");
+
     status_mod.setTracer(.{ .ctx = &recorder, .on_start = Recorder.onStart, .on_end = Recorder.onEnd });
     defer status_mod.setTracer(null);
 

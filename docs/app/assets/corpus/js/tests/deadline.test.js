@@ -102,3 +102,23 @@ test("server ctx exposes deadline", async () => {
   assert.ok(typeof seen.ctx.deadline === "number");
   assert.ok(typeof seen.ctx.timeRemaining() === "number");
 });
+
+test("long deadlines fit the wire and do not overflow the host timer", async () => {
+  const timeout = 100_000_000_001;
+  assert.equal(encodeTimeout(timeout), "1666667M");
+  assert.equal(encodeTimeout(6_000_000_000_000), "1666667H");
+  const seen = {};
+  const resp = await setup(seen).unary(new EchoRequest({ message: "long" }), { timeout });
+  assert.equal(resp.message, "echo: long");
+  assert.ok(seen.ctx.timeRemaining() > timeout - 5000);
+});
+
+test("zero timeout sends no frames", async () => {
+  const [a, b] = memoryDataChannelPair();
+  let sent = 0;
+  b.addEventListener("message", () => sent++);
+  const client = new EchoClient(new Channel(a));
+  await assert.rejects(client.unary(new EchoRequest(), { timeout: 0 }),
+    { code: StatusCode.DEADLINE_EXCEEDED });
+  assert.equal(sent, 0);
+});

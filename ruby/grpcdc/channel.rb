@@ -258,11 +258,13 @@ module Grpcdc
           end
         if event.equal?(StreamInput::TIMEOUT)
           mark_terminated
+          end_trace("DEADLINE_EXCEEDED")
           @endpoint.cancel_stream(@stream_id)
           raise StatusError.new(CODE_DEADLINE_EXCEEDED, "deadline exceeded")
         end
         if event.nil?
           mark_terminated
+          end_trace("UNAVAILABLE")
           raise StatusError.new(CODE_UNAVAILABLE, "data channel closed")
         end
 
@@ -294,6 +296,7 @@ module Grpcdc
       return if @terminated
 
       mark_terminated
+      end_trace("CANCELLED")
       @endpoint.cancel_stream(@stream_id)
     end
 

@@ -58,7 +58,7 @@ def status_name(code):
     return STATUS_NAMES.get(code, f"CODE_{code}")
 
 
-# --- Homegrown tracing (beta) (W3C traceparent propagation) -----------------
+# --- Homegrown tracing (W3C traceparent propagation) -----------------
 # Dormant until set_tracer() registers an observer. The observer is
 # any object with on_start(kind, method, trace_id, span_id,
 # parent_span_id) and on_end(kind, method, trace_id, span_id,
@@ -119,18 +119,19 @@ def parse_traceparent(value):
     """Parse a traceparent header -> (trace_id, span_id, sampled) or None."""
     if not isinstance(value, str):
         return None
-    parts = value.split("-")
-    if len(parts) != 4:
+    parts = value.split("-", 4)
+    if len(parts) < 4 or (parts[0] == "00" and len(parts) != 4):
         return None
-    _, trace_id, span_id, flags = parts
-    if len(trace_id) != 32 or len(span_id) != 16 or len(flags) != 2:
+    version, trace_id, span_id, flags = parts[:4]
+    if len(version) != 2 or version == "ff" or len(flags) != 2:
         return None
-    try:
-        int(trace_id, 16)
-        int(span_id, 16)
-        flags_int = int(flags, 16)
-    except ValueError:
+    if len(trace_id) != 32 or len(span_id) != 16:
         return None
+    if trace_id == "0" * 32 or span_id == "0" * 16:
+        return None
+    if any(c not in "0123456789abcdef" for c in version + trace_id + span_id + flags):
+        return None
+    flags_int = int(flags, 16)
     return (trace_id, span_id, bool(flags_int & 1))
 
 
@@ -267,6 +268,8 @@ def decode_frame(data):
             CODE_INVALID_ARGUMENT,
             f"payload length {length} does not match message size {len(data)}",
         )
+    if frame_type == FRAME_DATA and length > MAX_DATA_PAYLOAD:
+        raise StatusError(CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
     return frame_type, stream_id, data[HEADER_LEN:]
 
 
@@ -304,18 +307,20 @@ def parse_headers(payload):
 
 
 # gRPC timeout grammar (grpc-timeout metadata): <digits><unit> with
-# units H/M/S/m/u/n. Encoding picks milliseconds (seconds past the
-# 8-digit limit); values are rounded up so a deadline never shrinks.
+# units H/M/S/m/u/n. Use the finest unit from milliseconds to
+# hours that fits eight digits, rounding up.
 _TIMEOUT_UNITS = {"H": 3600.0, "M": 60.0, "S": 1.0, "m": 1e-3, "u": 1e-6, "n": 1e-9}
 
 
 def encode_timeout(seconds):
     import math
 
-    ms = int(math.ceil(seconds * 1000.0))
-    if ms <= 99999999:
-        return f"{ms}m"
-    return f"{int(math.ceil(seconds))}S"
+    seconds = max(0, seconds)
+    for unit in ("m", "S", "M", "H"):
+        value = math.ceil(seconds * 1000 if unit == "m" else seconds / _TIMEOUT_UNITS[unit])
+        if value <= 99999999:
+            return f"{value}{unit}"
+    return "99999999H"
 
 
 def parse_timeout(text):
@@ -324,7 +329,7 @@ def parse_timeout(text):
         return None
     unit = _TIMEOUT_UNITS.get(text[-1])
     digits = text[:-1]
-    if unit is None or not digits.isdigit() or len(digits) > 8:
+    if unit is None or not digits.isascii() or not digits.isdigit() or len(digits) > 8:
         return None
     return int(digits) * unit
 

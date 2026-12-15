@@ -1,6 +1,6 @@
 {
   "name": "grpc-dc",
-  "version": "0.52.0",
+  "version": "0.53.0",
   "description": "gRPC in the browser over WebRTC DataChannels: dependency-free generated gRPC clients & servers for JavaScript — no grpc-web proxy, no external runtime",
   "keywords": [
     "grpc",
@@ -28,11 +28,11 @@
       "default": "./index.js"
     },
     "./wire_gen.js": "./wire_gen.js",
-    "./webrtc_direct": "./src/webrtc_direct.js",
+    "./webrtc_direct": "./node-dist/webrtc_direct.js",
     "./signaling": "./src/signaling.js",
-    "./signaling_server": "./src/signaling_server.js",
+    "./signaling_server": "./node-dist/signaling_server.js",
     "./rendezvous": "./src/rendezvous.js",
-    "./rendezvous_server": "./src/rendezvous_server.js",
+    "./rendezvous_server": "./node-dist/rendezvous_server.js",
     "./http2": "./src/http2.js",
     "./eventbus_gitlog": "./src/eventbus_gitlog.js",
     "./stdio": "./src/stdio.js",
@@ -68,10 +68,12 @@
     "index.js",
     "index.d.ts",
     "wire_gen.js",
+    "node-dist",
     "src",
     "plugin"
   ],
   "scripts": {
+    "prepack": "node pack-webrtc.mjs",
     "test": "node --test test/*.test.js"
   },
   "devDependencies": {

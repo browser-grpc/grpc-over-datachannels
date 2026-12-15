@@ -59,7 +59,7 @@ impl fmt::Display for Status {
 impl std::error::Error for Status {}
 
 // ---------------------------------------------------------------------------
-// Homegrown tracing (beta) (W3C traceparent propagation)
+// Homegrown tracing (W3C traceparent propagation)
 // ---------------------------------------------------------------------------
 // Tracing support lives here so every module can reach it.
 // Dormant until a tracer is registered; generated code stays
@@ -171,14 +171,12 @@ pub fn format_traceparent(trace_id: &str, span_id: &str, sampled: bool) -> Strin
 
 pub fn parse_traceparent(value: Option<&String>) -> Option<TraceParent> {
     let value = value?;
-    let parts: Vec<&str> = value.split('-').collect();
-    if parts.len() != 4 || parts[1].len() != 32 || parts[2].len() != 16 {
-        return None;
-    }
-    if !parts[1].bytes().all(|b| b.is_ascii_hexdigit())
-        || !parts[2].bytes().all(|b| b.is_ascii_hexdigit())
-        || parts[3].len() != 2
-        || !parts[3].bytes().all(|b| b.is_ascii_hexdigit())
+    let parts: Vec<&str> = value.splitn(5, '-').collect();
+    if parts.len() < 4 || (parts[0] == "00" && parts.len() != 4)
+        || parts[0].len() != 2 || parts[0] == "ff" || parts[3].len() != 2
+        || parts[1].len() != 32 || parts[2].len() != 16
+        || parts[1] == "00000000000000000000000000000000" || parts[2] == "0000000000000000"
+        || !parts[..4].iter().all(|s| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
     {
         return None;
     }

@@ -28,6 +28,8 @@ private class DeadlineSlowEcho extends EchoGrpcDc.EchoServer {
 
 def testDeadline(): Unit = {
   check(Codec.parseTimeout(Codec.encodeTimeout(Duration.ofMillis(250))) == Duration.ofMillis(250), "timeout round trip")
+  check(Codec.encodeTimeout(Duration.ofSeconds(100000000L)) == "1666667M", "long timeout")
+  check(Codec.encodeTimeout(Duration.ofSeconds(6000000001L)) == "1666667H", "long timeout")
   check(Codec.parseTimeout("10x") == null, "junk timeout")
 
   val (a, b) = MemoryTransport.pair()

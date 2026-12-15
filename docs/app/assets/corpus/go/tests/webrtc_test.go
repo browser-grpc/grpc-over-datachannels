@@ -103,4 +103,29 @@ func TestGrpcOverGoWebRtc(t *testing.T) {
 	if len(indexes) != 3 || indexes[0] != 0 || indexes[1] != 1 || indexes[2] != 2 {
 		t.Fatalf("indexes = %v", indexes)
 	}
+
+	// A second idle channel leaves the transport read pending.
+	quiet := offererEndpoint.OpenChannel(dcwebrtc.DefaultChannelParams("quiet"))
+	inbox := grpcdc.NewDcTransport(quiet)
+	closed := make(chan struct{})
+	quiet.OnClose(func() { close(closed) })
+	read := make(chan error, 1)
+	go func() {
+		_, err := inbox.Recv()
+		read <- err
+	}()
+	offererEndpoint.Close()
+	select {
+	case err := <-read:
+		if err != io.EOF {
+			t.Fatalf("read after close: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("transport read hung on shutdown")
+	}
+	select {
+	case <-closed:
+	default:
+		t.Fatal("application close callback lost")
+	}
 }

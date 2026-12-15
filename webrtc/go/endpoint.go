@@ -92,6 +92,7 @@ type DataChannel struct {
 
 	closeHandler func()
 	pendingClose bool
+	done         chan struct{}
 
 	reasm dcChunkReassembler
 }
@@ -124,6 +125,10 @@ func (c *DataChannel) SendString(text string) {
 	c.endpoint.sendData(c, []byte(text), true)
 }
 
+// Done closes on stream reset or endpoint shutdown. Transport adapters can
+// observe it independently of the application's OnClose handler.
+func (c *DataChannel) Done() <-chan struct{} { return c.done }
+
 // OnClose registers the close handler (local or remote close);
 // an already-occurred close is delivered immediately.
 func (c *DataChannel) OnClose(fn func()) {
@@ -139,6 +144,12 @@ func (c *DataChannel) OnClose(fn func()) {
 
 func (c *DataChannel) emitClose() {
 	c.mu.Lock()
+	if c.readyState == "closed" {
+		c.mu.Unlock()
+		return
+	}
+	c.readyState = "closed"
+	close(c.done)
 	handler := c.closeHandler
 	if handler == nil {
 		c.pendingClose = true
@@ -211,7 +222,9 @@ type DtlsConn interface {
 // DcEndpoint is a DTLS+SCTP association with DCEP channels.
 type DcEndpoint struct {
 	// onChannel fires for inbound channels.
-	onChannel atomic.Value // func(*DataChannel)
+	onChannel       func(*DataChannel)
+	pendingChannels []*DataChannel
+	release         func()
 
 	dtls       DtlsConn
 	assoc      sctpAssoc
@@ -290,10 +303,14 @@ func (e *DcEndpoint) Stats() AssociationStats {
 // sends the SCTP INIT and opens even streams; "server" answers and
 // opens odd streams.
 func NewDcEndpoint(dtls DtlsConn, role string) *DcEndpoint {
+	return newDcEndpoint(dtls, role, nil)
+}
+
+func newDcEndpoint(dtls DtlsConn, role string, release func()) *DcEndpoint {
 	isClient := role == "client"
 	assoc := newSctpAssoc(isClient)
 	endpoint := &DcEndpoint{
-		dtls: dtls, assoc: assoc, role: role,
+		dtls: dtls, assoc: assoc, role: role, release: release,
 		channels: map[uint16]*DataChannel{}, start: time.Now(),
 		done: make(chan struct{}),
 	}
@@ -343,19 +360,36 @@ func (e *DcEndpoint) assocClose() [][]byte {
 	return e.assoc.Close(e.now())
 }
 
-// SetOnChannel registers the inbound-channel callback. It is
-// safe to call after Connect (the pump goroutine reads it
-// atomically).
+// SetOnChannel registers the inbound-channel callback. The pump starts
+// before Accept returns, so an OPEN can precede callback registration.
 func (e *DcEndpoint) SetOnChannel(fn func(*DataChannel)) {
-	e.onChannel.Store(fn)
+	e.mu.Lock()
+	e.onChannel = fn
+	var pending []*DataChannel
+	if fn != nil {
+		pending = e.pendingChannels
+		e.pendingChannels = nil
+	}
+	e.mu.Unlock()
+	for _, channel := range pending {
+		fn(channel)
+	}
 }
+
+// Done closes when the association pump has stopped.
+func (e *DcEndpoint) Done() <-chan struct{} { return e.done }
 
 // OpenChannel opens a channel via DCEP.
 func (e *DcEndpoint) OpenChannel(params ChannelParams) *DataChannel {
 	e.mu.Lock()
 	stream := e.nextStream
 	e.nextStream += 2
-	channel := &DataChannel{ID: stream, Label: params.Label, Params: params, readyState: "open", endpoint: e}
+	channel := &DataChannel{ID: stream, Label: params.Label, Params: params, readyState: "open", endpoint: e, done: make(chan struct{})}
+	if e.closed.Load() {
+		e.mu.Unlock()
+		channel.emitClose()
+		return channel
+	}
 	e.channels[stream] = channel
 	e.mu.Unlock()
 	packets := e.assocSendData(stream, PpidDcep, EncodeOpen(params), SendOptions{})
@@ -370,6 +404,9 @@ func (e *DcEndpoint) sendPackets(packets [][]byte) {
 }
 
 func (e *DcEndpoint) sendData(channel *DataChannel, data []byte, isText bool) {
+	if e.closed.Load() || channel.ReadyState() != "open" {
+		return
+	}
 	if e.chunking.Load() && !isText && len(data) > maxDcChunkPayload {
 		for _, chunk := range splitDcMessage(data) {
 			e.sendPackets(e.assocSendData(channel.ID, PpidBinary, chunk, channel.Params.SendOptions()))
@@ -399,6 +436,7 @@ func (e *DcEndpoint) closeChannel(channel *DataChannel) {
 
 func (e *DcEndpoint) pump() {
 	defer close(e.done)
+	defer e.finish(false)
 	for !e.closed.Load() {
 		packet, err := e.dtls.RecvAppTimeout(10)
 		if err != nil {
@@ -431,15 +469,22 @@ func (e *DcEndpoint) pump() {
 }
 
 func (e *DcEndpoint) onSctpEvent(event SctpEvent) {
+	if event.Type == "closed" {
+		e.finish(false)
+		return
+	}
 	if event.Type == "stream-reset" {
 		e.mu.Lock()
 		channel := e.channels[event.Stream]
 		delete(e.channels, event.Stream)
+		for i, pending := range e.pendingChannels {
+			if pending == channel {
+				e.pendingChannels = append(e.pendingChannels[:i], e.pendingChannels[i+1:]...)
+				break
+			}
+		}
 		e.mu.Unlock()
 		if channel != nil {
-			channel.mu.Lock()
-			channel.readyState = "closed"
-			channel.mu.Unlock()
 			channel.emitClose()
 		}
 		return
@@ -452,14 +497,22 @@ func (e *DcEndpoint) onSctpEvent(event SctpEvent) {
 		if msg == nil || msg.IsAck {
 			return
 		}
-		channel := &DataChannel{ID: event.Stream, Label: msg.Params.Label, Params: msg.Params, readyState: "open", endpoint: e}
+		channel := &DataChannel{ID: event.Stream, Label: msg.Params.Label, Params: msg.Params, readyState: "open", endpoint: e, done: make(chan struct{})}
 		e.mu.Lock()
+		if e.closed.Load() {
+			e.mu.Unlock()
+			return
+		}
 		e.channels[event.Stream] = channel
+		fn := e.onChannel
+		if fn == nil {
+			e.pendingChannels = append(e.pendingChannels, channel)
+		}
 		e.mu.Unlock()
 		packets := e.assocSendData(event.Stream, PpidDcep, EncodeAck(), SendOptions{})
 		e.sendPackets(packets)
-		if fn := e.onChannel.Load(); fn != nil {
-			fn.(func(*DataChannel))(channel)
+		if fn != nil {
+			fn(channel)
 		}
 		return
 	}
@@ -483,6 +536,27 @@ func (e *DcEndpoint) onSctpEvent(event SctpEvent) {
 
 // Close shuts down the association.
 func (e *DcEndpoint) Close() {
-	e.closed.Store(true)
-	e.sendPackets(e.assocClose())
+	e.finish(true)
+}
+
+func (e *DcEndpoint) finish(local bool) {
+	if !e.closed.CompareAndSwap(false, true) {
+		return
+	}
+	e.mu.Lock()
+	channels := e.channels
+	e.channels = nil
+	e.pendingChannels = nil
+	e.onChannel = nil
+	e.mu.Unlock()
+	if local {
+		e.sendPackets(e.assocClose())
+	}
+	if e.release != nil {
+		e.release()
+	}
+	// Callbacks can re-enter the endpoint. Never hold its lock here.
+	for _, channel := range channels {
+		channel.emitClose()
+	}
 }

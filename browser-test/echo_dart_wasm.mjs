@@ -144,40 +144,40 @@ class CompiledApp {
       },
       U: () => globalThis.Math,
       V: (s, p, i) => s.lastIndexOf(p, i),
-      W: () => typeof dartUseDateNowForTicks !== "undefined",
-      X: () => Date.now(),
-      Y: () => 1000 * performance.now(),
-      Z: (string, times) => string.repeat(times),
-      a: (decoder, codeUnits) => decoder.decode(codeUnits),
-      b: (o, start, length) => new Uint8Array(o.buffer, o.byteOffset + start, length),
-      c: () => new TextDecoder("utf-8", {fatal: true}),
-      d: () => new TextDecoder("utf-8", {fatal: false}),
-      e: (jsArray, jsArrayOffset, wasmArray, wasmArrayOffset, length) => {
+      W: (string, times) => string.repeat(times),
+      X: (decoder, codeUnits) => decoder.decode(codeUnits),
+      Y: (o, start, length) => new Uint8Array(o.buffer, o.byteOffset + start, length),
+      Z: () => new TextDecoder("utf-8", {fatal: true}),
+      a: () => new TextDecoder("utf-8", {fatal: false}),
+      b: (jsArray, jsArrayOffset, wasmArray, wasmArrayOffset, length) => {
         const setValue = dartInstance.exports.$wasmI8ArraySet;
         for (let i = 0; i < length; i++) {
           setValue(wasmArray, wasmArrayOffset + i, jsArray[jsArrayOffset + i]);
         }
       },
-      f: (x0,x1) => x0.send(x1),
-      g: x0 => new Uint8Array(x0),
-      h: (jsArray, jsArrayOffset, wasmArray, wasmArrayOffset, length) => {
+      c: (x0,x1) => x0.send(x1),
+      d: x0 => new Uint8Array(x0),
+      e: (jsArray, jsArrayOffset, wasmArray, wasmArrayOffset, length) => {
         const getValue = dartInstance.exports.$wasmI8ArrayGet;
         for (let i = 0; i < length; i++) {
           jsArray[jsArrayOffset + i] = getValue(wasmArray, wasmArrayOffset + i);
         }
       },
-      i: Function.prototype.call.bind(DataView.prototype.setUint8),
-      j: (t, s) => t.set(s),
-      k: (o) => new DataView(o.buffer, o.byteOffset, o.byteLength),
-      l: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get),
-      m: o => o.buffer,
-      n: Function.prototype.call.bind(DataView.prototype.getUint8),
-      o: o => {
+      f: Function.prototype.call.bind(DataView.prototype.setUint8),
+      g: (t, s) => t.set(s),
+      h: (o) => new DataView(o.buffer, o.byteOffset, o.byteLength),
+      i: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get),
+      j: o => o.buffer,
+      k: Function.prototype.call.bind(DataView.prototype.getUint8),
+      l: o => {
         if (o === null || o === undefined) return 0;
         if (o instanceof Uint8Array) return 1;
         return 2;
       },
-      p: o => o,
+      m: o => o,
+      n: () => typeof dartUseDateNowForTicks !== "undefined",
+      o: () => Date.now(),
+      p: () => 1000 * performance.now(),
       q: (handle) => clearTimeout(handle),
       r: (ms, c) =>
       setTimeout(() => dartInstance.exports.$invokeCallback(c),ms),

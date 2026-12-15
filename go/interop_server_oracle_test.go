@@ -309,7 +309,7 @@ func startGoServerBehindProxy(t *testing.T) int {
 	if err := proxy.Start(); err != nil {
 		skipOraclef(t, "node ingress proxy unavailable: %v", err)
 	}
-	t.Cleanup(func() { _ = proxy.Process.Kill() })
+	t.Cleanup(func() { stopFixture(proxy) })
 	deadline := time.Now().Add(60 * time.Second)
 	for {
 		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", http2Port), time.Second)

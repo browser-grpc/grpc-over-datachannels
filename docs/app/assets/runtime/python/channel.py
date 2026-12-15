@@ -3,6 +3,7 @@
 """Channel: the client side of one Endpoint."""
 
 import asyncio
+import threading
 
 from .codec import (
     STRUCT_CODEC_HEADER,
@@ -32,6 +33,7 @@ from .endpoint import (
     _monotonic,
 )
 from .wire_gen import (
+    CODE_CANCELLED,
     CODE_DEADLINE_EXCEEDED,
     CODE_INTERNAL,
     CODE_UNAVAILABLE,
@@ -82,13 +84,17 @@ class Channel:
         ch._interceptors = self._interceptors
         return ch
 
-    def _open(self, path, metadata, timeout=None):
+    def _open(self, path, metadata, timeout=None, cancelled=None):
         if metadata is None:
             metadata = {}
         for interceptor in self._interceptors:
             replaced = interceptor(path, metadata)
             if replaced is not None:
                 metadata = replaced
+        if cancelled is not None and cancelled.is_set():
+            raise StatusError(CODE_CANCELLED, "call cancelled")
+        if timeout is not None and timeout <= 0:
+            raise StatusError(CODE_DEADLINE_EXCEEDED, "deadline exceeded")
         deadline = None
         trace_ctx = None
         if timeout is not None or get_tracer() is not None or self._struct_codec:
@@ -127,20 +133,27 @@ class Channel:
 
     def _send_message(self, stream, msg):
         self.endpoint.send_frame(
-            encode_frame(FRAME_DATA, stream.stream_id, marshal_for_codec(stream.struct_codec, msg))
+            encode_frame(FRAME_DATA, stream.stream_id, marshal_for_codec(stream.struct_codec, msg)),
+            request_stream=stream.stream_id,
         )
 
     def _half_close(self, stream):
-        self.endpoint.send_frame(encode_frame(FRAME_HALF_CLOSE, stream.stream_id, b""))
+        self.endpoint.send_frame(
+            encode_frame(FRAME_HALF_CLOSE, stream.stream_id, b""),
+            request_stream=stream.stream_id,
+        )
 
     def _send_all(self, stream, reqs):
         for req in reqs:
+            if stream._terminated:
+                return
             self._send_message(stream, req)
-        self._half_close(stream)
+        if not stream._terminated:
+            self._half_close(stream)
 
     def cancel(self, stream):
         """Abort an open ClientStream (sends RST)."""
-        self.endpoint.cancel_stream(stream.stream_id)
+        stream.cancel()
 
     def unary(self, path, req, resp, metadata=None, timeout=None):
         """Run a unary call, decoding the single response into resp.
@@ -149,75 +162,47 @@ class Channel:
         grpc-timeout metadata and enforced locally — on expiry the
         call is aborted with RST and DEADLINE_EXCEEDED is raised.
         """
-        return self._unary(path, req, resp, metadata, timeout)
+        return self._call(path, (req,), metadata, timeout, resp, "unary")
 
-    def _unary(self, path, req, resp, metadata, timeout=None):
-        stream = self._open(path, metadata, timeout)
+    def _call(self, path, reqs, metadata, timeout, resp=None, kind=None, pending=None):
+        stream = self._open(path, metadata, timeout, pending.cancelled if pending else None)
         try:
-            self._send_message(stream, req)
-            self._half_close(stream)
+            if pending is not None:
+                pending.attach(stream)
+            self._send_all(stream, reqs)
+            if kind is None:
+                return stream
             got = False
             while True:
                 try:
                     stream.recv(resp)
                 except EOFError:
                     if not got:
-                        raise StatusError(
-                            CODE_INTERNAL, "call closed with no response"
-                        )
+                        raise StatusError(CODE_INTERNAL, "call closed with no response")
                     return resp
                 if got:
-                    raise StatusError(
-                        CODE_INTERNAL, "unary call received more than one response"
-                    )
+                    raise StatusError(CODE_INTERNAL, f"{kind} call received more than one response")
                 got = True
-        finally:
-            self.endpoint.close_stream(stream.stream_id)
+        except BaseException:
+            stream.cancel()
+            raise
 
     def server_stream(self, path, req, metadata=None, timeout=None):
         """Start a server-streaming call; returns a ClientStream."""
-        stream = self._open(path, metadata, timeout)
-        self._send_message(stream, req)
-        self._half_close(stream)
-        return stream
+        return self._call(path, (req,), metadata, timeout)
 
     def unary_stream(self, path, req, metadata=None, timeout=None):
         """Start a unary call; returns the ClientStream so
         callers can inspect .headers/.trailers around recv."""
-        stream = self._open(path, metadata, timeout)
-        self._send_message(stream, req)
-        self._half_close(stream)
-        return stream
+        return self._call(path, (req,), metadata, timeout)
 
     def client_stream(self, path, reqs, resp, metadata=None, timeout=None):
         """Send all requests, then decode the one response into resp."""
-        stream = self._open(path, metadata, timeout)
-        try:
-            self._send_all(stream, reqs)
-            got = False
-            while True:
-                try:
-                    stream.recv(resp)
-                except EOFError:
-                    if not got:
-                        raise StatusError(
-                            CODE_INTERNAL, "call closed with no response"
-                        )
-                    return resp
-                if got:
-                    raise StatusError(
-                        CODE_INTERNAL,
-                        "client-streaming call received more than one response",
-                    )
-                got = True
-        finally:
-            self.endpoint.close_stream(stream.stream_id)
+        return self._call(path, reqs, metadata, timeout, resp, "client-streaming")
 
     def bidi(self, path, reqs, metadata=None, timeout=None):
         """Start a bidi call with all requests sent up front."""
-        stream = self._open(path, metadata, timeout)
-        self._send_all(stream, reqs)
-        return stream
+        return self._call(path, reqs, metadata, timeout)
 
 
 class ClientStream:
@@ -233,18 +218,22 @@ class ClientStream:
         self.trace_ctx = None
         self.trace_path = None
         self._trace_ended = False
+        self._trace_lock = threading.Lock()
         self._terminated = False
         self.struct_codec = False
 
     def _end_trace(self, status):
-        if not self._trace_ended:
+        with self._trace_lock:
+            if self._trace_ended:
+                return
             self._trace_ended = True
-            trace_end("client", self.trace_path, self.trace_ctx, status)
+        trace_end("client", self.trace_path, self.trace_ctx, status)
 
     def cancel(self):
         """Abort the call (RST) unless it already terminated."""
         if not self._terminated:
             self._terminated = True
+            self._end_trace("CANCELLED")
             self._endpoint.cancel_stream(self.stream_id)
 
     def _fail_deadline(self):
@@ -270,6 +259,7 @@ class ClientStream:
             if event is TIMEOUT:
                 self._fail_deadline()
             if event is None:
+                self._end_trace("UNAVAILABLE")
                 self._terminated = True
                 raise StatusError(CODE_UNAVAILABLE, "data channel closed")
             if event.kind == EVENT_HEADERS:
@@ -312,18 +302,35 @@ class AsyncClientStream:
 
     async def recv(self, resp):
         loop = asyncio.get_running_loop()
-        # shield: task cancellation surfaces immediately (the
-        # executor thread cannot be cancelled); we then abort
-        # the stream, which wakes that thread with RST.
-        future = loop.run_in_executor(None, self._stream.recv, resp)
+        # Cancelling the asyncio future discards the executor result.
+        # Resetting the stream also wakes the underlying blocking read.
         try:
-            return await asyncio.shield(future)
+            return await loop.run_in_executor(None, self._stream.recv, resp)
         except asyncio.CancelledError:
             self.cancel()
             raise
 
     def cancel(self):
         self._stream.cancel()
+
+
+class _PendingCall:
+    """Bridge task cancellation and stream creation on the worker thread."""
+
+    def __init__(self):
+        self.cancelled = threading.Event()
+        self.stream = None
+
+    def attach(self, stream):
+        self.stream = stream
+        if self.cancelled.is_set():
+            stream.cancel()
+            raise StatusError(CODE_CANCELLED, "call cancelled")
+
+    def cancel(self):
+        self.cancelled.set()
+        if self.stream is not None:
+            self.stream.cancel()
 
 
 class AsyncChannel:
@@ -358,25 +365,23 @@ class AsyncChannel:
         """AsyncChannel view whose calls parent to ctx (see Channel)."""
         return AsyncChannel(channel=self._channel.with_trace_context(ctx))
 
+    async def _run(self, path, reqs, metadata, timeout, resp=None, kind=None):
+        pending = _PendingCall()
+        try:
+            return await asyncio.get_running_loop().run_in_executor(
+                None, self._channel._call, path, reqs, metadata, timeout, resp, kind, pending)
+        except asyncio.CancelledError:
+            pending.cancel()
+            raise
+
     async def unary(self, path, req, resp, metadata=None, timeout=None):
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            None, lambda: self._channel.unary(path, req, resp, metadata, timeout))
+        return await self._run(path, (req,), metadata, timeout, resp, "unary")
 
     async def client_stream(self, path, reqs, resp, metadata=None, timeout=None):
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            None,
-            lambda: self._channel.client_stream(path, reqs, resp, metadata, timeout))
+        return await self._run(path, reqs, metadata, timeout, resp, "client-streaming")
 
     async def server_stream(self, path, req, metadata=None, timeout=None):
-        loop = asyncio.get_running_loop()
-        stream = await loop.run_in_executor(
-            None, lambda: self._channel.server_stream(path, req, metadata, timeout))
-        return AsyncClientStream(stream)
+        return AsyncClientStream(await self._run(path, (req,), metadata, timeout))
 
     async def bidi(self, path, reqs, metadata=None, timeout=None):
-        loop = asyncio.get_running_loop()
-        stream = await loop.run_in_executor(
-            None, lambda: self._channel.bidi(path, reqs, metadata, timeout))
-        return AsyncClientStream(stream)
+        return AsyncClientStream(await self._run(path, reqs, metadata, timeout))

@@ -4,7 +4,7 @@ import 'dart:math';
 
 import 'wire.dart';
 
-/// Observer for homegrown tracing (beta) (W3C traceparent propagation).
+/// Observer for homegrown tracing (W3C traceparent propagation).
 abstract class Tracer {
   void onStart(
       String kind, String method, String traceId, String spanId, String parentSpanId);
@@ -71,10 +71,11 @@ String formatTraceparent(String traceId, String spanId, bool sampled) =>
 ({String traceId, String spanId, bool sampled})? parseTraceparent(String? value) {
   if (value == null) return null;
   final parts = value.split('-');
-  if (parts.length != 4 || parts[1].length != 32 || parts[2].length != 16) {
-    return null;
-  }
+  if (parts.length < 4 || (parts[0] == '00' && parts.length != 4)) return null;
   final hex = RegExp(r'^[0-9a-f]+$');
+  if (parts[0].length != 2 || parts[0] == 'ff' || !hex.hasMatch(parts[0])) return null;
+  if (parts[1].length != 32 || parts[2].length != 16) return null;
+  if (parts[1] == '0' * 32 || parts[2] == '0' * 16) return null;
   if (!hex.hasMatch(parts[1]) || !hex.hasMatch(parts[2])) return null;
   if (parts[3].length != 2 || !hex.hasMatch(parts[3])) return null;
   return (traceId: parts[1], spanId: parts[2],

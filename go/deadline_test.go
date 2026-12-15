@@ -129,3 +129,16 @@ func TestContextCancelGivesCancelled(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestLongTimeouts(t *testing.T) {
+	const maxDuration = time.Duration(1<<63 - 1)
+	for _, d := range []time.Duration{100000000*time.Second + 1, 100000000*time.Minute, maxDuration} {
+		wire := grpcdc.EncodeTimeout(d)
+		if got, ok := grpcdc.ParseTimeout(wire); !ok || got < d {
+			t.Errorf("deadline shortened: %v encoded as %q, parsed as %v", d, wire, got)
+		}
+	}
+	if got, ok := grpcdc.ParseTimeout("99999999H"); !ok || got != maxDuration {
+		t.Fatalf("out-of-range duration should saturate, got %v", got)
+	}
+}

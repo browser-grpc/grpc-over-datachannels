@@ -104,6 +104,7 @@ enum Cmd {
         stream: u16,
     },
     Shutdown,
+    Abandon,
 }
 
 #[derive(Clone)]
@@ -238,6 +239,14 @@ impl DcEndpoint {
     }
 }
 
+impl Drop for DcEndpoint {
+    fn drop(&mut self) {
+        // The worker holds its own sender for new channel handles, so
+        // dropping the endpoint cannot disconnect its command queue.
+        let _ = self.cmd_tx.send(Cmd::Abandon);
+    }
+}
+
 #[derive(Clone)]
 pub struct ShutdownHandle {
     cmd_tx: Sender<Cmd>,
@@ -296,7 +305,7 @@ fn run_loop<I: DtlsIo>(
     // History: a flat 5 ms slice gave 19 ms loopback RTT; the
     // adaptive slice is what the ~2 ms -> sub-ms step is made of.
     let mut last_activity = Instant::now();
-    loop {
+    'pump: loop {
         // 1) Inbound SCTP packets from DTLS.
         // Drain every queued inbound packet before moving on, so
         // bursts do not serialize one packet per pump iteration.
@@ -318,6 +327,9 @@ fn run_loop<I: DtlsIo>(
                     let (out, events) = assoc.handle_packet(&packet, now(start));
                     let _ = dtls.send_app_batch(&out);
                     for event in events {
+                        if matches!(event, SctpEvent::Closed) {
+                            break 'pump;
+                        }
                         handle_sctp_event(
                             event,
                             &mut assoc,
@@ -333,7 +345,7 @@ fn run_loop<I: DtlsIo>(
                     }
                 }
                 Ok(None) => break,
-                Err(_) => return,
+                Err(_) => break 'pump,
             }
         }
 
@@ -344,6 +356,9 @@ fn run_loop<I: DtlsIo>(
         }
         let _ = dtls.send_app_batch(&out);
         for event in events {
+            if matches!(event, SctpEvent::Closed) {
+                break 'pump;
+            }
             handle_sctp_event(
                 event,
                 &mut assoc,
@@ -411,12 +426,16 @@ fn run_loop<I: DtlsIo>(
                 }
                 Ok(Cmd::Shutdown) => {
                     let _ = dtls.send_app_batch(&assoc.close(now(start)));
-                    return;
+                    break 'pump;
                 }
+                Ok(Cmd::Abandon) => break 'pump,
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break 'pump,
             }
         }
+    }
+    for stream in channels.into_keys() {
+        let _ = event_tx.send(EndpointEvent::ChannelClosed { stream });
     }
 }
 

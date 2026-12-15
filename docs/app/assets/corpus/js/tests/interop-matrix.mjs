@@ -13,6 +13,13 @@
 // (comma-separated language names). Run via `make
 // test-interop-matrix`.
 
+import assert from "node:assert/strict";
+import { Duplex } from "node:stream";
+import { Channel, setTracer } from "../index.js";
+import { EchoClient } from "../examples/echo_grpc_dc.js";
+import { EchoRequest, EchoResponse } from "../examples/echo_pb.js";
+import { StreamDataChannel } from "../src/stdio.js";
+import { FrameType, MAX_DATA_PAYLOAD, StatusCode, decodeFrame, encodeFrame, headersFrame, statusFrame } from "../src/codec.js";
 import { execSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -82,7 +89,7 @@ const LANGS = {
     server: ["zig/build/bin/echo_server_stdio"],
   },
   c: {
-    build: "mkdir -p c/build && gcc -std=c99 -Wall -Wextra -pthread -O1 -Ic -Ic/examples c/grpcdc/grpcdc.c c/grpcdc/memory_transport.c c/examples/stdio_transport.c c/examples/echo_server_stdio.c -L ${ROOT}rust/target/release -lgrpc_dc -Wl,-rpath,${ROOT}rust/target/release -o c/build/echo_server_stdio && gcc -std=c99 -Wall -Wextra -pthread -O1 -Ic -Ic/examples c/grpcdc/grpcdc.c c/grpcdc/memory_transport.c c/examples/stdio_transport.c c/examples/echo_client_stdio.c -L ${ROOT}rust/target/release -lgrpc_dc -Wl,-rpath,${ROOT}rust/target/release -o c/build/echo_client_stdio",
+    build: `mkdir -p c/build && gcc -std=c99 -Wall -Wextra -pthread -O1 -Ic -Ic/examples c/grpcdc/grpcdc.c c/grpcdc/memory_transport.c c/examples/stdio_transport.c c/examples/echo_server_stdio.c -L ${ROOT}rust/target/release -lgrpc_dc -Wl,-rpath,${ROOT}rust/target/release -o c/build/echo_server_stdio && gcc -std=c99 -Wall -Wextra -pthread -O1 -Ic -Ic/examples c/grpcdc/grpcdc.c c/grpcdc/memory_transport.c c/examples/stdio_transport.c c/examples/echo_client_stdio.c -L ${ROOT}rust/target/release -lgrpc_dc -Wl,-rpath,${ROOT}rust/target/release -o c/build/echo_client_stdio`,
     client: ["c/build/echo_client_stdio"],
     server: ["c/build/echo_server_stdio"],
   },
@@ -155,8 +162,7 @@ function runPair(clientLang, serverLang) {
     client.stderr.on("data", (d) => {
       stderr += d;
       // Once every call shape has reported, EOF both pipes so
-      // the harnesses' reader threads can shut down (the Python
-      // client otherwise aborts at interpreter finalization).
+      // the harnesses' reader threads can shut down.
       if (!finishing && linesComplete()) {
         finishing = true;
         client.stdout.unpipe(server.stdin);
@@ -179,7 +185,9 @@ function runPair(clientLang, serverLang) {
       server.kill("SIGKILL");
       resolve({ ok: false, why: String(err) });
     });
-    client.on("exit", (code) => {
+    // Wait for stderr to drain and require a clean exit even after the
+    // last expected line. A shutdown crash or forced kill is a failure.
+    client.on("close", (code, signal) => {
       clearTimeout(timer);
       server.kill("SIGKILL");
       const lines = stderr.split("\n").map((s) => s.trim()).filter(Boolean);
@@ -187,14 +195,20 @@ function runPair(clientLang, serverLang) {
       if (!hasErrorCase(lines)) missing.push("error_case=<INVALID_ARGUMENT>");
       if (!hasDeadline(lines, clientLang)) missing.push("deadline=4");
       if (missing.length) resolve({ ok: false, why: `missing ${missing.join(", ")} in: ${lines.join(" | ")}` });
-      else if (code !== 0 && !finishing) resolve({ ok: false, why: `client exit ${code}: ${lines.join(" | ")}` });
+      else if (code !== 0) resolve({ ok: false, why: `client exit ${code ?? signal}: ${lines.join(" | ")}` });
       else resolve({ ok: true });
     });
   });
 }
 
-const pick = (env, all) =>
-  env ? env.split(",").map((s) => s.trim()).filter((s) => all.includes(s)) : all;
+function pick(env, all) {
+  if (!env) return all;
+  const selected = env.split(",").map((s) => s.trim());
+  for (const lang of selected) {
+    if (!all.includes(lang)) throw new Error(`Unknown matrix language: ${JSON.stringify(lang)}`);
+  }
+  return selected;
+}
 const names = Object.keys(LANGS);
 const clients = pick(process.env.MATRIX_CLIENTS, names);
 const servers = pick(process.env.MATRIX_SERVERS, names);
@@ -208,6 +222,135 @@ for (const name of new Set([...clients, ...servers])) {
   const exe = LANGS[name].client[0];
   if (!exe.includes("/") || existsSync(join(ROOT, exe))) continue;
   if (exe.includes("/")) throw new Error(`${name} client binary missing after build: ${exe}`);
+}
+
+// Verify actual span ancestry and sampling across two runtimes. The
+// Python service echoes the context seen by its handler and observer.
+async function checkTracePropagation() {
+  const server = spawn("python3", ["python/tests/trace_stdio.py"], {
+    cwd: ROOT, stdio: ["pipe", "pipe", "inherit"],
+  });
+  const dc = new StreamDataChannel(Duplex.from({ readable: server.stdout, writable: server.stdin }));
+  const client = new EchoClient(new Channel(dc));
+  const starts = [];
+  setTracer({ onStart: (_, method, trace, span, parent) => starts.push({ trace, span, parent }) });
+  try {
+    const trace = "a".repeat(32);
+    const parent = "b".repeat(16);
+    for (const sampled of [true, false]) {
+      const metadata = { traceparent: `00-${trace}-${parent}-${sampled ? "01" : "00"}`, tracestate: "test=v1" };
+      const reply = await client.unary(new EchoRequest(), { metadata, timeout: 5000 });
+      const seen = JSON.parse(reply.message);
+      assert.equal(seen.trace, trace);
+      assert.equal(seen.state, metadata.tracestate);
+      assert.equal(seen.sampled, sampled);
+      assert.equal(seen.recorded, sampled);
+      assert.equal(starts.length, 1);
+      assert.equal(starts[0].parent, parent);
+      assert.equal(starts[0].trace, trace);
+      assert.match(seen.parent, /^[0-9a-f]{16}$/);
+      assert.notEqual(seen.parent, parent);
+      if (sampled) assert.equal(seen.parent, starts[0].span);
+    }
+  } finally {
+    setTracer(null);
+    server.kill();
+  }
+}
+
+if (servers.includes("python")) {
+  await checkTracePropagation();
+  console.log("ok JS -> Python trace propagation and sampling");
+}
+
+// Exercise the receive limit independently of the client's outbound guard.
+// Wait for the reset before HALF_CLOSE so a dropped DATA cannot pass.
+async function checkStreamRecovery(name) {
+  const [exe, ...args] = LANGS[name].server;
+  const server = spawn(exe, args, { cwd: ROOT, stdio: ["pipe", "pipe", "inherit"] });
+  const dc = new StreamDataChannel(Duplex.from({ readable: server.stdout, writable: server.stdin }));
+  const path = "/echo.Echo/Unary";
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(name + " recovery timed out")), 15000);
+      timer.unref();
+      server.once("exit", () => reject(new Error(name + " exited during receive limit check")));
+      server.once("error", reject);
+      let reset = false;
+      let response = false;
+      let current = 5;
+      // Exercise one- and multi-byte length prefixes, empty strings and UTF-8.
+      const messages = ["", "hi", "δ/東京", ...[1, 127, 128, 255, 16383, 16384].map(n => "x".repeat(n))];
+      let index = 0;
+      function sendNext() {
+        response = false;
+        dc.send(headersFrame(current, path));
+        const request = new EchoRequest({ message: messages[index] });
+        dc.send(encodeFrame(FrameType.DATA, current, EchoRequest.encode(request)));
+        dc.send(encodeFrame(FrameType.HALF_CLOSE, current));
+      }
+      dc.addEventListener("message", ({ data }) => {
+        try {
+          const frame = decodeFrame(data);
+          if (frame.type === FrameType.HEADERS) return;
+          if (frame.streamId === 1) {
+            // The server handler may also finish with error trailers, in either order.
+            assert.ok(frame.type === FrameType.RST || frame.type === FrameType.TRAILERS);
+            assert.equal(JSON.parse(new TextDecoder().decode(frame.payload)).code, StatusCode.RESOURCE_EXHAUSTED);
+            if (frame.type === FrameType.TRAILERS) return;
+            assert.ok(!reset);
+            reset = true;
+            // Cancel an incomplete request. Repeated terminal frames and
+            // malformed envelopes must not reach the next stream.
+            dc.send(headersFrame(3, path));
+            const cancelled = { code: StatusCode.CANCELLED, message: "cancelled" };
+            dc.send(statusFrame(FrameType.RST, 3, cancelled));
+            dc.send(statusFrame(FrameType.RST, 3, cancelled));
+            dc.send(statusFrame(FrameType.TRAILERS, 3, cancelled));
+            dc.send(Buffer.from([1, 2]));
+            const truncated = encodeFrame(FrameType.DATA, current, Buffer.from([1]));
+            dc.send(truncated.subarray(0, 9));
+            sendNext();
+          } else if (frame.streamId === 3) {
+            assert.ok(frame.type === FrameType.RST || frame.type === FrameType.TRAILERS);
+          } else if (frame.type === FrameType.DATA) {
+            assert.equal(frame.streamId, current);
+            assert.ok(reset && !response);
+            const actual = EchoResponse.decode(frame.payload).message;
+            assert.equal(actual, "echo: " + messages[index], name + " echo case " + index);
+            response = true;
+          } else {
+            assert.equal(frame.streamId, current);
+            assert.equal(frame.type, FrameType.TRAILERS);
+            assert.equal(JSON.parse(new TextDecoder().decode(frame.payload)).code, StatusCode.OK);
+            assert.ok(response);
+            if (++index < messages.length) {
+              current += 2;
+              sendNext();
+              return;
+            }
+            clearTimeout(timer);
+            resolve();
+          }
+        } catch (err) {
+          reject(err);
+        }
+      });
+      dc.send(headersFrame(1, path));
+      const data = Buffer.alloc(9 + MAX_DATA_PAYLOAD + 1);
+      data[0] = FrameType.DATA;
+      data.writeUInt32BE(1, 1);
+      data.writeUInt32BE(MAX_DATA_PAYLOAD + 1, 5);
+      dc.send(data);
+    });
+  } finally {
+    server.kill();
+  }
+}
+
+for (const name of servers) {
+  await checkStreamRecovery(name);
+  console.log("ok receive limit, cancellation and codec recovery " + name);
 }
 
 let failures = 0;

@@ -146,3 +146,88 @@ async fn generous_timeout_succeeds() {
         .unwrap();
     assert_eq!(resp.message, "a+b");
 }
+
+async fn next_frame(peer: &dyn DcTransport) -> grpc_dc::Frame {
+    let bytes = tokio::time::timeout(Duration::from_secs(1), peer.next())
+        .await.expect("missing frame").unwrap().unwrap();
+    grpc_dc::Frame::decode(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn dropping_unary_resets_the_call() {
+    use grpc_dc::wire_gen::frame_type;
+    let (a, b) = loopback_pair();
+    let channel = Channel::new(Arc::new(a));
+    let task = tokio::spawn(async move {
+        channel.unary::<_, pb::EchoResponse>("/echo.Echo/Unary", req("x", 0)).await
+    });
+    for ty in [frame_type::HEADERS, frame_type::DATA, frame_type::HALF_CLOSE] {
+        assert_eq!(next_frame(&b).await.frame_type, ty);
+    }
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(next_frame(&b).await.frame_type, frame_type::RST);
+}
+
+#[tokio::test]
+async fn cancelling_bidi_releases_idle_requests_and_resets_once() {
+    use grpc_dc::wire_gen::frame_type;
+    let (a, b) = loopback_pair();
+    let channel = Channel::new(Arc::new(a));
+    let (tx, requests) = tokio::sync::mpsc::channel::<pb::EchoRequest>(1);
+    let source = futures_util::stream::unfold(requests, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    let mut responses: ResponseStream<pb::EchoResponse> =
+        channel.bidi("/echo.Echo/Bidi", source).await.unwrap();
+    let id = next_frame(&b).await.stream_id;
+    channel.cancel(id).await;
+    assert_eq!(next_frame(&b).await.frame_type, frame_type::RST);
+    tokio::time::timeout(Duration::from_secs(1), tx.closed()).await.expect("request pump leaked");
+    assert_eq!(responses.next().await.unwrap().unwrap_err().code, Code::Cancelled);
+    channel.cancel(id).await;
+    drop(responses);
+    assert!(tokio::time::timeout(Duration::from_millis(50), b.next()).await.is_err());
+}
+
+#[tokio::test]
+async fn expired_before_open_sends_nothing() {
+    let (a, b) = loopback_pair();
+    let channel = Channel::new(Arc::new(a));
+    let err = channel.unary_with_options::<_, pb::EchoResponse>(
+        "/echo.Echo/Unary", req("x", 0), CallOptions::with_timeout(Duration::ZERO),
+    ).await.unwrap_err();
+    assert_eq!(err.code, Code::DeadlineExceeded);
+    assert!(tokio::time::timeout(Duration::from_millis(50), b.next()).await.is_err());
+}
+
+#[tokio::test]
+async fn peer_trailers_release_idle_requests_before_response_poll() {
+    let (a, b) = loopback_pair();
+    let channel = Channel::new(Arc::new(a));
+    let (tx, requests) = tokio::sync::mpsc::channel::<pb::EchoRequest>(1);
+    let source = futures_util::stream::unfold(requests, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    let mut responses: ResponseStream<pb::EchoResponse> =
+        channel.bidi("/echo.Echo/Bidi", source).await.unwrap();
+    let id = next_frame(&b).await.stream_id;
+    let trailers = grpc_dc::Frame::trailers(id, &Status::ok()).unwrap();
+    b.send(trailers.encode().unwrap()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), tx.closed()).await.expect("request pump leaked");
+    assert!(responses.next().await.is_none());
+    channel.cancel(id).await;
+    assert!(tokio::time::timeout(Duration::from_millis(50), b.next()).await.is_err());
+}
+
+#[test]
+fn long_timeouts_and_non_ascii_units() {
+    use grpc_dc::codec::{encode_timeout, parse_timeout};
+    assert_eq!(parse_timeout("1µ"), None);
+    for seconds in [100_000_001, 6_000_000_000] {
+        let d = Duration::from_secs(seconds);
+        let wire = encode_timeout(d);
+        assert!(wire.len() <= 9);
+        assert!(parse_timeout(&wire).unwrap() >= d);
+    }
+}

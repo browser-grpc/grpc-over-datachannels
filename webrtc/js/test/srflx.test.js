@@ -15,11 +15,12 @@ import { xorMappedAddress } from "../stun.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function fakeStunServer(fixed) {
+async function fakeStunServer(fixed, drop = () => false) {
   const socket = dgram.createSocket("udp4");
   socket.on("message", (msg, rinfo) => {
     const request = StunMessage.decode(msg);
     if (!request || request.type !== StunMessageType.BINDING_REQUEST) return;
+    if (drop(request)) return;
     const mapped = fixed ?? { address: rinfo.address, port: rinfo.port };
     const resp = new StunMessage(StunMessageType.BINDING_SUCCESS);
     resp.transactionId = Buffer.from(request.transactionId);
@@ -71,4 +72,27 @@ test("peers connect over srflx candidates only", { timeout: 30000 }, async (t) =
   const deadline = Date.now() + 10000;
   while (received === null && Date.now() < deadline) await sleep(20);
   assert.equal(received, "via-srflx");
+});
+
+test("STUN retries a lost request with the same transaction id", async (t) => {
+  const ids = [];
+  const stun = await fakeStunServer({ address: "203.0.113.9", port: 54321 }, (request) => {
+    ids.push(request.transactionId.toString("hex"));
+    return ids.length === 1;
+  });
+  t.after(() => stun.close());
+  const peer = await Peer.create({ localIps: ["127.0.0.1"] });
+  t.after(() => peer.close());
+  assert.equal(await peer.gatherSrflx(stun.server), true);
+  assert.equal(ids.length, 2);
+  assert.equal(ids[0], ids[1]);
+});
+
+test("closing the peer stops pending STUN retries", { timeout: 3000 }, async (t) => {
+  const stun = await fakeStunServer(null, () => true);
+  t.after(() => stun.close());
+  const peer = await Peer.create({ localIps: ["127.0.0.1"] });
+  const pending = peer.gatherSrflx(stun.server, 30000);
+  await peer.close();
+  assert.equal(await pending, false);
 });

@@ -1,4 +1,4 @@
-// Multi-service tracing (beta): client -> front callee -> downstream
+// Multi-service tracing: client -> front callee -> downstream
 // service, one trace across all three hops.
 //
 // Run: node examples/tracing/multiservice.mjs

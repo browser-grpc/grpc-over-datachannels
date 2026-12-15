@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { Peer } from "../peer.js";
-import { Channel, Server } from "../../../js/index.js";
+import { Channel, Server, StatusCode } from "../../../js/index.js";
 import { EchoRequest, EchoResponse } from "../../../js/examples/echo_pb.js";
 import { EchoClient, createEchoService } from "../../../js/examples/echo_grpc_dc.js";
 
@@ -74,4 +74,14 @@ test("gRPC echo over the own WebRTC stack", { timeout: 60000 }, async (t) => {
     echoed.push(resp.message);
   }
   assert.deepEqual(echoed, ["x", "y"]);
+
+  // Leave a second call waiting for a response, then shut down its peer.
+  let opened;
+  const incoming = new Promise((resolve) => { opened = resolve; });
+  answererEnd.onchannel = opened;
+  const quiet = new EchoClient(new Channel(offererEnd.openChannel({ label: "quiet" })));
+  const pending = assert.rejects(quiet.unary(req("waiting")), { code: StatusCode.UNAVAILABLE });
+  await incoming;
+  await answererEnd.close();
+  await pending;
 });

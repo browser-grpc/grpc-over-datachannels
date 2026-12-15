@@ -17,6 +17,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`interop_service.py`](tests/interop_service.py) — Cross-language interop
 - [`kafka_streams_scenarios_generated.py`](tests/kafka_streams_scenarios_generated.py) — Kafka end-to-end (broker legs env-gated)
 - [`oracle_scenarios_generated.py`](tests/oracle_scenarios_generated.py) — Official-implementation oracle, via the proxy
+- [`sidecar_support.py`](tests/sidecar_support.py) — Sidecar transport
 - [`test_async.py`](tests/test_async.py) — Generated suite/example
 - [`test_bdd.py`](tests/test_bdd.py) — BDD scenario suite (generated)
 - [`test_bdd_schemas.py`](tests/test_bdd_schemas.py) — BDD scenario suite (generated)
@@ -46,6 +47,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`test_struct_codec.py`](tests/test_struct_codec.py) — Wire codec vectors
 - [`test_trace_option.py`](tests/test_trace_option.py) — Tracing: traceparent propagation, span observers, nested calls
 - [`test_tracing.py`](tests/test_tracing.py) — Tracing: traceparent propagation, span observers, nested calls
+- [`trace_stdio.py`](tests/trace_stdio.py) — Tracing: traceparent propagation, span observers, nested calls
 
 ## Examples
 

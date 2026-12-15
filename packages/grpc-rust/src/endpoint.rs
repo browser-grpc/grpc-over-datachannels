@@ -36,7 +36,11 @@ pub enum StreamEvent {
     Rst(Status),
 }
 
-type StreamTx = UnboundedSender<StreamEvent>;
+struct StreamTx {
+    events: UnboundedSender<StreamEvent>,
+    // Dropping this sender wakes an idle request source on every exit path.
+    pump: Option<tokio::sync::oneshot::Sender<()>>,
+}
 
 pub struct Endpoint {
     transport: Arc<dyn DcTransport>,
@@ -154,12 +158,31 @@ impl Endpoint {
     pub fn open_stream(&self) -> (u32, UnboundedReceiver<StreamEvent>) {
         let id = self.next_id.fetch_add(2, Ordering::Relaxed);
         let (tx, rx) = mpsc::unbounded();
-        self.streams.lock().unwrap().insert(id, tx);
+        self.streams.lock().unwrap().insert(id, StreamTx { events: tx, pump: None });
         (id, rx)
     }
 
     pub fn close_stream(&self, id: u32) {
         self.streams.lock().unwrap().remove(&id);
+    }
+
+    pub(crate) fn watch_pump(&self, id: u32) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        let mut streams = self.streams.lock().unwrap();
+        let stream = streams.get_mut(&id)?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        stream.pump = Some(tx);
+        Some(rx)
+    }
+
+    // Remove before notifying the reader so a concurrent cancel cannot
+    // send another reset after a terminal event.
+    pub(crate) fn finish_stream(&self, id: u32, event: StreamEvent) -> bool {
+        let stream = self.streams.lock().unwrap().remove(&id);
+        if let Some(tx) = stream {
+            let _ = tx.events.unbounded_send(event);
+            return true;
+        }
+        false
     }
 
     pub async fn send_frame(&self, frame: Frame) -> Result<(), Status> {
@@ -168,10 +191,20 @@ impl Endpoint {
         self.transport.send(bytes).await
     }
 
+    // Check under the send lock so a queued request cannot overtake a reset.
+    pub(crate) async fn send_request(&self, frame: Frame) -> Result<(), Status> {
+        let bytes = frame.encode()?;
+        let _guard = self.send_lock.lock().await;
+        if !self.has_stream(frame.stream_id) {
+            return Ok(());
+        }
+        self.transport.send(bytes).await
+    }
+
     fn deliver(&self, stream_id: u32, event: StreamEvent) {
         let mut streams = self.streams.lock().unwrap();
         if let Some(tx) = streams.get(&stream_id) {
-            if tx.unbounded_send(event).is_err() {
+            if tx.events.unbounded_send(event).is_err() {
                 streams.remove(&stream_id);
             }
         }
@@ -185,12 +218,22 @@ impl Endpoint {
     /// live stream with UNAVAILABLE.
     pub async fn run(self: Arc<Self>) {
         while let Some(msg) = self.transport.next().await {
-            let msg = match msg {
+            let mut msg = match msg {
                 Ok(m) => m,
                 Err(_) => break,
             };
-            let frame = match Frame::decode(&msg) {
+            let frame = match Frame::take_frame(&mut msg) {
                 Ok(f) => f,
+                Err(status) if status.code == crate::wire_gen::Code::ResourceExhausted => {
+                    // The decoder validated the header and length before enforcing the limit.
+                    let id = u32::from_be_bytes([msg[1], msg[2], msg[3], msg[4]]);
+                    if self.finish_stream(id, StreamEvent::Rst(status.clone())) {
+                        if let Ok(rst) = Frame::rst(id, &status) {
+                            let _ = self.send_frame(rst).await;
+                        }
+                    }
+                    continue;
+                }
                 Err(_) => continue, // malformed frame: drop, keep the channel up
             };
             self.dispatch(frame).await;
@@ -198,7 +241,7 @@ impl Endpoint {
         let leftover: Vec<StreamTx> =
             self.streams.lock().unwrap().drain().map(|(_, tx)| tx).collect();
         for tx in leftover {
-            let _ = tx.unbounded_send(StreamEvent::Rst(Status::unavailable("data channel closed")));
+            let _ = tx.events.unbounded_send(StreamEvent::Rst(Status::unavailable("data channel closed")));
         }
     }
 
@@ -206,9 +249,9 @@ impl Endpoint {
         match frame.frame_type {
             frame_type::HEADERS => self.on_headers(frame).await,
             frame_type::DATA => self.deliver(frame.stream_id, StreamEvent::Data(frame.payload)),
-            frame_type::TRAILERS => { if let Ok(status) = frame.parse_status() { self.deliver(frame.stream_id, StreamEvent::Trailers(status)); } },
+            frame_type::TRAILERS => { if let Ok(status) = frame.parse_status() { self.finish_stream(frame.stream_id, StreamEvent::Trailers(status)); } },
             frame_type::HALF_CLOSE => self.deliver(frame.stream_id, StreamEvent::HalfClose),
-            frame_type::RST => { let status = frame.parse_status().unwrap_or_else(|_| Status::cancelled("stream reset")); self.deliver(frame.stream_id, StreamEvent::Rst(status)); self.streams.lock().unwrap().remove(&frame.stream_id); },
+            frame_type::RST => { let status = frame.parse_status().unwrap_or_else(|_| Status::cancelled("stream reset")); self.finish_stream(frame.stream_id, StreamEvent::Rst(status)); },
             _ => {} // unknown frame type: ignore for forward compatibility
         }
     }
@@ -308,7 +351,7 @@ impl Endpoint {
                     }
                 };
                 let (tx, rx) = mpsc::unbounded();
-                self.streams.lock().unwrap().insert(frame.stream_id, tx);
+                self.streams.lock().unwrap().insert(frame.stream_id, StreamTx { events: tx, pump: None });
                 // No eager HEADERS: initial metadata flushes
                 // lazily via the sink (first DATA, or below on a
                 // DATA-less success) so handlers can set_headers

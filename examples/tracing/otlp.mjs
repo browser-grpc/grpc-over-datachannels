@@ -1,4 +1,4 @@
-// OTLP export (beta): the multi-service trace, exported as
+// OTLP export: the multi-service trace, exported as
 // OTLP/JSON to an OpenTelemetry collector.
 //
 // Run:  node examples/tracing/otlp.mjs

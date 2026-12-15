@@ -85,6 +85,9 @@ func (r *MessagesPbReader) varint() (uint64, error) {
 		}
 		b := r.buf[r.pos]
 		r.pos++
+		if shift == 63 && b > 1 {
+			return 0, errors.New("varint overflow")
+		}
 		result |= uint64(b&0x7f) << shift
 		if b&0x80 == 0 {
 			return result, nil
@@ -97,7 +100,7 @@ func (r *MessagesPbReader) varint() (uint64, error) {
 }
 
 func (r *MessagesPbReader) take(n int) ([]byte, error) {
-	if r.pos+n > len(r.buf) {
+	if n < 0 || n > len(r.buf)-r.pos {
 		return nil, errors.New("truncated field")
 	}
 	v := r.buf[r.pos : r.pos+n]
@@ -107,37 +110,43 @@ func (r *MessagesPbReader) take(n int) ([]byte, error) {
 
 // field returns (number, value, done, error); value is uint64 for
 // varints and []byte for length-delimited/fixed fields.
-func (r *MessagesPbReader) field() (int, int, any, []byte, bool, error) {
+type MessagesPbValue struct {
+	integer uint64
+	data    []byte
+}
+
+func (r *MessagesPbReader) field() (int, int, MessagesPbValue, []byte, bool, error) {
+	var value MessagesPbValue
 	if r.pos >= len(r.buf) {
-		return 0, 0, nil, nil, true, nil
+		return 0, 0, value, nil, true, nil
 	}
 	start := r.pos
 	tag, err := r.varint()
 	if err != nil {
-		return 0, 0, nil, nil, false, err
+		return 0, 0, value, nil, false, err
 	}
 	num := int(tag >> 3)
 	wire := int(tag & 7)
 	switch wire {
 	case 0:
-		v, err := r.varint()
-		return num, wire, v, r.buf[start:r.pos], false, err
+		value.integer, err = r.varint()
 	case 2:
-		n, err := r.varint()
-		if err != nil {
-			return 0, 0, nil, nil, false, err
+		var n uint64
+		n, err = r.varint()
+		if err == nil {
+			if n > uint64(len(r.buf)-r.pos) {
+				return 0, 0, value, nil, false, errors.New("truncated field")
+			}
+			value.data, err = r.take(int(n))
 		}
-		v, err := r.take(int(n))
-		return num, wire, v, r.buf[start:r.pos], false, err
 	case 1:
-		v, err := r.take(8)
-		return num, wire, v, r.buf[start:r.pos], false, err
+		value.data, err = r.take(8)
 	case 5:
-		v, err := r.take(4)
-		return num, wire, v, r.buf[start:r.pos], false, err
+		value.data, err = r.take(4)
 	default:
-		return 0, 0, nil, nil, false, errors.New("bad wire type")
+		err = errors.New("bad wire type")
 	}
+	return num, wire, value, r.buf[start:r.pos], false, err
 }
 
 type ClientConfigureRequest_RpcType int32
@@ -176,7 +185,7 @@ func decodeLoadBalancerStatsResponse_RpcsByPeerEntry(data []byte) (string, int32
 	var value int32
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value0, _, done, err := r.field()
+		num, wire, value0, _, done, err := r.field()
 		if err != nil {
 			return key, value, err
 		}
@@ -185,11 +194,11 @@ func decodeLoadBalancerStatsResponse_RpcsByPeerEntry(data []byte) (string, int32
 		}
 		switch num {
 		case 1:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
 				key = string(b)
 			}
 		case 2:
-			if v, ok := value0.(uint64); ok {
+			if v := value0.integer; wire == 0 {
 				value = int32(v)
 			}
 		}
@@ -210,7 +219,7 @@ func decodeLoadBalancerStatsResponse_RpcsByMethodEntry(data []byte) (string, *Lo
 	var value *LoadBalancerStatsResponse_RpcsByPeer
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value0, _, done, err := r.field()
+		num, wire, value0, _, done, err := r.field()
 		if err != nil {
 			return key, value, err
 		}
@@ -219,11 +228,11 @@ func decodeLoadBalancerStatsResponse_RpcsByMethodEntry(data []byte) (string, *Lo
 		}
 		switch num {
 		case 1:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
 				key = string(b)
 			}
 		case 2:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
 				tmp2 := new(LoadBalancerStatsResponse_RpcsByPeer)
 				if err := tmp2.UnmarshalDC(b); err != nil {
 					return key, value, err
@@ -249,7 +258,7 @@ func decodeLoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry(data []byte) (st
 	var value int32
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value0, _, done, err := r.field()
+		num, wire, value0, _, done, err := r.field()
 		if err != nil {
 			return key, value, err
 		}
@@ -258,11 +267,11 @@ func decodeLoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry(data []byte) (st
 		}
 		switch num {
 		case 1:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
 				key = string(b)
 			}
 		case 2:
-			if v, ok := value0.(uint64); ok {
+			if v := value0.integer; wire == 0 {
 				value = int32(v)
 			}
 		}
@@ -284,7 +293,7 @@ func decodeLoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry(data
 	var value int32
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value0, _, done, err := r.field()
+		num, wire, value0, _, done, err := r.field()
 		if err != nil {
 			return key, value, err
 		}
@@ -293,11 +302,11 @@ func decodeLoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry(data
 		}
 		switch num {
 		case 1:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
 				key = string(b)
 			}
 		case 2:
-			if v, ok := value0.(uint64); ok {
+			if v := value0.integer; wire == 0 {
 				value = int32(v)
 			}
 		}
@@ -319,7 +328,7 @@ func decodeLoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry(da
 	var value int32
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value0, _, done, err := r.field()
+		num, wire, value0, _, done, err := r.field()
 		if err != nil {
 			return key, value, err
 		}
@@ -328,11 +337,11 @@ func decodeLoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry(da
 		}
 		switch num {
 		case 1:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
 				key = string(b)
 			}
 		case 2:
-			if v, ok := value0.(uint64); ok {
+			if v := value0.integer; wire == 0 {
 				value = int32(v)
 			}
 		}
@@ -354,7 +363,7 @@ func decodeLoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry(data 
 	var value int32
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value0, _, done, err := r.field()
+		num, wire, value0, _, done, err := r.field()
 		if err != nil {
 			return key, value, err
 		}
@@ -363,11 +372,11 @@ func decodeLoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry(data 
 		}
 		switch num {
 		case 1:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
 				key = string(b)
 			}
 		case 2:
-			if v, ok := value0.(uint64); ok {
+			if v := value0.integer; wire == 0 {
 				value = int32(v)
 			}
 		}
@@ -388,7 +397,7 @@ func decodeLoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry(data []byte)
 	var value *LoadBalancerAccumulatedStatsResponse_MethodStats
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value0, _, done, err := r.field()
+		num, wire, value0, _, done, err := r.field()
 		if err != nil {
 			return key, value, err
 		}
@@ -397,11 +406,11 @@ func decodeLoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry(data []byte)
 		}
 		switch num {
 		case 1:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
 				key = string(b)
 			}
 		case 2:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
 				tmp2 := new(LoadBalancerAccumulatedStatsResponse_MethodStats)
 				if err := tmp2.UnmarshalDC(b); err != nil {
 					return key, value, err
@@ -430,7 +439,7 @@ func decodeLoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry(data []b
 	var value int32
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value0, _, done, err := r.field()
+		num, wire, value0, _, done, err := r.field()
 		if err != nil {
 			return key, value, err
 		}
@@ -439,11 +448,11 @@ func decodeLoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry(data []b
 		}
 		switch num {
 		case 1:
-			if v, ok := value0.(uint64); ok {
+			if v := value0.integer; wire == 0 {
 				key = int32(v)
 			}
 		case 2:
-			if v, ok := value0.(uint64); ok {
+			if v := value0.integer; wire == 0 {
 				value = int32(v)
 			}
 		}
@@ -465,7 +474,7 @@ func decodeTestOrcaReport_RequestCostEntry(data []byte) (string, float64, error)
 	var value float64
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value0, _, done, err := r.field()
+		num, wire, value0, _, done, err := r.field()
 		if err != nil {
 			return key, value, err
 		}
@@ -474,11 +483,15 @@ func decodeTestOrcaReport_RequestCostEntry(data []byte) (string, float64, error)
 		}
 		switch num {
 		case 1:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
 				key = string(b)
 			}
 		case 2:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
+				if len(b) != 8 {
+					err := errors.New("invalid fixed field length")
+					return key, value, err
+				}
 				value = MessagesPbFloat64FromBits(binary.LittleEndian.Uint64(b))
 			}
 		}
@@ -500,7 +513,7 @@ func decodeTestOrcaReport_UtilizationEntry(data []byte) (string, float64, error)
 	var value float64
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value0, _, done, err := r.field()
+		num, wire, value0, _, done, err := r.field()
 		if err != nil {
 			return key, value, err
 		}
@@ -509,11 +522,15 @@ func decodeTestOrcaReport_UtilizationEntry(data []byte) (string, float64, error)
 		}
 		switch num {
 		case 1:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
 				key = string(b)
 			}
 		case 2:
-			if b, ok := value0.([]byte); ok {
+			if b := value0.data; wire != 0 {
+				if len(b) != 8 {
+					err := errors.New("invalid fixed field length")
+					return key, value, err
+				}
 				value = MessagesPbFloat64FromBits(binary.LittleEndian.Uint64(b))
 			}
 		}
@@ -545,7 +562,7 @@ func (m *BoolValue) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -554,7 +571,7 @@ func (m *BoolValue) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.Value = v != 0
 			}
 		default:
@@ -592,7 +609,7 @@ func (m *Payload) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -601,11 +618,11 @@ func (m *Payload) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.Type = PayloadType(int32(v))
 			}
 		case 2:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				m.Body = b
 			}
 		default:
@@ -641,7 +658,7 @@ func (m *EchoStatus) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -650,11 +667,11 @@ func (m *EchoStatus) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.Code = int32(v)
 			}
 		case 2:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				m.Message = string(b)
 			}
 		default:
@@ -733,7 +750,7 @@ func (m *SimpleRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -742,15 +759,15 @@ func (m *SimpleRequest) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.ResponseType = PayloadType(int32(v))
 			}
 		case 2:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.ResponseSize = int32(v)
 			}
 		case 3:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				tmp3 := new(Payload)
 				if err := tmp3.UnmarshalDC(b); err != nil {
 					return err
@@ -758,15 +775,15 @@ func (m *SimpleRequest) UnmarshalDC(data []byte) error {
 				m.Payload = tmp3
 			}
 		case 4:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.FillUsername = v != 0
 			}
 		case 5:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.FillOauthScope = v != 0
 			}
 		case 6:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				tmp6 := new(BoolValue)
 				if err := tmp6.UnmarshalDC(b); err != nil {
 					return err
@@ -774,7 +791,7 @@ func (m *SimpleRequest) UnmarshalDC(data []byte) error {
 				m.ResponseCompressed = tmp6
 			}
 		case 7:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				tmp7 := new(EchoStatus)
 				if err := tmp7.UnmarshalDC(b); err != nil {
 					return err
@@ -782,7 +799,7 @@ func (m *SimpleRequest) UnmarshalDC(data []byte) error {
 				m.ResponseStatus = tmp7
 			}
 		case 8:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				tmp8 := new(BoolValue)
 				if err := tmp8.UnmarshalDC(b); err != nil {
 					return err
@@ -790,15 +807,15 @@ func (m *SimpleRequest) UnmarshalDC(data []byte) error {
 				m.ExpectCompressed = tmp8
 			}
 		case 9:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.FillServerId = v != 0
 			}
 		case 10:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.FillGrpclbRouteType = v != 0
 			}
 		case 11:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				tmp11 := new(TestOrcaReport)
 				if err := tmp11.UnmarshalDC(b); err != nil {
 					return err
@@ -848,7 +865,7 @@ func (m *SimpleResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -857,7 +874,7 @@ func (m *SimpleResponse) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				tmp1 := new(Payload)
 				if err := tmp1.UnmarshalDC(b); err != nil {
 					return err
@@ -865,23 +882,23 @@ func (m *SimpleResponse) UnmarshalDC(data []byte) error {
 				m.Payload = tmp1
 			}
 		case 2:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				m.Username = string(b)
 			}
 		case 3:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				m.OauthScope = string(b)
 			}
 		case 4:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				m.ServerId = string(b)
 			}
 		case 5:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.GrpclbRouteType = GrpclbRouteType(int32(v))
 			}
 		case 6:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				m.Hostname = string(b)
 			}
 		default:
@@ -918,7 +935,7 @@ func (m *StreamingInputCallRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -927,7 +944,7 @@ func (m *StreamingInputCallRequest) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				tmp1 := new(Payload)
 				if err := tmp1.UnmarshalDC(b); err != nil {
 					return err
@@ -935,7 +952,7 @@ func (m *StreamingInputCallRequest) UnmarshalDC(data []byte) error {
 				m.Payload = tmp1
 			}
 		case 2:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				tmp2 := new(BoolValue)
 				if err := tmp2.UnmarshalDC(b); err != nil {
 					return err
@@ -973,7 +990,7 @@ func (m *StreamingInputCallResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -982,7 +999,7 @@ func (m *StreamingInputCallResponse) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.AggregatedPayloadSize = int32(v)
 			}
 		default:
@@ -1025,7 +1042,7 @@ func (m *ResponseParameters) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -1034,15 +1051,15 @@ func (m *ResponseParameters) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.Size = int32(v)
 			}
 		case 2:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.IntervalUs = int32(v)
 			}
 		case 3:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				tmp3 := new(BoolValue)
 				if err := tmp3.UnmarshalDC(b); err != nil {
 					return err
@@ -1096,7 +1113,7 @@ func (m *StreamingOutputCallRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -1105,11 +1122,11 @@ func (m *StreamingOutputCallRequest) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.ResponseType = PayloadType(int32(v))
 			}
 		case 2:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				var tmpv *ResponseParameters
 				tmp2 := new(ResponseParameters)
 				if err := tmp2.UnmarshalDC(b); err != nil {
@@ -1119,7 +1136,7 @@ func (m *StreamingOutputCallRequest) UnmarshalDC(data []byte) error {
 				m.ResponseParameters = append(m.ResponseParameters, tmpv)
 			}
 		case 3:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				tmp3 := new(Payload)
 				if err := tmp3.UnmarshalDC(b); err != nil {
 					return err
@@ -1127,7 +1144,7 @@ func (m *StreamingOutputCallRequest) UnmarshalDC(data []byte) error {
 				m.Payload = tmp3
 			}
 		case 7:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				tmp7 := new(EchoStatus)
 				if err := tmp7.UnmarshalDC(b); err != nil {
 					return err
@@ -1135,7 +1152,7 @@ func (m *StreamingOutputCallRequest) UnmarshalDC(data []byte) error {
 				m.ResponseStatus = tmp7
 			}
 		case 8:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				tmp8 := new(TestOrcaReport)
 				if err := tmp8.UnmarshalDC(b); err != nil {
 					return err
@@ -1172,7 +1189,7 @@ func (m *StreamingOutputCallResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -1181,7 +1198,7 @@ func (m *StreamingOutputCallResponse) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				tmp1 := new(Payload)
 				if err := tmp1.UnmarshalDC(b); err != nil {
 					return err
@@ -1219,7 +1236,7 @@ func (m *ReconnectParams) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -1228,7 +1245,7 @@ func (m *ReconnectParams) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.MaxReconnectBackoffMs = int32(v)
 			}
 		default:
@@ -1270,7 +1287,7 @@ func (m *ReconnectInfo) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -1279,15 +1296,16 @@ func (m *ReconnectInfo) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.Passed = v != 0
 			}
 		case 2:
-			switch value := value.(type) {
-			case uint64:
+			switch wire {
+			case 0:
+				value := value.integer
 				m.BackoffMs = append(m.BackoffMs, int32(value))
-			case []byte:
-				sub := &MessagesPbReader{buf: value}
+			case 2:
+				sub := &MessagesPbReader{buf: value.data}
 				for sub.pos < len(sub.buf) {
 					v, err := sub.varint()
 					if err != nil {
@@ -1332,7 +1350,7 @@ func (m *LoadBalancerStatsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -1341,11 +1359,11 @@ func (m *LoadBalancerStatsRequest) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.NumRpcs = int32(v)
 			}
 		case 2:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.TimeoutSec = int32(v)
 			}
 		default:
@@ -1401,7 +1419,7 @@ func (m *LoadBalancerStatsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -1410,7 +1428,7 @@ func (m *LoadBalancerStatsResponse) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				k, val, err := decodeLoadBalancerStatsResponse_RpcsByPeerEntry(b)
 				if err != nil {
 					return err
@@ -1421,11 +1439,11 @@ func (m *LoadBalancerStatsResponse) UnmarshalDC(data []byte) error {
 				m.RpcsByPeer[k] = val
 			}
 		case 2:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.NumFailures = int32(v)
 			}
 		case 3:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				k, val, err := decodeLoadBalancerStatsResponse_RpcsByMethodEntry(b)
 				if err != nil {
 					return err
@@ -1472,7 +1490,7 @@ func (m *LoadBalancerStatsResponse_RpcsByPeer) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -1481,7 +1499,7 @@ func (m *LoadBalancerStatsResponse_RpcsByPeer) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				k, val, err := decodeLoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry(b)
 				if err != nil {
 					return err
@@ -1595,7 +1613,7 @@ func (m *LoadBalancerAccumulatedStatsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -1604,7 +1622,7 @@ func (m *LoadBalancerAccumulatedStatsResponse) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				k, val, err := decodeLoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry(b)
 				if err != nil {
 					return err
@@ -1615,7 +1633,7 @@ func (m *LoadBalancerAccumulatedStatsResponse) UnmarshalDC(data []byte) error {
 				m.NumRpcsStartedByMethod[k] = val
 			}
 		case 2:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				k, val, err := decodeLoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry(b)
 				if err != nil {
 					return err
@@ -1626,7 +1644,7 @@ func (m *LoadBalancerAccumulatedStatsResponse) UnmarshalDC(data []byte) error {
 				m.NumRpcsSucceededByMethod[k] = val
 			}
 		case 3:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				k, val, err := decodeLoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry(b)
 				if err != nil {
 					return err
@@ -1637,7 +1655,7 @@ func (m *LoadBalancerAccumulatedStatsResponse) UnmarshalDC(data []byte) error {
 				m.NumRpcsFailedByMethod[k] = val
 			}
 		case 4:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				k, val, err := decodeLoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry(b)
 				if err != nil {
 					return err
@@ -1689,7 +1707,7 @@ func (m *LoadBalancerAccumulatedStatsResponse_MethodStats) UnmarshalDC(data []by
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -1698,11 +1716,11 @@ func (m *LoadBalancerAccumulatedStatsResponse_MethodStats) UnmarshalDC(data []by
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.RpcsStarted = int32(v)
 			}
 		case 2:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				k, val, err := decodeLoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry(b)
 				if err != nil {
 					return err
@@ -1755,7 +1773,7 @@ func (m *ClientConfigureRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -1764,11 +1782,12 @@ func (m *ClientConfigureRequest) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			switch value := value.(type) {
-			case uint64:
+			switch wire {
+			case 0:
+				value := value.integer
 				m.Types = append(m.Types, ClientConfigureRequest_RpcType(int32(value)))
-			case []byte:
-				sub := &MessagesPbReader{buf: value}
+			case 2:
+				sub := &MessagesPbReader{buf: value.data}
 				for sub.pos < len(sub.buf) {
 					v, err := sub.varint()
 					if err != nil {
@@ -1778,7 +1797,7 @@ func (m *ClientConfigureRequest) UnmarshalDC(data []byte) error {
 				}
 			}
 		case 2:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				var tmpv *ClientConfigureRequest_Metadata
 				tmp2 := new(ClientConfigureRequest_Metadata)
 				if err := tmp2.UnmarshalDC(b); err != nil {
@@ -1788,7 +1807,7 @@ func (m *ClientConfigureRequest) UnmarshalDC(data []byte) error {
 				m.Metadata = append(m.Metadata, tmpv)
 			}
 		case 3:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.TimeoutSec = int32(v)
 			}
 		default:
@@ -1826,7 +1845,7 @@ func (m *ClientConfigureRequest_Metadata) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -1835,15 +1854,15 @@ func (m *ClientConfigureRequest_Metadata) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if v, ok := value.(uint64); ok {
+			if v := value.integer; wire == 0 {
 				m.Type = ClientConfigureRequest_RpcType(int32(v))
 			}
 		case 2:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				m.Key = string(b)
 			}
 		case 3:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				m.Value = string(b)
 			}
 		default:
@@ -1938,7 +1957,7 @@ func (m *TestOrcaReport) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
 	r := &MessagesPbReader{buf: data}
 	for {
-		num, _, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.field()
 		if err != nil {
 			return err
 		}
@@ -1947,15 +1966,23 @@ func (m *TestOrcaReport) UnmarshalDC(data []byte) error {
 		}
 		switch num {
 		case 1:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
+				if len(b) != 8 {
+					err := errors.New("invalid fixed field length")
+					return err
+				}
 				m.CpuUtilization = MessagesPbFloat64FromBits(binary.LittleEndian.Uint64(b))
 			}
 		case 2:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
+				if len(b) != 8 {
+					err := errors.New("invalid fixed field length")
+					return err
+				}
 				m.MemoryUtilization = MessagesPbFloat64FromBits(binary.LittleEndian.Uint64(b))
 			}
 		case 3:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				k, val, err := decodeTestOrcaReport_RequestCostEntry(b)
 				if err != nil {
 					return err
@@ -1966,7 +1993,7 @@ func (m *TestOrcaReport) UnmarshalDC(data []byte) error {
 				m.RequestCost[k] = val
 			}
 		case 4:
-			if b, ok := value.([]byte); ok {
+			if b := value.data; wire != 0 {
 				k, val, err := decodeTestOrcaReport_UtilizationEntry(b)
 				if err != nil {
 					return err

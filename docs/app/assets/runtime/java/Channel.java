@@ -91,7 +91,7 @@ public class Channel {
         private boolean closed;
         private boolean structCodec;
 
-        private void endTrace(String status) {
+        private synchronized void endTrace(String status) {
             if (!traceEnded) {
                 traceEnded = true;
                 Tracing.traceEnd("client", tracePath, traceCtx, status);
@@ -110,6 +110,7 @@ public class Channel {
 
         private Endpoint.StreamEvent failDeadline() throws Exception {
             terminated = true;
+            endTrace("DEADLINE_EXCEEDED");
             endpoint.cancelStream(streamId);
             throw new StatusException(Wire.CODE_DEADLINE_EXCEEDED, "deadline exceeded");
         }
@@ -145,6 +146,7 @@ public class Channel {
                 return;
             }
             terminated = true;
+            endTrace("CANCELLED");
             endpoint.cancelStream(streamId);
         }
 
@@ -176,6 +178,7 @@ public class Channel {
                 }
                 if (event == null) {
                     terminated = true;
+                    endTrace("UNAVAILABLE");
                     throw new StatusException(Wire.CODE_UNAVAILABLE, "data channel closed");
                 }
                 switch (event.kind) {

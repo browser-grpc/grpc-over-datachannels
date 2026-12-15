@@ -35,6 +35,8 @@ private func Req(_ message: String, _ count: Int32) -> EchoRequest {
 
 func TestDeadline() throws {
     try Check(Codec.ParseTimeout(Codec.EncodeTimeout(0.25)) == 0.25, "timeout round trip")
+    try Check(Codec.EncodeTimeout(100000000.0) == "1666667M", "long timeout")
+    try Check(Codec.EncodeTimeout(6000000001.0) == "1666667H", "long timeout")
     try Check(Codec.ParseTimeout("10x") == nil, "junk timeout")
 
     let (a, b) = MemoryTransport.Pair()

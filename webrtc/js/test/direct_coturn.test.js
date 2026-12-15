@@ -45,24 +45,29 @@ async function tcpAccepts(port) {
     const sock = net.connect(port, "127.0.0.1");
     sock.once("connect", () => { sock.destroy(); resolve(true); });
     sock.once("error", () => resolve(false));
-    setTimeout(() => { sock.destroy(); resolve(false); }, 2000);
+    sock.setTimeout(2000, () => { sock.destroy(); resolve(false); });
   });
 }
 
 async function startCoturn(buildArgs, { verifyTcp = false } = {}) {
+  let failure;
   for (let attempt = 0; attempt < 3; attempt++) {
     const port = await freePort();
     const plainPort = await freePort();
     const turn = spawn("turnserver", ["-n", ...buildArgs(port, plainPort)], { stdio: "ignore" });
     await sleep(800);
-    if (turn.exitCode !== null) continue;
+    if (turn.exitCode !== null || turn.signalCode !== null) {
+      failure = `turnserver exited during startup (${turn.signalCode ?? turn.exitCode})`;
+      continue;
+    }
     if (verifyTcp && !(await tcpAccepts(port))) {
+      failure = `turnserver did not accept TCP connections on port ${port}`;
       turn.kill();
       continue;
     }
     return { turn, port };
   }
-  return null;
+  throw new Error(`coturn failed to start after 3 attempts: ${failure}`);
 }
 
 test("direct over real TURN (coturn) echo", { skip: !hasCoturn, timeout: 60000 }, async () => {
@@ -124,15 +129,9 @@ test("direct over real TURN (coturn) echo", { skip: !hasCoturn, timeout: 60000 }
 
 async function echoViaCoturn({ turnArgs, turnAddress, listenerOpts, turnOpts }) {
   // TURNS legs (TLS transport) pass the probed port as the
-  // TLS port: verify it truly accepts before dialing, and
-  // skip with the shared warning if coturn never listens.
-  const isTls = turnOpts && turnOpts.transport === "tls";
-  const started = await startCoturn(turnArgs, { verifyTcp: isTls });
-  if (!started) {
-    console.log("warning: coturn did not come up; skipping TURNS coturn leg");
-    return;
-  }
-  const { turn, port } = started;
+  // TLS port. Verify it accepts connections before dialing.
+  const isTls = turnOpts?.transport === "tls";
+  const { turn, port } = await startCoturn(turnArgs, { verifyTcp: isTls });
   try {
     const listener = await DirectListener.bind(listenerOpts);
     const accepted = listener.accept();
@@ -174,12 +173,13 @@ async function echoViaCoturn({ turnArgs, turnAddress, listenerOpts, turnOpts }) 
   }
 }
 
-test("direct over TURNS (coturn TLS) echo", { skip: !hasCoturn, timeout: 60000 }, async () => {
+test("direct over TURNS (coturn TLS) echo", { skip: !hasCoturn, timeout: 60000 }, async (t) => {
   const { execFileSync } = await import("node:child_process");
   const fs = await import("node:fs");
   const os = await import("node:os");
   const path = await import("node:path");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dc-turns-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const cert = path.join(dir, "cert.pem");
   const key = path.join(dir, "key.pem");
   try {
@@ -187,8 +187,9 @@ test("direct over TURNS (coturn TLS) echo", { skip: !hasCoturn, timeout: 60000 }
       "req", "-x509", "-newkey", "rsa:2048", "-nodes",
       "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost",
     ], { stdio: "ignore" });
-  } catch {
-    return; // openssl unavailable: skip
+  } catch (err) {
+    if (err.code === "ENOENT") return t.skip("openssl unavailable");
+    throw err;
   }
   await echoViaCoturn({
     turnArgs: (tlsPort, plainPort) => [

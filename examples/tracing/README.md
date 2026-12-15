@@ -1,4 +1,4 @@
-# Tracing examples (beta)
+# Tracing examples
 
 Multi-service tracing for grpc-dc: one W3C trace across a
 client, a callee, and the downstream service the callee calls.

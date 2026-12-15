@@ -97,6 +97,9 @@ public static class Codec
             throw new StatusException(Wire.CodeInvalidArgument,
                 $"payload length {length} does not match message size {data.Length}");
         }
+        if (data[0] == Wire.FrameData && length > MaxDataPayload) {
+            throw new StatusException(Wire.CodeResourceExhausted, "DATA payload exceeds 16 MiB");
+        }
         byte[] payload = new byte[data.Length - HeaderLen];
         Array.Copy(data, HeaderLen, payload, 0, payload.Length);
         return new Frame(data[0], GetU32(data, 1), payload);
@@ -175,15 +178,17 @@ public static class Codec
 
     // gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
     // units H/M/S/m/u/n (at most 8 digits). Encoding uses
-    // milliseconds (seconds past the digit limit), rounded up.
+    // milliseconds or coarser units, rounded up to fit eight digits.
     public static string EncodeTimeout(TimeSpan timeout)
     {
-        long ms = (long)Math.Ceiling(timeout.TotalMilliseconds);
-        if (ms <= 99999999L)
+        if (timeout.Ticks <= 0) return "0m";
+        long value = (timeout.Ticks - 1) / TimeSpan.TicksPerMillisecond + 1;
+        foreach (char unit in "mSMH")
         {
-            return ms + "m";
+            if (value <= 99999999L) return value.ToString(System.Globalization.CultureInfo.InvariantCulture) + unit;
+            value = (value - 1) / (unit == 'm' ? 1000 : 60) + 1;
         }
-        return (long)Math.Ceiling(timeout.TotalSeconds) + "S";
+        return "99999999H";
     }
 
     /// <summary>Decoded grpc-timeout, or null when malformed/absent.</summary>

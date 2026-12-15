@@ -42,6 +42,33 @@ func (r *traceRecorder) OnEnd(kind, method, traceID, spanID, status string, dura
 	r.ends = append(r.ends, traceEnd{kind, method, traceID, spanID, status, durationMs})
 }
 
+func TestTraceparentValidation(t *testing.T) {
+	if grpcdc.ParseTraceparent("ff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01") != nil {
+		t.Error("accepted invalid parent")
+	}
+	if grpcdc.ParseTraceparent("00-00000000000000000000000000000000-bbbbbbbbbbbbbbbb-01") != nil {
+		t.Error("accepted invalid parent")
+	}
+	if grpcdc.ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0000000000000000-01") != nil {
+		t.Error("accepted invalid parent")
+	}
+	if grpcdc.ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01-extra") != nil {
+		t.Error("accepted invalid parent")
+	}
+	if grpcdc.ParseTraceparent("00-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-bbbbbbbbbbbbbbbb-01") != nil {
+		t.Error("accepted invalid parent")
+	}
+	if grpcdc.ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-1") != nil {
+		t.Error("accepted invalid parent")
+	}
+	if p := grpcdc.ParseTraceparent("01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-02-extra"); p == nil || p.Sampled != false {
+		t.Error("sampled flag")
+	}
+	if p := grpcdc.ParseTraceparent("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-03"); p == nil || p.Sampled != true {
+		t.Error("sampled flag")
+	}
+}
+
 func TestTracing(t *testing.T) {
 	rec := &traceRecorder{}
 	grpcdc.SetTracer(rec)
@@ -230,6 +257,30 @@ func TestTracingNotSampled(t *testing.T) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	if len(rec.starts) != 0 || len(rec.ends) != 0 {
+		t.Fatalf("starts=%v ends=%v", rec.starts, rec.ends)
+	}
+}
+
+func TestTracingCancelWithoutRecv(t *testing.T) {
+	rec := &traceRecorder{}
+	grpcdc.SetTracer(rec)
+	defer grpcdc.SetTracer(nil)
+	a, _ := grpcdc.MemoryTransportPair()
+	ch := grpcdc.NewChannel(a)
+	defer ch.Endpoint().Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := ch.UnaryStream(ctx, "/test/idle", &echo.EchoRequest{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	stream.Cancel()
+	stream.Cancel()
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.starts) != 1 || len(rec.ends) != 1 || rec.ends[0].status != "CANCELLED" ||
+		rec.ends[0].spanID != rec.starts[0][3] {
 		t.Fatalf("starts=%v ends=%v", rec.starts, rec.ends)
 	}
 }

@@ -100,6 +100,7 @@ class Channel {
                 return
             }
             terminated = true
+            endTrace("CANCELLED")
             endpoint.cancelStream(streamId)
         }
 
@@ -116,6 +117,7 @@ class Channel {
             if (deadlineNanos < 0) {
                 return input.get() ?: run {
                     terminated = true
+                    endTrace("UNAVAILABLE")
                     throw StatusException(Wire.CODE_UNAVAILABLE, "data channel closed")
                 }
             }
@@ -124,9 +126,11 @@ class Channel {
                 if (remaining <= 0) throw GrpcdcTimeoutException()
                 return input.get(remaining) ?: run {
                     terminated = true
+                    endTrace("UNAVAILABLE")
                     throw StatusException(Wire.CODE_UNAVAILABLE, "data channel closed")
                 }
             } catch (e: GrpcdcTimeoutException) {
+                endTrace("DEADLINE_EXCEEDED")
                 cancel()
                 throw StatusException(Wire.CODE_DEADLINE_EXCEEDED, "deadline exceeded")
             }

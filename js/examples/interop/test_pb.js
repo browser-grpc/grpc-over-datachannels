@@ -94,7 +94,14 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 const EMPTY_BYTES = new Uint8Array(0);
 function putRaw(out, bytes) {
-  for (let i = 0; i < bytes.length; i++) out.push(bytes[i]);
+  if (bytes.length < 128) {
+    for (let i = 0; i < bytes.length; i++) out.push(bytes[i]);
+    return;
+  }
+  // Grow once for large fields without spreading bytes onto the call stack.
+  const start = out.length;
+  out.length += bytes.length;
+  for (let i = 0; i < bytes.length; i++) out[start + i] = bytes[i];
 }
 
 function putTag(out, num, wire) {

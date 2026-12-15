@@ -243,13 +243,11 @@ module Grpcdc
     # Abort one stream: RST towards the peer; any thread blocked
     # in recv wakes with the cancellation status (the local input
     # is closed with a synthetic RST event).
-    def cancel_stream(stream_id)
-      status = StatusError.new(CODE_CANCELLED, "call cancelled")
+    def cancel_stream(stream_id, status = StatusError.new(CODE_CANCELLED, "call cancelled"))
       input = @streams_lock.synchronize { @streams.delete(stream_id) }
-      unless input.nil?
-        input.put(StreamEvent.new(EVENT_RST, status: status))
-        input.close
-      end
+      return if input.nil?
+      input.put(StreamEvent.new(EVENT_RST, status: status))
+      input.close
       begin
         send_frame(Codec.status_frame(FRAME_RST, stream_id, status))
       rescue StandardError
@@ -307,7 +305,8 @@ module Grpcdc
     def on_bytes(data)
       begin
         frame_type, stream_id, payload = Codec.decode_frame(data)
-      rescue StatusError
+      rescue StatusError => e
+        cancel_stream(data.unpack1("@1N"), e) if e.code == CODE_RESOURCE_EXHAUSTED
         return # malformed frame: drop, keep the channel up
       end
       case frame_type

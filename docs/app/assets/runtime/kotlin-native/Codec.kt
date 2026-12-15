@@ -60,6 +60,9 @@ object Codec {
                 "payload length $length does not match message size ${data.size}"
             )
         }
+        if (data[0].toInt() == Wire.FRAME_DATA && length > MAX_DATA_PAYLOAD) {
+            throw StatusException(Wire.CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
+        }
         val payload = ByteArray(data.size - HEADER_LEN)
         data.copyInto(payload, 0, HEADER_LEN)
         return Frame(data[0].toInt() and 0xff, getU32(data, 1), payload)
@@ -117,12 +120,16 @@ object Codec {
 
     // gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
     // units H/M/S/m/u/n (at most 8 digits). Encoding uses
-    // milliseconds (seconds past the digit limit), rounded up.
+    // milliseconds or coarser units, rounded up to fit eight digits.
     fun encodeTimeout(timeoutNanos: Long): String {
-        val ms = (timeoutNanos + 999999L) / 1000000L
+        if (timeoutNanos <= 0) return "0m"
+        val ms = (timeoutNanos - 1) / 1000000L + 1
         if (ms <= 99999999L) return "${ms}m"
-        val secs = (timeoutNanos + 999999999L) / 1000000000L
-        return "${secs}S"
+        val secs = (ms - 1) / 1000 + 1
+        if (secs <= 99999999L) return "${secs}S"
+        val mins = (secs - 1) / 60 + 1
+        if (mins <= 99999999L) return "${mins}M"
+        return "${(mins - 1) / 60 + 1}H"
     }
 
     /** Decoded grpc-timeout, or null when malformed/absent. */
@@ -132,7 +139,7 @@ object Codec {
         if (!digits.all { it.isDigit() }) return null
         val n = digits.toLong()
         return when (text.last()) {
-            'H' -> n * 3600000000000L
+            'H' -> if (n > Long.MAX_VALUE / 3600000000000L) Long.MAX_VALUE else n * 3600000000000L
             'M' -> n * 60000000000L
             'S' -> n * 1000000000L
             'm' -> n * 1000000L

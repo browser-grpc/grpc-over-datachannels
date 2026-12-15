@@ -79,3 +79,14 @@ test("StreamDataChannel frames length-prefixed messages", async () => {
   const frame = await got;
   assert.deepEqual([...frame], [1, 2, 3]);
 });
+
+test("IPC forwards the original stream error in Node", () => {
+  const stream = new PassThrough();
+  const dc = new StreamDataChannel(stream);
+  const failure = new Error("pipe closed");
+  let received;
+  dc.addEventListener("error", (event) => { received = event.error; });
+  stream.emit("error", failure);
+  assert.equal(received, failure);
+  stream.destroy();
+});

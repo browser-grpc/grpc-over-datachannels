@@ -101,6 +101,21 @@ func TestDataChannelCloseViaStreamReset(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("second channel broken after first closed")
 	}
+
+	ch2.OnClose(func() { localClosed <- struct{}{} })
+	epA.Close()
+	epA.Close()
+	if ch2.ReadyState() != "closed" || len(localClosed) != 1 {
+		t.Fatalf("shutdown: state %q, close callbacks %d", ch2.ReadyState(), len(localClosed))
+	}
+	select {
+	case <-remoteClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("remote channel still open after endpoint shutdown")
+	}
+	if late := epA.OpenChannel(DefaultChannelParams("late")); late.ReadyState() != "closed" {
+		t.Fatal("opened a channel after shutdown")
+	}
 }
 
 // Association-level: a reset whose sender-last-assigned TSN has

@@ -271,15 +271,14 @@ class Endpoint
      * with the cancellation status (the local input is closed with
      * a synthetic RST event).
      */
-    public function cancelStream(int $id): void
+    public function cancelStream(int $id, ?StatusError $status = null): void
     {
-        $status = new StatusError(Wire::CODE_CANCELLED, "call cancelled");
+        $status ??= new StatusError(Wire::CODE_CANCELLED, "call cancelled");
         $input = $this->streams[$id] ?? null;
         unset($this->streams[$id]);
-        if ($input !== null) {
-            $input->put(new StreamEvent("rst", null, null, $status));
-            $input->close();
-        }
+        if ($input === null) return;
+        $input->put(new StreamEvent("rst", null, null, $status));
+        $input->close();
         try {
             $this->sendFrame(Codec::statusFrame(Wire::FRAME_RST, $id, $status));
         } catch (\Throwable $ignored) {
@@ -435,6 +434,9 @@ class Endpoint
         try {
             [$frameType, $streamId, $payload] = Codec::decodeFrame($data);
         } catch (StatusError $e) {
+            if ($e->statusCode === Wire::CODE_RESOURCE_EXHAUSTED) {
+                $this->cancelStream(unpack("N", $data, 1)[1], $e);
+            }
             return; // malformed frame: drop, keep the channel up
         }
         switch ($frameType) {

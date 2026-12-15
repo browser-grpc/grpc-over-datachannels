@@ -43,6 +43,8 @@ public static class TestDeadline
             Codec.ParseTimeout(Codec.EncodeTimeout(TimeSpan.FromMilliseconds(250)))
                 == TimeSpan.FromMilliseconds(250),
             "timeout round trip");
+        Program.Check(Codec.EncodeTimeout(TimeSpan.FromSeconds(100000000L)) == "1666667M", "long timeout");
+        Program.Check(Codec.EncodeTimeout(TimeSpan.FromSeconds(6000000001L)) == "1666667H", "long timeout");
         Program.Check(Codec.ParseTimeout("10x") == null, "junk timeout");
 
         (ITransport a, ITransport b) = MemoryTransport.Pair();

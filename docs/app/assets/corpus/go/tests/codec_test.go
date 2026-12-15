@@ -1,6 +1,7 @@
 package grpcdc
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -74,5 +75,38 @@ func TestStatusNames(t *testing.T) {
 	err := NewStatus(CodeUnavailable, "gone")
 	if err.Error() != "UNAVAILABLE: gone" {
 		t.Fatalf("unexpected error string: %q", err.Error())
+	}
+}
+
+func TestInboundDataLimit(t *testing.T) {
+	a, b := MemoryTransportPair()
+	ep := NewEndpoint(a, true)
+	defer ep.Close()
+	id, in := ep.openStream()
+	other, _ := ep.openStream()
+	frame := make([]byte, HeaderLen+MaxDataPayload+1)
+	frame[0] = byte(FrameData)
+	binary.BigEndian.PutUint32(frame[1:5], id)
+	binary.BigEndian.PutUint32(frame[5:9], MaxDataPayload)
+	if _, _, _, err := DecodeFrame(frame[:len(frame)-1]); err != nil {
+		t.Fatal(err)
+	}
+	binary.BigEndian.PutUint32(frame[5:9], MaxDataPayload+1)
+	ep.onBytes(frame)
+	if ep.stream(id) != nil || ep.stream(other) == nil {
+		t.Fatal("oversized DATA must only reset its own stream")
+	}
+	stream := ClientStream{ep: ep, id: id, in: in}
+	if err := stream.Recv(nil); err == nil || Status(err).Code != CodeResourceExhausted {
+		t.Fatalf("expected RESOURCE_EXHAUSTED, got %v", err)
+	}
+	select {
+	case rst := <-b.(*memoryTransport).in:
+		kind, got, payload, err := DecodeFrame(rst)
+		if err != nil || kind != FrameRst || got != id || parseStatus(payload).Code != CodeResourceExhausted {
+			t.Fatalf("unexpected reset %x", rst)
+		}
+	default:
+		t.Fatal("missing reset")
 	}
 }

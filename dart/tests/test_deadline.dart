@@ -40,6 +40,8 @@ class SlowEcho extends EchoServiceImpl {
 Future<void> testDeadline() async {
   check(Codec.parseTimeout(Codec.encodeTimeout(const Duration(milliseconds: 250))) ==
       const Duration(milliseconds: 250), 'timeout round trip');
+  check(Codec.encodeTimeout(const Duration(seconds: 100000000)) == '1666667M', 'long timeout');
+  check(Codec.encodeTimeout(const Duration(seconds: 6000000001)) == '1666667H', 'long timeout');
   check(Codec.parseTimeout('10x') == null, 'junk timeout');
 
   final (a, b) = memoryTransportPair();

@@ -18,7 +18,7 @@ struct EndOfStream : std::exception {
   const char* what() const noexcept override { return "end of stream"; }
 };
 
-/// Homegrown tracing (beta): W3C traceparent propagation with a span
+/// Homegrown tracing: W3C traceparent propagation with a span
 /// observer. Dormant until Tracing::SetTracer registers one;
 /// generated code stays dependency-free (sampling and export are
 /// the application's problem).
@@ -104,7 +104,10 @@ struct Tracing {
       parts.push_back(v.substr(start, dash - start));
       start = dash + 1;
     }
-    if (parts.size() != 4 || parts[1].size() != 32 || parts[2].size() != 16) {
+    if (parts.size() < 4 || (parts[0] == "00" && parts.size() != 4) ||
+        parts[0].size() != 2 || parts[0] == "ff" ||
+        parts[1].size() != 32 || parts[2].size() != 16 ||
+        parts[1] == std::string(32, '0') || parts[2] == std::string(16, '0')) {
       return std::nullopt;
     }
     auto is_hex = [](const std::string& s) {
@@ -113,7 +116,7 @@ struct Tracing {
       }
       return true;
     };
-    if (!is_hex(parts[1]) || !is_hex(parts[2]) || parts[3].size() != 2 || !is_hex(parts[3])) return std::nullopt;
+    if (!is_hex(parts[0]) || !is_hex(parts[1]) || !is_hex(parts[2]) || parts[3].size() != 2 || !is_hex(parts[3])) return std::nullopt;
     return Parent{parts[1], parts[2], (std::stoi(parts[3], nullptr, 16) & 1) == 1};
   }
 

@@ -5,7 +5,7 @@ package grpcdc;
 import java.security.SecureRandom;
 
 /**
- * Homegrown tracing (beta): W3C traceparent propagation with a span
+ * Homegrown tracing: W3C traceparent propagation with a span
  * observer. Dormant until {@link #setTracer} registers one;
  * generated code stays dependency-free (sampling and export are
  * the application's problem).
@@ -75,26 +75,18 @@ public final class Tracing {
         if (value == null) {
             return null;
         }
-        String[] parts = value.split("-");
-        if (parts.length != 4 || parts[1].length() != 32 || parts[2].length() != 16) {
-            return null;
-        }
-        for (int i = 0; i < parts[1].length(); i++) {
-            if (Character.digit(parts[1].charAt(i), 16) < 0) {
-                return null;
+        String[] parts = value.split("-", 5);
+        if (parts.length < 4 || (parts[0].equals("00") && parts.length != 4)
+                || parts[0].length() != 2 || parts[0].equals("ff") || parts[3].length() != 2
+                || parts[1].length() != 32 || parts[2].length() != 16
+                || parts[1].equals("00000000000000000000000000000000")
+                || parts[2].equals("0000000000000000")) return null;
+        for (int i = 0; i < 4; i++) {
+            for (char c : parts[i].toCharArray()) {
+                if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')) return null;
             }
         }
-        for (int i = 0; i < parts[2].length(); i++) {
-            if (Character.digit(parts[2].charAt(i), 16) < 0) {
-                return null;
-            }
-        }
-        int flags;
-        try {
-            flags = Integer.parseInt(parts[3], 16);
-        } catch (NumberFormatException e) {
-            return null;
-        }
+        int flags = Integer.parseInt(parts[3], 16);
         return new Parent(parts[1], parts[2], (flags & 1) == 1);
     }
 

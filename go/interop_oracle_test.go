@@ -47,7 +47,7 @@ func startGoTestServiceServer(t *testing.T, port int) {
 	if err := cmd.Start(); err != nil {
 		skipOraclef(t, "cannot start go TestServiceServer: %v", err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	t.Cleanup(func() { stopFixture(cmd) })
 	// The Go server prints no readiness line; poll the TCP port.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -80,7 +80,7 @@ func startTestServiceServer(t *testing.T, port int) {
 	if err := cmd.Start(); err != nil {
 		skipOraclef(t, "cannot start TestServiceServer: %v", err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	t.Cleanup(func() { stopFixture(cmd) })
 	ready := make(chan struct{})
 	var once sync.Once
 	scan := func(r io.Reader) {
@@ -115,7 +115,7 @@ func startDartTestServiceServer(t *testing.T, port int) {
 	if err := cmd.Start(); err != nil {
 		skipOraclef(t, "cannot start dart TestServiceServer: %v", err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	t.Cleanup(func() { stopFixture(cmd) })
 	// Poll the TCP port until the server accepts connections.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -149,7 +149,7 @@ func interopDartClient(t *testing.T) (*testingpb.TestServiceClient, *grpcdc.Chan
 	if err := bridge.Start(); err != nil {
 		skipOraclef(t, "cannot start bridge: %v", err)
 	}
-	t.Cleanup(func() { _ = bridge.Process.Kill() })
+	t.Cleanup(func() { stopFixture(bridge) })
 	channel := grpcdc.NewChannel(echo.NewStdioTransport(bridgeIn, bridgeOut))
 	return testingpb.NewTestServiceClient(channel), channel, func() { _ = bridge.Process.Kill() }
 }
