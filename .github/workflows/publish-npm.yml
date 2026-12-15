@@ -22,7 +22,7 @@ jobs:
             plat: linux-arm64
             lib: libkafka_native.so
             srclib: libkafka_service.so
-          - runner: macos-latest
+          - runner: macos-15-intel
             plat: darwin-arm64
             lib: libkafka_native.dylib
             srclib: libkafka_service.dylib
@@ -37,11 +37,18 @@ jobs:
         run: |
           VER=$(node -v)
           curl -sL https://nodejs.org/dist/$VER/node-$VER-headers.tar.gz | tar xz -C /tmp
+          if [ "$(uname)" = Darwin ]; then
+            export CARGO_BUILD_TARGET=aarch64-apple-darwin
+            rustup target add "$CARGO_BUILD_TARGET"
+          fi
           (cd crates/kafka-service && cargo build --release)
+          LIB=crates/kafka-service/target/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release/${{ matrix.srclib }}
+          if [ "$(uname)" = Darwin ]; then lipo "$LIB" -verify_arch arm64; fi
           mkdir -p packages/kafka-native-js/prebuilds/${{ matrix.plat }}
-          cp crates/kafka-service/target/release/${{ matrix.srclib }} packages/kafka-native-js/prebuilds/${{ matrix.plat }}/${{ matrix.lib }}
-          EXTRA=; [ "$(uname)" = Darwin ] && EXTRA="-undefined dynamic_lookup"
+          cp "$LIB" packages/kafka-native-js/prebuilds/${{ matrix.plat }}/${{ matrix.lib }}
+          EXTRA=; [ "$(uname)" = Darwin ] && EXTRA="-arch arm64 -undefined dynamic_lookup"
           cc -O2 -fPIC -shared $EXTRA -I/tmp/node-$VER/include/node -Icrates/kafka-service/include packages/kafka-native-js/kafka_native_addon.c -Lpackages/kafka-native-js/prebuilds/${{ matrix.plat }} -lkafka_native -Wl,-rpath,'$ORIGIN' -o packages/kafka-native-js/prebuilds/${{ matrix.plat }}/kafka_native_addon.node
+          if [ "$(uname)" = Darwin ]; then lipo packages/kafka-native-js/prebuilds/darwin-arm64/kafka_native_addon.node -verify_arch arm64; fi
       - uses: actions/upload-artifact@v4
         with:
           name: prebuild-${{ matrix.plat }}
