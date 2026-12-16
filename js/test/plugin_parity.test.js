@@ -27,6 +27,7 @@ const PROTOS = [
   "webapp/testdata/common.proto",
   "webapp/testdata/shop.proto",
   "proto/echo.proto",
+  "proto/kafka.proto", // large generated files exercise the plugin envelope
 ];
 
 function tree(dir, prefix = "") {

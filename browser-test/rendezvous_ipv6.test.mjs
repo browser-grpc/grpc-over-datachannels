@@ -1,8 +1,5 @@
-// Real-browser test: Rendezvous over IPv6. The JS listener
-// binds a udp6 socket and publishes a descriptor whose host
-// is ::1; the page dials it with rendezvousChannel (candidate
-// synthesis carries the IPv6 host). Skips when IPv6 loopback
-// is unavailable in the environment.
+// Real-browser test for rendezvous over IPv6. Loopback is best-effort.
+// Set TEST_RENDEZVOUS_IPV6 to require a specific local IPv6 address.
 
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -10,6 +7,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import dgram from "node:dgram";
+import { isIPv6 } from "node:net";
 import { chromium, firefox, webkit } from "playwright";
 
 import { Server } from "../js/index.js";
@@ -20,15 +18,21 @@ import { serveRendezvous } from "../js/src/rendezvous_server.js";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript" };
 
+// Firefox may exclude loopback candidates. In a dual-stack test network,
+// set TEST_RENDEZVOUS_IPV6 to an IPv6 address assigned to this machine.
+// Explicit coverage must fail if binding or dialing the address fails.
+const host = process.env.TEST_RENDEZVOUS_IPV6 || "::1";
+if (!isIPv6(host)) throw new Error("TEST_RENDEZVOUS_IPV6 must be an IPv6 literal");
 const hasV6 = await new Promise((resolve) => {
   const s = dgram.createSocket("udp6");
   s.once("error", () => resolve(false));
-  s.bind(0, "::1", () => {
+  s.bind(0, host, () => {
     s.close();
     resolve(true);
   });
 });
 if (!hasV6) {
+  if (process.env.TEST_RENDEZVOUS_IPV6) throw new Error("cannot bind requested test IPv6 address");
   console.log("rendezvous-ipv6: no IPv6 loopback in this environment; skipping");
   process.exit(0);
 }
@@ -58,7 +62,7 @@ const handlers = {
 const grpcServer = new Server();
 grpcServer.addService(createEchoService(handlers));
 const listener = await serveRendezvous(grpcServer, { address: "::", port: 0, family: "udp6" });
-const descriptor = listener.descriptor("::1");
+const descriptor = listener.descriptor(host);
 console.log("ipv6 rendezvous descriptor:", descriptor);
 
 const server = createServer(async (req, res) => {
@@ -78,8 +82,8 @@ const server = createServer(async (req, res) => {
     res.end("not found");
   }
 });
-await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-const pageUrl = `http://127.0.0.1:${server.address().port}/browser-test/rendezvous_page.html`;
+await new Promise((resolve) => server.listen(0, "::1", resolve));
+const pageUrl = `http://[::1]:${server.address().port}/browser-test/rendezvous_page.html`;
 
 async function runBrowser(name, engine) {
   const launchOptions = { args: ["--no-sandbox", "--disable-dev-shm-usage"] };
@@ -96,7 +100,7 @@ async function runBrowser(name, engine) {
     page.on("pageerror", (err) => console.log(`[${name} pageerror] ${err.message}`));
     await page.goto(pageUrl);
     const result = await page.evaluate(() => window.__runRendezvous()).catch((e) => {
-      if (String(e?.message ?? e).includes("did not open")) return null;
+      if (!process.env.TEST_RENDEZVOUS_IPV6 && String(e?.message ?? e).includes("did not open")) return null;
       throw e;
     });
     if (result === null) {

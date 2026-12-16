@@ -73,11 +73,12 @@ function varintBytes(value) {
   return out;
 }
 
-const bytesField = (num, payload) => [
-  ...varintBytes((BigInt(num) << 3n) | 2n),
-  ...varintBytes(payload.length),
-  ...payload,
-];
+// Descriptor and output payloads can exceed V8's argument limit for push(...bytes).
+const bytesField = (num, payload) => Buffer.concat([
+  Buffer.from(varintBytes((BigInt(num) << 3n) | 2n)),
+  Buffer.from(varintBytes(payload.length)),
+  payload,
+]);
 const varintField = (num, value) => [
   ...varintBytes((BigInt(num) << 3n) | 0n),
   ...varintBytes(value),
@@ -94,25 +95,24 @@ function parseRequest(buf) {
     else if (num === 15) protoFiles.push(payload);
   }
   // Re-wrap the raw FileDescriptorProtos as a FileDescriptorSet.
-  const set = [];
-  for (const raw of protoFiles) set.push(...bytesField(1, raw));
-  return { filesToGenerate, parameter, setBytes: new Uint8Array(set) };
+  const setBytes = Buffer.concat(protoFiles.map((raw) => bytesField(1, raw)));
+  return { filesToGenerate, parameter, setBytes };
 }
 
 function encodeResponse(files) {
   const enc = new TextEncoder();
-  const out = [...varintField(2, 1)]; // FEATURE_PROTO3_OPTIONAL
+  const out = [Buffer.from(varintField(2, 1))]; // FEATURE_PROTO3_OPTIONAL
   for (const f of files) {
     const content = typeof f.content === "string" ? enc.encode(f.content) : f.content;
-    const entry = [...bytesField(1, enc.encode(f.name)), ...bytesField(15, content)];
-    out.push(...bytesField(15, new Uint8Array(entry)));
+    const entry = Buffer.concat([bytesField(1, enc.encode(f.name)), bytesField(15, content)]);
+    out.push(bytesField(15, entry));
   }
-  return Buffer.from(out);
+  return Buffer.concat(out);
 }
 
 function encodeError(message) {
   const enc = new TextEncoder();
-  return Buffer.from(bytesField(1, enc.encode(message)));
+  return bytesField(1, enc.encode(message));
 }
 
 // ---------------------------------------------------------------------------

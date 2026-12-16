@@ -4,6 +4,17 @@
 
 namespace EmptyPb;
 
+function pbFieldEquals(mixed $a, mixed $b): bool
+{
+    if ($a === $b) return true;
+    if (is_object($a)) return is_object($b) && $a->equals($b);
+    if (!is_array($a) || !is_array($b) || count($a) !== count($b)) return false;
+    foreach ($a as $key => $value) {
+        if (!array_key_exists($key, $b) || !pbFieldEquals($value, $b[$key])) return false;
+    }
+    return true;
+}
+
 function pbVarintBytes(int $value): string
 {
     $out = "";

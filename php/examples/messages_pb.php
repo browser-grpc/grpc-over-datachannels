@@ -4,6 +4,17 @@
 
 namespace MessagesPb;
 
+function pbFieldEquals(mixed $a, mixed $b): bool
+{
+    if ($a === $b) return true;
+    if (is_object($a)) return is_object($b) && $a->equals($b);
+    if (!is_array($a) || !is_array($b) || count($a) !== count($b)) return false;
+    foreach ($a as $key => $value) {
+        if (!array_key_exists($key, $b) || !pbFieldEquals($value, $b[$key])) return false;
+    }
+    return true;
+}
+
 function pbVarintBytes(int $value): string
 {
     $out = "";
@@ -459,15 +470,15 @@ class SimpleRequest
         return $other instanceof SimpleRequest
             && $this->responseType === $other->responseType
             && $this->responseSize === $other->responseSize
-            && $this->payload === $other->payload
+            && pbFieldEquals($this->payload, $other->payload)
             && $this->fillUsername === $other->fillUsername
             && $this->fillOauthScope === $other->fillOauthScope
-            && $this->responseCompressed === $other->responseCompressed
-            && $this->responseStatus === $other->responseStatus
-            && $this->expectCompressed === $other->expectCompressed
+            && pbFieldEquals($this->responseCompressed, $other->responseCompressed)
+            && pbFieldEquals($this->responseStatus, $other->responseStatus)
+            && pbFieldEquals($this->expectCompressed, $other->expectCompressed)
             && $this->fillServerId === $other->fillServerId
             && $this->fillGrpclbRouteType === $other->fillGrpclbRouteType
-            && $this->orcaPerQueryReport === $other->orcaPerQueryReport;
+            && pbFieldEquals($this->orcaPerQueryReport, $other->orcaPerQueryReport);
     }
 }
 
@@ -552,7 +563,7 @@ class SimpleResponse
     public function equals(?object $other): bool
     {
         return $other instanceof SimpleResponse
-            && $this->payload === $other->payload
+            && pbFieldEquals($this->payload, $other->payload)
             && $this->username === $other->username
             && $this->oauthScope === $other->oauthScope
             && $this->serverId === $other->serverId
@@ -614,8 +625,8 @@ class StreamingInputCallRequest
     public function equals(?object $other): bool
     {
         return $other instanceof StreamingInputCallRequest
-            && $this->payload === $other->payload
-            && $this->expectCompressed === $other->expectCompressed;
+            && pbFieldEquals($this->payload, $other->payload)
+            && pbFieldEquals($this->expectCompressed, $other->expectCompressed);
     }
 }
 
@@ -731,7 +742,7 @@ class ResponseParameters
         return $other instanceof ResponseParameters
             && $this->size === $other->size
             && $this->intervalUs === $other->intervalUs
-            && $this->compressed === $other->compressed;
+            && pbFieldEquals($this->compressed, $other->compressed);
     }
 }
 
@@ -820,10 +831,10 @@ class StreamingOutputCallRequest
     {
         return $other instanceof StreamingOutputCallRequest
             && $this->responseType === $other->responseType
-            && $this->responseParameters === $other->responseParameters
-            && $this->payload === $other->payload
-            && $this->responseStatus === $other->responseStatus
-            && $this->orcaOobReport === $other->orcaOobReport;
+            && pbFieldEquals($this->responseParameters, $other->responseParameters)
+            && pbFieldEquals($this->payload, $other->payload)
+            && pbFieldEquals($this->responseStatus, $other->responseStatus)
+            && pbFieldEquals($this->orcaOobReport, $other->orcaOobReport);
     }
 }
 
@@ -870,7 +881,7 @@ class StreamingOutputCallResponse
     public function equals(?object $other): bool
     {
         return $other instanceof StreamingOutputCallResponse
-            && $this->payload === $other->payload;
+            && pbFieldEquals($this->payload, $other->payload);
     }
 }
 
@@ -1111,9 +1122,9 @@ class LoadBalancerStatsResponse
     public function equals(?object $other): bool
     {
         return $other instanceof LoadBalancerStatsResponse
-            && $this->rpcsByPeer === $other->rpcsByPeer
+            && pbFieldEquals($this->rpcsByPeer, $other->rpcsByPeer)
             && $this->numFailures === $other->numFailures
-            && $this->rpcsByMethod === $other->rpcsByMethod;
+            && pbFieldEquals($this->rpcsByMethod, $other->rpcsByMethod);
     }
 }
 
@@ -1160,7 +1171,7 @@ class LoadBalancerStatsResponse_RpcsByPeer
     public function equals(?object $other): bool
     {
         return $other instanceof LoadBalancerStatsResponse_RpcsByPeer
-            && $this->rpcsByPeer === $other->rpcsByPeer;
+            && pbFieldEquals($this->rpcsByPeer, $other->rpcsByPeer);
     }
 }
 
@@ -1325,7 +1336,7 @@ class LoadBalancerStatsResponse_RpcsByMethodEntry
     {
         return $other instanceof LoadBalancerStatsResponse_RpcsByMethodEntry
             && $this->key === $other->key
-            && $this->value === $other->value;
+            && pbFieldEquals($this->value, $other->value);
     }
 }
 
@@ -1437,10 +1448,10 @@ class LoadBalancerAccumulatedStatsResponse
     public function equals(?object $other): bool
     {
         return $other instanceof LoadBalancerAccumulatedStatsResponse
-            && $this->numRpcsStartedByMethod === $other->numRpcsStartedByMethod
-            && $this->numRpcsSucceededByMethod === $other->numRpcsSucceededByMethod
-            && $this->numRpcsFailedByMethod === $other->numRpcsFailedByMethod
-            && $this->statsPerMethod === $other->statsPerMethod;
+            && pbFieldEquals($this->numRpcsStartedByMethod, $other->numRpcsStartedByMethod)
+            && pbFieldEquals($this->numRpcsSucceededByMethod, $other->numRpcsSucceededByMethod)
+            && pbFieldEquals($this->numRpcsFailedByMethod, $other->numRpcsFailedByMethod)
+            && pbFieldEquals($this->statsPerMethod, $other->statsPerMethod);
     }
 }
 
@@ -1663,7 +1674,7 @@ class LoadBalancerAccumulatedStatsResponse_MethodStats
     {
         return $other instanceof LoadBalancerAccumulatedStatsResponse_MethodStats
             && $this->rpcsStarted === $other->rpcsStarted
-            && $this->result === $other->result;
+            && pbFieldEquals($this->result, $other->result);
     }
 }
 
@@ -1776,7 +1787,7 @@ class LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry
     {
         return $other instanceof LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry
             && $this->key === $other->key
-            && $this->value === $other->value;
+            && pbFieldEquals($this->value, $other->value);
     }
 }
 
@@ -1856,7 +1867,7 @@ class ClientConfigureRequest
     {
         return $other instanceof ClientConfigureRequest
             && $this->types === $other->types
-            && $this->metadata === $other->metadata
+            && pbFieldEquals($this->metadata, $other->metadata)
             && $this->timeoutSec === $other->timeoutSec;
     }
 }
@@ -2034,8 +2045,8 @@ class TestOrcaReport
         return $other instanceof TestOrcaReport
             && $this->cpuUtilization === $other->cpuUtilization
             && $this->memoryUtilization === $other->memoryUtilization
-            && $this->requestCost === $other->requestCost
-            && $this->utilization === $other->utilization;
+            && pbFieldEquals($this->requestCost, $other->requestCost)
+            && pbFieldEquals($this->utilization, $other->utilization);
     }
 }
 

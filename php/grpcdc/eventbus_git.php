@@ -15,7 +15,6 @@
 namespace Grpcdc;
 
 require_once __DIR__ . "/eventbus.php";
-require_once __DIR__ . "/events_pb.php";
 
 final class EventbusGit
 {

@@ -15,8 +15,10 @@
 
 namespace Grpcdc;
 
-require_once __DIR__ . "/events_pb.php";
-require_once __DIR__ . "/events_grpc_dc.php";
+// Composer may have already loaded the standalone EventBus client.
+if (!class_exists(\EventsGrpcDc\EventBusClient::class, false)) {
+    require_once __DIR__ . "/events_grpc_dc.php";
+}
 
 final class Eventbus
 {

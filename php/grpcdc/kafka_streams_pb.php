@@ -4,6 +4,17 @@
 
 namespace KafkaStreamsPb;
 
+function pbFieldEquals(mixed $a, mixed $b): bool
+{
+    if ($a === $b) return true;
+    if (is_object($a)) return is_object($b) && $a->equals($b);
+    if (!is_array($a) || !is_array($b) || count($a) !== count($b)) return false;
+    foreach ($a as $key => $value) {
+        if (!array_key_exists($key, $b) || !pbFieldEquals($value, $b[$key])) return false;
+    }
+    return true;
+}
+
 function pbVarintBytes(int $value): string
 {
     $out = "";
@@ -440,7 +451,7 @@ class Topology
             && $this->sourceTopic === $other->sourceTopic
             && $this->sinkTopic === $other->sinkTopic
             && $this->operators === $other->operators
-            && $this->steps === $other->steps
+            && pbFieldEquals($this->steps, $other->steps)
             && $this->processingGuarantee === $other->processingGuarantee
             && $this->tableTopic === $other->tableTopic
             && $this->cogroupSources === $other->cogroupSources
@@ -629,7 +640,7 @@ class CreateTopologyRequest
     public function equals(?object $other): bool
     {
         return $other instanceof CreateTopologyRequest
-            && $this->topology === $other->topology;
+            && pbFieldEquals($this->topology, $other->topology);
     }
 }
 
@@ -756,7 +767,7 @@ class ListTopologiesResponse
     public function equals(?object $other): bool
     {
         return $other instanceof ListTopologiesResponse
-            && $this->topologies === $other->topologies;
+            && pbFieldEquals($this->topologies, $other->topologies);
     }
 }
 
@@ -1303,7 +1314,7 @@ class FetchRangeResponse
     public function equals(?object $other): bool
     {
         return $other instanceof FetchRangeResponse
-            && $this->entries === $other->entries;
+            && pbFieldEquals($this->entries, $other->entries);
     }
 }
 
@@ -1425,7 +1436,7 @@ class FetchWindowRangeResponse
     public function equals(?object $other): bool
     {
         return $other instanceof FetchWindowRangeResponse
-            && $this->entries === $other->entries;
+            && pbFieldEquals($this->entries, $other->entries);
     }
 }
 

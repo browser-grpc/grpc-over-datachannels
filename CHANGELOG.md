@@ -3,7 +3,20 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
-## v0.56.0 — 2026-12-16
+## v0.56.1 — 2026-12-16
+
+- Generate large schemas such as Kafka with the Node protoc plugins without
+  exceeding the JavaScript argument limit.
+- Compare nested PHP messages by value after decoding, including repeated
+  fields and maps. Load the EventBus client and broker together through
+  Composer without redeclaring the generated classes.
+- Check all three PHP packages with Composer on PHP 8.1 and 8.5.
+- Run EventBus Java CI with the versioned GitHub Maven artifact when
+  Maven Central publication is deferred.
+- Set `TEST_RENDEZVOUS_IPV6` to a local IPv6 address to require successful
+  browser rendezvous calls in a dual-stack test environment.
+
+## v0.56.0 — 2026-12-16 (published to GitHub/npm/PyPI/GHCR/NuGet/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR)
 
 - [Expose a listener behind NAT](examples/relay/README.md) using paired UDP
   allocations on the optional Rust relay or a single-IP coturn server.

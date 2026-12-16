@@ -4,6 +4,17 @@
 
 namespace OrcaLoadReportPb;
 
+function pbFieldEquals(mixed $a, mixed $b): bool
+{
+    if ($a === $b) return true;
+    if (is_object($a)) return is_object($b) && $a->equals($b);
+    if (!is_array($a) || !is_array($b) || count($a) !== count($b)) return false;
+    foreach ($a as $key => $value) {
+        if (!array_key_exists($key, $b) || !pbFieldEquals($value, $b[$key])) return false;
+    }
+    return true;
+}
+
 function pbVarintBytes(int $value): string
 {
     $out = "";
@@ -229,8 +240,8 @@ class OrcaLoadReport
             && $this->cpuUtilization === $other->cpuUtilization
             && $this->memUtilization === $other->memUtilization
             && $this->rpsFractional === $other->rpsFractional
-            && $this->requestCost === $other->requestCost
-            && $this->utilization === $other->utilization;
+            && pbFieldEquals($this->requestCost, $other->requestCost)
+            && pbFieldEquals($this->utilization, $other->utilization);
     }
 }
 

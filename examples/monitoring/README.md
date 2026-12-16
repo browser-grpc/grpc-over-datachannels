@@ -53,7 +53,7 @@ once and put Go's bin directory on PATH. From any project run
 run the published module in one command.
 
 ```sh
-go run github.com/browser-grpc/grpc-over-datachannels/go/cmd/grpc-dc-monitor@v0.56.0 -- ./my-server
+go run github.com/browser-grpc/grpc-over-datachannels/go/cmd/grpc-dc-monitor@v0.56.1 -- ./my-server
 ```
 
 The supervisor passes arguments directly and supplies the dashboard URL

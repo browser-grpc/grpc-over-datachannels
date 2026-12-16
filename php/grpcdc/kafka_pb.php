@@ -4,6 +4,17 @@
 
 namespace KafkaPb;
 
+function pbFieldEquals(mixed $a, mixed $b): bool
+{
+    if ($a === $b) return true;
+    if (is_object($a)) return is_object($b) && $a->equals($b);
+    if (!is_array($a) || !is_array($b) || count($a) !== count($b)) return false;
+    foreach ($a as $key => $value) {
+        if (!array_key_exists($key, $b) || !pbFieldEquals($value, $b[$key])) return false;
+    }
+    return true;
+}
+
 function pbVarintBytes(int $value): string
 {
     $out = "";
@@ -314,7 +325,7 @@ class Record
         return $other instanceof Record
             && $this->key === $other->key
             && $this->value === $other->value
-            && $this->headers === $other->headers
+            && pbFieldEquals($this->headers, $other->headers)
             && $this->timestampMs === $other->timestampMs
             && $this->nullKey === $other->nullKey;
     }
@@ -416,7 +427,7 @@ class FetchedRecord
             && $this->timestampMs === $other->timestampMs
             && $this->key === $other->key
             && $this->value === $other->value
-            && $this->headers === $other->headers
+            && pbFieldEquals($this->headers, $other->headers)
             && $this->keyNull === $other->keyNull;
     }
 }
@@ -805,7 +816,7 @@ class TopicMetadata
             && $this->name === $other->name
             && $this->isInternal === $other->isInternal
             && $this->errorCode === $other->errorCode
-            && $this->partitions === $other->partitions;
+            && pbFieldEquals($this->partitions, $other->partitions);
     }
 }
 
@@ -892,10 +903,10 @@ class MetadataResponse
     {
         return $other instanceof MetadataResponse
             && $this->throttleTimeMs === $other->throttleTimeMs
-            && $this->brokers === $other->brokers
+            && pbFieldEquals($this->brokers, $other->brokers)
             && $this->clusterId === $other->clusterId
             && $this->controllerId === $other->controllerId
-            && $this->topics === $other->topics;
+            && pbFieldEquals($this->topics, $other->topics);
     }
 }
 
@@ -1331,7 +1342,7 @@ class ProduceRequest
         return $other instanceof ProduceRequest
             && $this->topic === $other->topic
             && $this->partition === $other->partition
-            && $this->records === $other->records
+            && pbFieldEquals($this->records, $other->records)
             && $this->acks === $other->acks
             && $this->timeoutMs === $other->timeoutMs
             && $this->compression === $other->compression
@@ -1615,7 +1626,7 @@ class ConsumeResponse
             && $this->partition === $other->partition
             && $this->highWatermark === $other->highWatermark
             && $this->errorCode === $other->errorCode
-            && $this->records === $other->records;
+            && pbFieldEquals($this->records, $other->records);
     }
 }
 
@@ -1803,9 +1814,9 @@ class GroupSubscribeResponse
     public function equals(?object $other): bool
     {
         return $other instanceof GroupSubscribeResponse
-            && $this->assignment === $other->assignment
-            && $this->batch === $other->batch
-            && $this->groupError === $other->groupError;
+            && pbFieldEquals($this->assignment, $other->assignment)
+            && pbFieldEquals($this->batch, $other->batch)
+            && pbFieldEquals($this->groupError, $other->groupError);
     }
 }
 
@@ -1872,7 +1883,7 @@ class Assignment
         return $other instanceof Assignment
             && $this->generationId === $other->generationId
             && $this->memberId === $other->memberId
-            && $this->partitions === $other->partitions;
+            && pbFieldEquals($this->partitions, $other->partitions);
     }
 }
 
@@ -1950,7 +1961,7 @@ class RecordBatch
             && $this->topic === $other->topic
             && $this->partition === $other->partition
             && $this->highWatermark === $other->highWatermark
-            && $this->records === $other->records;
+            && pbFieldEquals($this->records, $other->records);
     }
 }
 
@@ -2551,7 +2562,7 @@ class CreateTopicsRequest
     public function equals(?object $other): bool
     {
         return $other instanceof CreateTopicsRequest
-            && $this->topics === $other->topics
+            && pbFieldEquals($this->topics, $other->topics)
             && $this->timeoutMs === $other->timeoutMs
             && $this->validateOnly === $other->validateOnly;
     }
@@ -2656,7 +2667,7 @@ class CreateTopicsResponse
     public function equals(?object $other): bool
     {
         return $other instanceof CreateTopicsResponse
-            && $this->results === $other->results;
+            && pbFieldEquals($this->results, $other->results);
     }
 }
 
@@ -2761,7 +2772,7 @@ class DeleteTopicsResponse
     public function equals(?object $other): bool
     {
         return $other instanceof DeleteTopicsResponse
-            && $this->results === $other->results;
+            && pbFieldEquals($this->results, $other->results);
     }
 }
 
@@ -3096,7 +3107,7 @@ class DescribeConfigsResponse
     {
         return $other instanceof DescribeConfigsResponse
             && $this->errorCode === $other->errorCode
-            && $this->values === $other->values;
+            && pbFieldEquals($this->values, $other->values);
     }
 }
 
@@ -3173,7 +3184,7 @@ class AlterConfigsRequest
         return $other instanceof AlterConfigsRequest
             && $this->resourceType === $other->resourceType
             && $this->resourceName === $other->resourceName
-            && $this->entries === $other->entries
+            && pbFieldEquals($this->entries, $other->entries)
             && $this->validateOnly === $other->validateOnly;
     }
 }
@@ -3623,7 +3634,7 @@ class ListGroupsResponse
     {
         return $other instanceof ListGroupsResponse
             && $this->errorCode === $other->errorCode
-            && $this->groups === $other->groups;
+            && pbFieldEquals($this->groups, $other->groups);
     }
 }
 
@@ -3741,7 +3752,7 @@ class GroupMember
             && $this->memberId === $other->memberId
             && $this->clientId === $other->clientId
             && $this->clientHost === $other->clientHost
-            && $this->assignment === $other->assignment;
+            && pbFieldEquals($this->assignment, $other->assignment);
     }
 }
 
@@ -3832,7 +3843,7 @@ class DescribedGroup
             && $this->groupState === $other->groupState
             && $this->protocolType === $other->protocolType
             && $this->protocol === $other->protocol
-            && $this->members === $other->members;
+            && pbFieldEquals($this->members, $other->members);
     }
 }
 
@@ -3880,7 +3891,7 @@ class DescribeGroupsResponse
     public function equals(?object $other): bool
     {
         return $other instanceof DescribeGroupsResponse
-            && $this->groups === $other->groups;
+            && pbFieldEquals($this->groups, $other->groups);
     }
 }
 
@@ -4029,7 +4040,7 @@ class DeleteGroupsResponse
     public function equals(?object $other): bool
     {
         return $other instanceof DeleteGroupsResponse
-            && $this->results === $other->results;
+            && pbFieldEquals($this->results, $other->results);
     }
 }
 
@@ -4301,7 +4312,7 @@ class DescribeAclsRequest
     public function equals(?object $other): bool
     {
         return $other instanceof DescribeAclsRequest
-            && $this->filter === $other->filter;
+            && pbFieldEquals($this->filter, $other->filter);
     }
 }
 
@@ -4360,7 +4371,7 @@ class DescribeAclsResponse
     {
         return $other instanceof DescribeAclsResponse
             && $this->errorCode === $other->errorCode
-            && $this->acls === $other->acls;
+            && pbFieldEquals($this->acls, $other->acls);
     }
 }
 
@@ -4408,7 +4419,7 @@ class CreateAclsRequest
     public function equals(?object $other): bool
     {
         return $other instanceof CreateAclsRequest
-            && $this->acls === $other->acls;
+            && pbFieldEquals($this->acls, $other->acls);
     }
 }
 
@@ -4514,7 +4525,7 @@ class DeleteAclsRequest
     public function equals(?object $other): bool
     {
         return $other instanceof DeleteAclsRequest
-            && $this->filters === $other->filters;
+            && pbFieldEquals($this->filters, $other->filters);
     }
 }
 
@@ -4729,7 +4740,7 @@ class ListTransactionsResponse
     {
         return $other instanceof ListTransactionsResponse
             && $this->errorCode === $other->errorCode
-            && $this->transactions === $other->transactions;
+            && pbFieldEquals($this->transactions, $other->transactions);
     }
 }
 
@@ -4919,7 +4930,7 @@ class DescribeTransactionsResponse
     public function equals(?object $other): bool
     {
         return $other instanceof DescribeTransactionsResponse
-            && $this->transactions === $other->transactions;
+            && pbFieldEquals($this->transactions, $other->transactions);
     }
 }
 
@@ -5058,7 +5069,7 @@ class OpenShareGroupResponse
         return $other instanceof OpenShareGroupResponse
             && $this->sessionId === $other->sessionId
             && $this->errorCode === $other->errorCode
-            && $this->assignment === $other->assignment;
+            && pbFieldEquals($this->assignment, $other->assignment);
     }
 }
 
@@ -5252,7 +5263,7 @@ class SharePollRecord
             && $this->offset === $other->offset
             && $this->key === $other->key
             && $this->value === $other->value
-            && $this->headers === $other->headers
+            && pbFieldEquals($this->headers, $other->headers)
             && $this->timestampMs === $other->timestampMs
             && $this->deliveryCount === $other->deliveryCount
             && $this->nullKey === $other->nullKey;
@@ -5313,7 +5324,7 @@ class SharePollResponse
     public function equals(?object $other): bool
     {
         return $other instanceof SharePollResponse
-            && $this->records === $other->records
+            && pbFieldEquals($this->records, $other->records)
             && $this->errorCode === $other->errorCode;
     }
 }
@@ -5447,7 +5458,7 @@ class ShareAckRequest
     {
         return $other instanceof ShareAckRequest
             && $this->sessionId === $other->sessionId
-            && $this->entries === $other->entries;
+            && pbFieldEquals($this->entries, $other->entries);
     }
 }
 
@@ -5678,7 +5689,7 @@ class ShareGroupMember
             && $this->clientId === $other->clientId
             && $this->clientHost === $other->clientHost
             && $this->subscribedTopics === $other->subscribedTopics
-            && $this->assignment === $other->assignment;
+            && pbFieldEquals($this->assignment, $other->assignment);
     }
 }
 
@@ -5775,7 +5786,7 @@ class ShareGroupDescription
             && $this->state === $other->state
             && $this->groupEpoch === $other->groupEpoch
             && $this->assignmentEpoch === $other->assignmentEpoch
-            && $this->members === $other->members;
+            && pbFieldEquals($this->members, $other->members);
     }
 }
 
@@ -5879,7 +5890,7 @@ class DescribeShareGroupsResponse
     public function equals(?object $other): bool
     {
         return $other instanceof DescribeShareGroupsResponse
-            && $this->groups === $other->groups
+            && pbFieldEquals($this->groups, $other->groups)
             && $this->errorCode === $other->errorCode;
     }
 }

@@ -122,6 +122,18 @@ final class TestPbMessages
             $back = new Kitchen();
             $back->unmarshalDc($k->marshalDc());
             checkSame($back, $k);
+            if (!$back->equals($k) || !$k->equals($back)) {
+                fail("decoded nested values must compare equal");
+            }
+            foreach ([$back->nested, $back->manys[0], $back->byId[7]] as $child) {
+                $note = $child->note;
+                $child->note = "01";
+                if ($back->equals($k)) fail("changed nested value");
+                $child->note = $note;
+            }
+            $back->byId[7]->note = "1";
+            $k->byId[7]->note = "01";
+            if ($back->equals($k)) fail("numeric string comparison must be strict");
             if ((new Kitchen())->marshalDc() !== "") {
                 fail("empty");
             }
