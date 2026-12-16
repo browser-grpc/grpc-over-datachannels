@@ -490,3 +490,20 @@ fn turn_tls_wrong_name_rejected() {
     let offer = peer.create_offer();
     assert!(!offer.contains("typ relay"), "relay candidate despite bad cert name:\n{offer}");
 }
+
+#[test]
+fn tls_handshake_respects_allocation_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut cfg = TurnServerConfig::new(&listener.local_addr().unwrap().to_string(), USER, PASS);
+    cfg.transport = TurnTransport::Tls;
+    let server = std::thread::spawn(move || {
+        let (_silent, _) = listener.accept().unwrap();
+        std::thread::sleep(Duration::from_millis(1200));
+    });
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let start = Instant::now();
+    assert!(dc_webrtc::turn::allocate_turn(&socket, &cfg, Duration::from_millis(100)).is_err());
+    let elapsed = start.elapsed();
+    server.join().unwrap();
+    assert!(elapsed < Duration::from_millis(850), "TLS waited {elapsed:?}");
+}

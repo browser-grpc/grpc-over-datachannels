@@ -177,29 +177,22 @@ impl DirectDemux {
                     if buf.is_empty() {
                         continue;
                     }
-                    let routed = {
-                        let routes = reader.routes.lock().unwrap();
-                        match routes.get(&addr) {
-                            Some(tx) => match tx.send(buf.clone()) {
-                                Ok(()) => true,
-                                Err(_) => false,
-                            },
-                            None => false,
-                        }
-                    };
-                    if routed {
+                    // Match claim's lock order so the route cannot change
+                    // between lookup and enqueueing a pending datagram.
+                    let mut pending = reader.pending.lock().unwrap();
+                    if let Some(tx) = reader.routes.lock().unwrap().get(&addr) {
+                        let _ = tx.send(buf);
                         continue;
                     }
-                    // Unclaimed peer (or a dead route): drop a
-                    // stale route, then queue as pending.
-                    reader.routes.lock().unwrap().remove(&addr);
-                    let mut pending = reader.pending.lock().unwrap();
-                    let is_new = pending
-                        .0
-                        .get(&addr)
-                        .map_or(true, |q| q.is_empty())
-                        && !pending.1.contains(&addr);
-                    if is_new {
+                    if !pending.0.contains_key(&addr) {
+                        // Late data or shutdown records from a closed session
+                        // must not consume the next accept().
+                        use crate::proto_gen::{dtls_content, dtls_handshake};
+                        if buf.len() < 25 || buf[0] != dtls_content::HANDSHAKE
+                            || buf[3..5] != [0, 0] || buf[13] != dtls_handshake::CLIENT_HELLO
+                        {
+                            continue;
+                        }
                         pending.1.push_back(addr);
                     }
                     pending.0.entry(addr).or_default().push_back(buf);
@@ -254,6 +247,14 @@ struct DirectIo {
     demux: Arc<DirectDemux>,
     peer: SocketAddr,
     rx: Mutex<mpsc::Receiver<Vec<u8>>>,
+}
+
+impl Drop for DirectIo {
+    fn drop(&mut self) {
+        // The reader also checks this map to decide when a dropped
+        // listener has no remaining sessions and can release its socket.
+        self.demux.routes.lock().unwrap().remove(&self.peer);
+    }
 }
 
 impl DtlsIo for DirectIo {
@@ -363,6 +364,7 @@ pub fn direct_dial(addr: SocketAddr, certhash: &str, certificate: Certificate) -
 /// or receives a direct UDP packet to/from the listener, only
 /// to its TURN server, so NAT mapping behavior cannot break it.
 struct TurnDtlsIo {
+    _refresh: std::sync::mpsc::Sender<()>,
     socket: UdpSocket,
     client: crate::turn::TurnClient,
     remote: SocketAddr,
@@ -406,6 +408,7 @@ impl DtlsIo for TurnDtlsIo {
             let mut buf = vec![0u8; 65536];
             match self.socket.recv_from(&mut buf) {
                 Ok((n, src)) => {
+                    if src != self.client.server { continue; }
                     buf.truncate(n);
                     match crate::turn::unwrap_incoming(Some(&self.client), &buf, src) {
                         Some((data, peer)) if peer == self.remote => return Ok(Some(data)),
@@ -451,8 +454,8 @@ pub fn direct_dial_turn(
     }
     crate::turn::create_permissions(&socket, &client, &[addr], timeout);
     crate::turn::bind_channels(&socket, &mut client, &[addr], timeout);
-    crate::turn::spawn_refresher(socket.try_clone()?, client.clone(), vec![addr]);
     let io = TurnDtlsIo {
+        _refresh: crate::turn::direct_refresher(socket.try_clone()?, client.clone(), addr),
         socket,
         client,
         remote: addr,
@@ -494,5 +497,47 @@ pub fn direct_dial_multiaddr(multiaddr: &str, certificate: Certificate) -> io::R
 impl Drop for DirectListener {
     fn drop(&mut self) {
         self.demux.shutdown.store(true, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_record_does_not_create_another_pending_peer() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = socket.local_addr().unwrap();
+        let demux = DirectDemux::start(socket).unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut packet = [0u8; 25];
+        packet[0] = crate::proto_gen::dtls_content::APPLICATION_DATA;
+        peer.send_to(&packet, addr).unwrap();
+        packet[0] = crate::proto_gen::dtls_content::HANDSHAKE;
+        packet[13] = crate::proto_gen::dtls_handshake::CLIENT_HELLO;
+        peer.send_to(&packet, addr).unwrap();
+        let (src, rx) = demux.claim();
+        assert_eq!(rx.recv().unwrap(), packet);
+        demux.routes.lock().unwrap().remove(&src);
+        demux.shutdown.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn dropped_session_releases_route_and_listener_socket() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let demux = DirectDemux::start(socket).unwrap();
+        let peer = "127.0.0.1:1234".parse().unwrap();
+        let (tx, rx) = mpsc::channel();
+        demux.routes.lock().unwrap().insert(peer, tx);
+        demux.shutdown.store(true, Ordering::SeqCst);
+        drop(DirectIo { demux: demux.clone(), peer, rx: Mutex::new(rx) });
+        assert!(demux.routes.lock().unwrap().is_empty());
+        let weak = Arc::downgrade(&demux);
+        drop(demux);
+        for _ in 0..50 {
+            if weak.upgrade().is_none() { return; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("reader still holds the listening socket");
     }
 }

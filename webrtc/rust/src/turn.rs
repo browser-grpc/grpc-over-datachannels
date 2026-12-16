@@ -302,6 +302,10 @@ fn connect_stream(
             Ok((writer, Box::new(stream), shutdown))
         }
         TurnTransport::Tls => {
+            // connect_timeout only bounds the TCP connect. Bound stalled TLS
+            // reads and writes too, then restore blocking I/O for idle peers.
+            stream.set_read_timeout(Some(timeout))?;
+            stream.set_write_timeout(Some(timeout))?;
             let server_name = cfg
                 .server_name
                 .clone()
@@ -321,6 +325,8 @@ fn connect_stream(
                 let _ = shutdown.shutdown(Shutdown::Both);
                 e
             })?;
+            shutdown.set_read_timeout(None)?;
+            shutdown.set_write_timeout(None)?;
             Ok((
                 StreamWriter::Tls(Arc::new(Mutex::new(write_half))),
                 Box::new(read_half),
@@ -368,7 +374,11 @@ pub fn turn_request(
     socket.set_read_timeout(Some(Duration::from_millis(50)))?;
     let mut buf = vec![0u8; 65536];
     let result = loop {
+        if Instant::now() >= deadline {
+            break Err(bad("turn: timed out waiting for response"));
+        }
         match socket.recv_from(&mut buf) {
+            Ok((_, src)) if src != client.server => continue,
             Ok((n, _src)) => {
                 if let Some(resp) = Message::decode(&buf[..n]) {
                     if resp.transaction_id == msg.transaction_id {
@@ -500,7 +510,7 @@ pub fn allocate_turn(
     Ok(client)
 }
 
-fn build_create_permission(client: &TurnClient, peers: &[SocketAddr]) -> Option<Message> {
+pub(crate) fn build_create_permission(client: &TurnClient, peers: &[SocketAddr]) -> Option<Message> {
     let mut msg = Message::new(stun_msg::CREATE_PERMISSION_REQUEST);
     let tid = msg.transaction_id;
     let mut seen = std::collections::HashSet::new();
@@ -632,7 +642,7 @@ pub fn unwrap_channel_data(msg: &[u8]) -> Option<(u16, Vec<u8>)> {
     Some((u16::from_be_bytes(msg[0..2].try_into().ok()?), msg[4..4 + length].to_vec()))
 }
 
-fn build_refresh(client: &TurnClient) -> Message {
+pub(crate) fn build_refresh(client: &TurnClient) -> Message {
     let mut msg = Message::new(stun_msg::REFRESH_REQUEST);
     msg.attrs.push((stun_attr::LIFETIME, 600u32.to_be_bytes().to_vec()));
     msg.attrs.push((stun_attr::USERNAME, client.username.clone().into_bytes()));
@@ -647,21 +657,66 @@ fn build_refresh(client: &TurnClient) -> Message {
 /// best-effort, for the life of the peer — the thread exits
 /// after repeated send failures (e.g. socket teardown).
 pub fn spawn_refresher(socket: UdpSocket, client: TurnClient, peers: Vec<SocketAddr>) {
-    let interval = refresh_interval(&client);
+    run_refresher(socket, client, peers, None)
+}
+
+// A Direct endpoint owns its allocation. Stop immediately when the
+// endpoint is dropped, including failed DTLS handshakes.
+pub(crate) fn direct_refresher(
+    socket: UdpSocket,
+    client: TurnClient,
+    peer: SocketAddr,
+) -> std::sync::mpsc::Sender<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    run_refresher(socket, client, vec![peer], Some(rx));
+    tx
+}
+
+fn run_refresher(
+    socket: UdpSocket,
+    client: TurnClient,
+    peers: Vec<SocketAddr>,
+    stop: Option<std::sync::mpsc::Receiver<()>>,
+) {
+    let interval = if stop.is_some() {
+        (client.lifetime / 2).min(Duration::from_secs(15))
+    } else {
+        refresh_interval(&client)
+    };
     std::thread::spawn(move || {
         let mut failures = 0;
         loop {
-            std::thread::sleep(interval);
+            if let Some(rx) = &stop {
+                if !matches!(
+                    rx.recv_timeout(interval),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    let mut release = build_refresh(&client);
+                    release.attrs.retain(|(ty, _)| *ty != stun_attr::LIFETIME);
+                    release.attrs.push((stun_attr::LIFETIME, vec![0; 4]));
+                    let _ =
+                        send_to_server(&socket, &client, &release.encode(Some(&client.key)), false);
+                    return;
+                }
+            } else {
+                std::thread::sleep(interval);
+            }
             let mut ok = true;
             if let Some(msg) = build_create_permission(&client, &peers) {
-                ok = send_to_server(&socket, &client, &msg.encode(Some(&client.key)), false).is_ok() && ok;
+                ok = send_to_server(&socket, &client, &msg.encode(Some(&client.key)), false)
+                    .is_ok()
+                    && ok;
             }
             for (peer, channel) in &client.bindings {
                 let bind = build_channel_bind(&client, *channel, peer);
-                ok = send_to_server(&socket, &client, &bind.encode(Some(&client.key)), false).is_ok() && ok;
+                ok = send_to_server(&socket, &client, &bind.encode(Some(&client.key)), false)
+                    .is_ok()
+                    && ok;
             }
             let refresh = build_refresh(&client);
-            ok = send_to_server(&socket, &client, &refresh.encode(Some(&client.key)), false).is_ok() && ok;
+            ok = send_to_server(&socket, &client, &refresh.encode(Some(&client.key)), false)
+                .is_ok()
+                && ok;
             failures = if ok { 0 } else { failures + 1 };
             if failures >= 5 {
                 return;

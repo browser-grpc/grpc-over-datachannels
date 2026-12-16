@@ -55,6 +55,8 @@ pub mod tls12;
 pub mod trace;
 #[cfg(feature = "std")]
 pub mod turn;
+#[cfg(feature = "std")]
+pub mod relay;
 pub mod x509;
 
 pub fn sha256_hex_label() -> &'static str {

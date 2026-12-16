@@ -18,6 +18,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`bdd_sidecar_test.go`](bdd_sidecar_test.go) — BDD scenario suite (generated)
 - [`bdd_test.go`](bdd_test.go) — BDD scenario suite (generated)
 - [`cancellation_test.go`](cancellation_test.go) — Generated suite/example
+- [`main_test.go`](cmd/grpc-dc-monitor/main_test.go) — Generated suite/example
 - [`codec_test.go`](codec_test.go) — Wire codec vectors
 - [`connectmux_parity_test.go`](connect/connectmux_parity_test.go) — Generated suite/example
 - [`connectmux_test.go`](connect/connectmux_test.go) — Generated suite/example

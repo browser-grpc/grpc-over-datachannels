@@ -100,7 +100,10 @@ async function runStack(stackName, bin) {
   async function runBrowser(name, engine, stackName) {
     const launchOptions = { args: ["--no-sandbox", "--disable-dev-shm-usage"] };
     if (name === "firefox") {
-      launchOptions.firefoxUserPrefs = { "media.peerconnection.ice.obfuscate_host_addresses": false };
+      launchOptions.firefoxUserPrefs = {
+        "media.peerconnection.ice.loopback": true,
+        "media.peerconnection.ice.obfuscate_host_addresses": false,
+      };
     }
     if (name === "webkit") delete launchOptions.args;
     const browser = await engine.launch(launchOptions);

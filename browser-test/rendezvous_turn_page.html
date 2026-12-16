@@ -12,10 +12,10 @@ import { EchoClient } from "/js/examples/echo_grpc_dc.js";
 // TURN allocation; the listener itself has no TURN awareness
 // (it answers checks arriving from the relay's transport
 // address like any other dialer's).
-window.__runRendezvousTurn = async () => {
+window.__runRendezvousTurn = async (options) => {
   const descriptor = await (await fetch("/rendezvous.json")).json();
   const turn = new URLSearchParams(location.search).get("turn");
-  const channel = await rendezvousChannel(descriptor, {
+  const channel = await rendezvousChannel(descriptor, options ?? {
     iceServers: [{ urls: `turn:${turn}`, username: "dcuser", credential: "dcpass" }],
     iceTransportPolicy: "relay",
   });
@@ -34,6 +34,7 @@ window.__runRendezvousTurn = async () => {
     const client = new EchoClient(channel);
     const unary = await client.unary(new EchoRequest({ message: "hello-turn", count: 0 }));
     return {
+      route: channel.route,
       unary: unary.message,
       localType: pair ? byId[pair.local]?.candidateType : null,
       remoteType: pair ? byId[pair.remote]?.candidateType : null,

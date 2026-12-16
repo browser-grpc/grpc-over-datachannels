@@ -5,13 +5,65 @@ an in-memory Python Echo service. Every seventeenth unary call fails on
 purpose. Shut down the demo with Ctrl+C.
 
 ```sh
-python3 examples/monitoring/echo.py | (cd go && go run ./cmd/grpc-dc-monitor)
+(cd go && go run ./cmd/grpc-dc-monitor -- python3 ../examples/monitoring/echo.py)
 ```
 
 Open [the local dashboard](http://127.0.0.1:9090/). To choose a free port,
 add `-listen 127.0.0.1:0` and use the URL printed to stderr. The sidecar
 reads a dedicated stream on stdin and exits on EOF. Keep logs and stdio RPC
 traffic on separate streams.
+
+## Call Echo from a browser
+
+In a public checkout, with Node 22+ and Go 1.26+, run
+
+```sh
+(cd go && go run ./cmd/grpc-dc-monitor -listen 127.0.0.1:0 -- node ../examples/monitoring/browser.mjs)
+```
+
+Open the **Echo client** URL in Chromium, click **Connect**, then open the
+server dashboard from the page. Both HTTP listeners and the UDP listener
+use loopback. This demo needs a browser on the same machine. Some browsers
+exclude loopback candidates. Disconnect to stop calls and release the peer.
+
+The client dials a real WebRTC data channel from a local descriptor. Only
+the selected ICE pair's RTT and state are reported back over HTTP. The
+server counts each completed handler independently. Compare the latest
+browser RTT with the per-method p95 in the dashboard. The packet loss
+figure measures deliberate drops of outbound DTLS application packets
+when the delay and drop checkbox is enabled. That setting affects all
+clients of this demo. Changing it resets the loss counters. It does not
+estimate loss elsewhere on a network.
+The demo reports UDP byte counts, leaves retransmissions unavailable and
+uses the most recent browser sample when multiple peers are connected.
+
+## Launch your own server
+
+Use Go 1.26 or newer. From a checkout, one command builds the dashboard,
+starts your server, and imports its events. Replace the example program
+with your own executable and arguments.
+
+```sh
+(cd go && go run ./cmd/grpc-dc-monitor -listen 127.0.0.1:0 -- python3 ../examples/monitoring/echo.py)
+```
+
+For a reusable installation, run `(cd go && go install ./cmd/grpc-dc-monitor)`
+once and put Go's bin directory on PATH. From any project run
+`grpc-dc-monitor -- ./my-server`. Without a checkout, Go can download and
+run the published module in one command.
+
+```sh
+go run github.com/browser-grpc/grpc-over-datachannels/go/cmd/grpc-dc-monitor@v0.56.0 -- ./my-server
+```
+
+The supervisor passes arguments directly and supplies the dashboard URL
+in `GRPC_DC_MONITOR_URL`. It inherits stdin, shares stderr for logs, and
+reserves the child's stdout for the event protocol. Enable the matching
+[adapter](#sidecar-adapters) in the server first. A server using stdout for
+RPCs or logs needs a separate event pipe into `grpc-dc-monitor` without
+command arguments. A malformed event stops the supervised process and
+returns an error without printing the line. The monitor exits when the
+server exits. A server failure also fails the launcher.
 
 ## Embedded Go server
 
@@ -112,7 +164,8 @@ peer -
 - `end` can append a 32-hex-digit trace ID and 16-hex-digit span ID for a sampled span.
 - `bytes` adds sent and received frame byte counts.
 - `transport` replaces the direct and relayed peer counts, cumulative retransmissions,
-  RTT in microseconds and loss in basis points. The example reports 12.5 ms and 0.25%.
+  RTT in microseconds and loss in basis points. Use `-` for unavailable
+  retransmissions or RTT. `transport clear` removes a stale snapshot. The example reports 12.5 ms and 0.25%.
 - `nat` replaces the observed mapping count, probe count, timeout count and
   inconsistent-mapping flag. Only the host knows these values.
 
@@ -130,3 +183,27 @@ if let Some(s) = listener.discovery() {
                  s.timeouts, u8::from(s.inconsistent)));
 }
 ```
+
+## Stress and recovery test
+
+Install the browser dependencies once with
+`(cd browser-test && npm ci && npx playwright install chromium)`.
+The quick version runs in the browser suite. For a longer local run, use
+
+```sh
+DC_SOAK_SECONDS=120 DC_SOAK_PEERS=8 DC_SOAK_ROUNDS=25 \
+  node --expose-gc browser-test/monitoring_webrtc.test.mjs
+```
+
+The test holds eight data channels open for two minutes, then reconnects
+eight clients at a time for 25 rounds. It verifies a distinct payload on
+each call, checks handler counts and peer cleanup, enables the same delay
+and drop profile as the demo, and verifies recovery on a clean link.
+The impairment applies only to this test's UDP socket.
+
+After a warm-up and again after recovery, the test requests garbage
+collection and measures Node heap plus external memory and Chromium's
+JavaScript heap. Growth of 32 MiB or more in either sample fails the
+test. Adjust `DC_SOAK_MEMORY_MB` for a different budget. This check catches
+large retention regressions. It does not measure browser native allocations,
+prove the absence of leaks or model a WAN.

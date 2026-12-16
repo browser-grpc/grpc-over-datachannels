@@ -35,12 +35,19 @@ type Transport struct {
 	RTTMS, LossPercent           float64
 }
 
+type Relay struct {
+	Allocations, Limit, BytesPerSecond, PerAllocationLimit, Denied, LatencyUS uint64
+	State                                                                     string
+}
+
 type NAT struct {
 	Mappings, Refreshes, Timeouts uint64
 	Inconsistent                  bool
 }
 
 type Snapshot struct {
+	Relay                                                             *Relay
+	RTTUnknown, RetransmitsUnknown                                    bool
 	ICE                                                               string
 	Ready                                                             bool
 	UptimeMS                                                          int64
@@ -70,6 +77,7 @@ func (m *Monitor) SetTransport(t Transport) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stats.Transport = &t
+	m.stats.RTTUnknown, m.stats.RetransmitsUnknown = false, false
 }
 
 // SetICE accepts only known connection states. Never export arbitrary labels.
@@ -173,6 +181,10 @@ func (m *Monitor) Snapshot() Snapshot {
 	if out.Transport != nil {
 		t := *out.Transport
 		out.Transport = &t
+	}
+	if out.Relay != nil {
+		r := *out.Relay
+		out.Relay = &r
 	}
 	if out.NAT != nil {
 		n := *out.NAT

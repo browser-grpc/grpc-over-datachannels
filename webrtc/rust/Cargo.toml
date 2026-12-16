@@ -15,3 +15,8 @@ default = ["std"]
 std = []
 
 [dependencies]
+
+[[bin]]
+name = "dc-relay"
+path = "src/bin/dc-relay.rs"
+required-features = ["std"]

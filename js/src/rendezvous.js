@@ -20,7 +20,7 @@ function waitRendezvousChannelOpen(dc, timeoutMs) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       cleanup();
-      reject(new Error("rendezvous: data channel did not open"));
+      reject(Object.assign(new Error("rendezvous: data channel did not open"), {routeFailure: "timeout"}));
     }, timeoutMs);
     function cleanup() {
       clearTimeout(timer);
@@ -33,7 +33,7 @@ function waitRendezvousChannelOpen(dc, timeoutMs) {
     }
     function onError() {
       cleanup();
-      reject(new Error("rendezvous: data channel error"));
+      reject(Object.assign(new Error("rendezvous: data channel error"), {routeFailure: "failed"}));
     }
     dc.addEventListener("open", onOpen);
     dc.addEventListener("error", onError);
@@ -261,6 +261,37 @@ export async function fetchRendezvousDescriptor(url, options = {}) {
  * candidate against the listener's published address.
  */
 export async function rendezvousChannel(descriptor, options = {}) {
+  const { mode, relay, directTimeoutMs = 3000 } = options;
+  if (mode == null) return dialRendezvous(descriptor, options);
+  if (!["direct", "auto", "relay"].includes(mode)) throw new TypeError("invalid route mode");
+  const start = performance.now();
+  const report = (channel, route, reason) => {
+    channel.route = { route, reason, setupMs: performance.now() - start };
+    return channel;
+  };
+  let reason = "forced";
+  if (mode !== "relay") {
+    try {
+      const direct = await dialRendezvous(descriptor, {
+        ...options, iceServers: [], iceTransportPolicy: "all",
+        timeoutMs: mode === "auto" ? directTimeoutMs : options.timeoutMs,
+      });
+      return report(direct, "direct", "connected");
+    } catch (error) {
+      if (mode !== "auto" || !error.routeFailure) throw error;
+      reason = error.routeFailure;
+    }
+  }
+  if (!relay?.iceServers?.length) throw new TypeError("relay requires TURN iceServers");
+  const {host, port, iceServers} = relay;
+  const alternate = { ...descriptor, host, port, candidates: [{host, port, type: "relay"}] };
+  const channel = await dialRendezvous(alternate, {
+    ...options, iceServers, iceTransportPolicy: "relay",
+  });
+  return report(channel, "relay", reason);
+}
+
+async function dialRendezvous(descriptor, options) {
   const pc = new RTCPeerConnection({
     iceServers: options.iceServers,
     iceTransportPolicy: options.iceTransportPolicy,

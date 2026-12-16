@@ -3,7 +3,29 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
-## v0.54.0 — 2026-12-15
+## v0.56.0 — 2026-12-16
+
+- [Expose a listener behind NAT](examples/relay/README.md) using paired UDP
+  allocations on the optional Rust relay or a single-IP coturn server.
+- Enable direct-to-relay fallback for browser rendezvous and the shared
+  native sidecar. Monitor allocation usage, traffic, latency and fallback
+  reasons on the local dashboard.
+- Direct connections now release closed routes and idle TCP readers.
+  Failed TURN setup releases listener allocations. Incomplete TURN
+  arguments return an error before the sidecar listens.
+- Launch a monitored process with `grpc-dc-monitor -- ./my-server`. The
+  same event stream works with the opt-in hooks in all 16 server runtimes.
+- [Run Echo in Chromium](examples/monitoring/README.md#call-echo-from-a-browser)
+  to compare ICE round-trip time with handler latency. The demo can delay
+  and drop local UDP packets. The dashboard distinguishes missing RTT
+  and retransmission samples from measured zeros.
+- The browser suite checks sustained calls, reconnect bursts, recovery
+  from packet loss, and retained memory after disconnect.
+- Registry publishing tracks individual workflow runs, retries selected
+  transient failures and can defer Central when fewer than three monthly
+  release slots remain.
+
+## v0.54.0 — 2026-12-15 (published to GitHub/npm/PyPI/GHCR/NuGet/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR)
 
 - All 16 server runtimes now support opt-in handler monitoring. Go can host
   the loopback dashboard directly. Other hosts can use the same dashboard,
@@ -11,6 +33,11 @@ curated release tags on `master`; dates are the tag dates.
 - Rust rendezvous listeners can discover and refresh STUN mappings before
   the first dial. Browser clients accept multi-candidate descriptors. The
   existing single-host form still works.
+
+Maven Central has `grpc-dc` and `kafka-grpc` 0.54.0. The namespace hit
+its monthly limit before `eventbus-grpc` could publish. For EventBus,
+add `https://browser-grpc.github.io/grpc-over-datachannels/maven/` as a Maven
+repository and use [io.github.browser-grpc:eventbus-grpc:0.54.0](https://browser-grpc.github.io/grpc-over-datachannels/maven/io/github/browser-grpc/eventbus-grpc/0.54.0/eventbus-grpc-0.54.0.pom).
 
 ## v0.53.0 — 2026-12-15 (published to GitHub/npm/PyPI/GHCR/NuGet/Maven Central/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR)
 

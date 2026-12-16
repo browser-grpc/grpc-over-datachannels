@@ -85,6 +85,7 @@ Stack suites run via `make test-webrtc-go`, `make test-webrtc-js`, `make test-we
 - [`peer_resumption.rs`](rust/tests/peer_resumption.rs) — Generated suite/example
 - [`peer_trace.rs`](rust/tests/peer_trace.rs) — Tracing: traceparent propagation, span observers, nested calls
 - [`platform_harness.rs`](rust/tests/platform_harness.rs) — Generated suite/example
+- [`relay.rs`](rust/tests/relay.rs) — Generated suite/example
 - [`rendezvous.rs`](rust/tests/rendezvous.rs) — Generated suite/example
 - [`restart.rs`](rust/tests/restart.rs) — Generated suite/example
 - [`sctp.rs`](rust/tests/sctp.rs) — Generated suite/example

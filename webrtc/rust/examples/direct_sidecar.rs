@@ -11,7 +11,7 @@
 //!
 //! Client shape (this side dials the Direct listener):
 //!   direct_sidecar dial --multiaddr /ip4/.../webrtc-direct/certhash/f... \
-//!       --tcp 127.0.0.1:50051 [--turn host:port user pass]
+//!       --tcp 127.0.0.1:50051 [--turn host:port --turn-user USER --turn-pass PASS]
 //! The language client connects to 127.0.0.1:50051.
 //!
 //! Server shape (this side is the Direct listener):
@@ -43,6 +43,7 @@ use dc_webrtc::mux::PeerMux;
 use dc_webrtc::peer::{PeerConfig, RestartHandle};
 use dc_webrtc::rendezvous::{RendezvousListener, RendezvousOptions};
 use dc_webrtc::turn::TurnServerConfig;
+use dc_webrtc::relay::{self, Mode};
 use dc_webrtc::x509::Certificate;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -56,40 +57,64 @@ fn arg(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
 }
 
+// An incomplete explicit TURN configuration must never select a direct dial.
+fn legacy_turn(args: &[String]) -> io::Result<Option<TurnServerConfig>> {
+    let flags = ["--turn", "--turn-user", "--turn-pass"];
+    if !args.iter().any(|s| flags.contains(&s.as_str())) {
+        return Ok(None);
+    }
+    let required = |name| {
+        arg(args, name)
+            .filter(|value| !value.is_empty()
+                && !flags.contains(&value.as_str())
+                && !matches!(value.as_str(), "--tcp" | "--multiaddr"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
+                "supply --turn, --turn-user and --turn-pass together"))
+    };
+    Ok(Some(TurnServerConfig::new(
+        &required("--turn")?,
+        &required("--turn-user")?,
+        &required("--turn-pass")?,
+    )))
+}
+
 fn bridge(endpoint: Arc<DcEndpoint>, channel: ChannelHandle, tcp: TcpStream) -> io::Result<()> {
     let stream_id = channel.stream;
     let mut reader = tcp.try_clone()?;
     let mut writer = tcp;
     let chan = channel.clone();
-    let tcp_to_dc = std::thread::spawn(move || loop {
+    let shutdown = endpoint.shutdown_handle();
+    let tcp_to_dc = std::thread::spawn(move || {
         let mut len_buf = [0u8; 4];
-        if reader.read_exact(&mut len_buf).is_err() {
-            break;
+        while reader.read_exact(&mut len_buf).is_ok() {
+            let len = u32::from_be_bytes(len_buf) as usize;
+            let mut payload = vec![0u8; len];
+            if reader.read_exact(&mut payload).is_err() || chan.send_binary(&payload).is_err() {
+                break;
+            }
         }
-        let len = u32::from_be_bytes(len_buf) as usize;
-        let mut payload = vec![0u8; len];
-        if reader.read_exact(&mut payload).is_err() || chan.send_binary(&payload).is_err() {
-            break;
-        }
+        shutdown.shutdown();
     });
-    loop {
-        match endpoint.recv_event_timeout(Duration::from_millis(200)) {
-            Some(EndpointEvent::Message { stream, data, .. }) if stream == stream_id => {
-                writer.write_all(&(data.len() as u32).to_be_bytes())?;
-                writer.write_all(&data)?;
-                writer.flush()?;
-            }
-            Some(EndpointEvent::ChannelClosed { stream }) if stream == stream_id => break,
-            Some(_) => {}
-            None => {
-                if tcp_to_dc.is_finished() {
-                    break;
+    let result = (|| {
+        while let Some(event) = endpoint.recv_event() {
+            match event {
+                EndpointEvent::Message { stream, data, .. } if stream == stream_id => {
+                    writer.write_all(&(data.len() as u32).to_be_bytes())?;
+                    writer.write_all(&data)?;
+                    writer.flush()?;
                 }
+                EndpointEvent::ChannelClosed { stream } if stream == stream_id => break,
+                _ => {}
             }
         }
-    }
+        Ok(())
+    })();
+    // A cloned TCP handle keeps the connection alive. Wake the reader
+    // even when the channel closes first or a write failed.
+    let _ = writer.shutdown(std::net::Shutdown::Both);
     endpoint.shutdown();
-    Ok(())
+    let _ = tcp_to_dc.join();
+    result
 }
 
 fn wait_channel(endpoint: &DcEndpoint) -> io::Result<ChannelHandle> {
@@ -98,6 +123,7 @@ fn wait_channel(endpoint: &DcEndpoint) -> io::Result<ChannelHandle> {
         match endpoint.recv_event_timeout(Duration::from_millis(200)) {
             Some(EndpointEvent::ChannelOpened { channel }) => return Ok(channel),
             Some(_) => continue,
+            None if !endpoint.is_alive() => return Err(io::Error::new(io::ErrorKind::BrokenPipe, "endpoint closed")),
             None => continue,
         }
     }
@@ -346,6 +372,76 @@ fn signal_handle(
     });
 }
 
+// Every framed language uses this same generated relay policy.
+fn publish(line: String) {
+    if std::env::var_os("GRPC_DC_MONITOR_URL").is_some() {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
+}
+
+fn expose(mut addr: SocketAddr) -> io::Result<()> {
+    if relay::mode()? == Mode::Direct {
+        return Ok(());
+    }
+    relay::credentials()?;
+    if addr.ip().is_unspecified() {
+        addr.set_ip(if addr.is_ipv4() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            std::net::Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    if !addr.ip().is_loopback() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "bind loopback or wildcard for relay exposure",
+        ));
+    }
+    std::thread::spawn(move || {
+        if let Err(e) = relay::supervise(addr) {
+            eprintln!("relay listener failed: {e}");
+        }
+    });
+    Ok(())
+}
+
+fn dial(addr: &str, legacy: Option<&TurnServerConfig>, mode: Mode) -> io::Result<DcEndpoint> {
+    let cert = Certificate::generate_self_signed("grpc-dc-sidecar");
+    if let Some(cfg) = legacy {
+        return direct_dial_turn_multiaddr(addr, cert, cfg);
+    }
+    let start = std::time::Instant::now();
+    let reason = match mode {
+        Mode::Direct => return direct_dial_multiaddr(addr, cert),
+        Mode::Auto => match direct_dial_multiaddr(addr, cert.clone()) {
+            Ok(endpoint) => {
+                if std::env::var_os("GRPC_DC_MONITOR_URL").is_some() {
+                    println!("relay 0 0 0 0 0 {} direct", start.elapsed().as_micros());
+                }
+                return Ok(endpoint);
+            }
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => return Err(e),
+            Err(e) if e.to_string().contains("timed out") => "timeout",
+            Err(_) => "failed",
+        },
+        Mode::Relay => "forced",
+    };
+    let (server, user, pass) = relay::credentials()?;
+    let (_, pin) = addr
+        .rsplit_once("/certhash/")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing certhash"))?;
+    let alternate = dc_webrtc::direct::direct_multiaddr(relay::endpoint()?, pin);
+    let cfg = TurnServerConfig::new(&server.to_string(), &user, &pass);
+    let endpoint = direct_dial_turn_multiaddr(&alternate, cert, &cfg)?;
+    if std::env::var_os("GRPC_DC_MONITOR_URL").is_some() {
+        println!("relay 0 0 0 0 0 {} {reason}", start.elapsed().as_micros());
+    }
+    eprintln!("relay route: {reason}");
+    Ok(endpoint)
+}
+
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let mode = args.get(1).map(|s| s.as_str()).unwrap_or("");
@@ -356,13 +452,16 @@ fn main() -> io::Result<()> {
                 .expect("--tcp required")
                 .parse()
                 .expect("bad --tcp address");
-            let turn = match (arg(&args, "--turn"), arg(&args, "--turn-user"), arg(&args, "--turn-pass")) {
-                (Some(addr), Some(user), Some(pass)) => Some(TurnServerConfig::new(&addr, &user, &pass)),
-                _ => None,
-            };
+            let turn = legacy_turn(&args)?;
             let listener = TcpListener::bind(tcp_addr)?;
-            println!("TCP {}", listener.local_addr()?);
-            use std::io::BufRead;
+            let policy = relay::mode()?;
+            if policy != Mode::Direct {
+                if turn.is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "choose --turn or paired relay")); }
+                relay::credentials()?;
+                relay::endpoint()?;
+            }
+            publish(format!("TCP {}", listener.local_addr()?));
+            if std::env::var_os("GRPC_DC_MONITOR_URL").is_some() { println!("ready 1"); }
             let _ = io::stdout().flush();
             // One thread per language connection: each dials its
             // own Direct session, so several language clients can
@@ -372,11 +471,10 @@ fn main() -> io::Result<()> {
                 let multiaddr = multiaddr.clone();
                 let turn = turn.clone();
                 std::thread::spawn(move || {
-                    let cert = Certificate::generate_self_signed("grpc-dc-sidecar");
-                    let endpoint = match &turn {
-                        Some(cfg) => direct_dial_turn_multiaddr(&multiaddr, cert, cfg)?,
-                        None => direct_dial_multiaddr(&multiaddr, cert)?,
-                    };
+                    let endpoint = dial(&multiaddr, turn.as_ref(), policy).map_err(|err| {
+                        eprintln!("Direct dial failed: {err}");
+                        err
+                    })?;
                     let endpoint = Arc::new(endpoint);
                     let channel = endpoint
                         .open_channel(ChannelParams { label: "grpc".into(), ..Default::default() })?;
@@ -396,13 +494,20 @@ fn main() -> io::Result<()> {
                 .parse()
                 .expect("bad --tcp address");
             let listener = DirectListener::bind(udp_addr, Certificate::generate_self_signed("grpc-dc"))?;
-            println!("MULTIADDR {}", listener.multiaddr());
+            publish(format!("MULTIADDR {}", listener.multiaddr()));
+            expose(listener.local_addr())?;
             io::stdout().flush()?;
             // One thread per accepted Direct connection: each
             // gets its own TCP connection to the language server,
             // so concurrent dialers are served concurrently.
             loop {
-                let endpoint = Arc::new(listener.accept()?);
+                let endpoint = match listener.accept() {
+                    Ok(endpoint) => Arc::new(endpoint),
+                    Err(err) => {
+                        eprintln!("Direct handshake failed: {err}");
+                        continue;
+                    }
+                };
                 std::thread::spawn(move || {
                     let channel = wait_channel(&endpoint)?;
                     let tcp = TcpStream::connect(lang_addr)?;
@@ -480,7 +585,8 @@ fn main() -> io::Result<()> {
                     ..Default::default()
                 },
             )?;
-            println!("RENDEZVOUS {}", listener.descriptor(&host).to_json());
+            publish(format!("RENDEZVOUS {}", listener.descriptor(&host).to_json()));
+            expose(listener.local_addr())?;
             io::stdout().flush()?;
             loop {
                 std::thread::sleep(Duration::from_secs(3600));
@@ -493,5 +599,46 @@ fn main() -> io::Result<()> {
             eprintln!("       direct_sidecar rendezvous --udp A --tcp A [--host IP] [--ufrag U --pwd P]");
             std::process::exit(2);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_flags_are_all_or_none() {
+        let parse = |args: &str| {
+            legacy_turn(&args.split_whitespace().map(String::from).collect::<Vec<_>>())
+        };
+        assert!(parse("dial --tcp 127.0.0.1:0").unwrap().is_none());
+        assert!(parse("dial --turn localhost:3478").is_err());
+        assert!(parse("dial --turn localhost:3478 --turn-user --turn-pass secret").is_err());
+        assert!(parse("dial --turn localhost:3478 --turn-user user --turn-pass --secret")
+            .unwrap().is_some());
+    }
+
+    #[test]
+    fn closing_channel_unblocks_idle_tcp_reader() {
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut local = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+        let (socket, _) = tcp.accept().unwrap();
+        let listener = DirectListener::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            Certificate::generate_self_signed("test"),
+        ).unwrap();
+        let addr = listener.multiaddr();
+        let server = std::thread::spawn(move || {
+            let endpoint = Arc::new(listener.accept().unwrap());
+            let channel = wait_channel(&endpoint).unwrap();
+            endpoint.shutdown();
+            bridge(endpoint, channel, socket).unwrap();
+        });
+        let client = direct_dial_multiaddr(&addr, Certificate::generate_self_signed("client")).unwrap();
+        client.open_channel(ChannelParams { label: "grpc".into(), ..Default::default() }).unwrap();
+        server.join().unwrap();
+        local.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        assert_eq!(local.read(&mut [0; 1]).unwrap(), 0);
+        client.shutdown();
     }
 }

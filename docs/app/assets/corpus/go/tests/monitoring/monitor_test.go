@@ -130,3 +130,58 @@ func TestDisabledRoutes(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestMissingTransportMeasurements(t *testing.T) {
+	m := New()
+	for _, line := range []string{"transport 1 0 - - 20", "transport 1 0 0 0 0", "transport clear"} {
+		if err := m.Consume(strings.NewReader(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		metrics(&out, m.Snapshot())
+		known := line == "transport 1 0 0 0 0"
+		for _, key := range []string{"grpc_dc_rtt_seconds", "grpc_dc_retransmits_total"} {
+			if strings.Contains(out.String(), key) != known {
+				t.Fatalf("%s: %s", line, out.String())
+			}
+		}
+		if strings.Contains(out.String(), "grpc_dc_loss_percent") != (line != "transport clear") {
+			t.Fatal(line)
+		}
+	}
+	for _, bad := range []string{"transport - 0 0 0 0", "transport 1 0 0 0 -", "transport clear 1"} {
+		if err := m.Consume(strings.NewReader(bad + "\n")); err == nil {
+			t.Fatal(bad)
+		}
+	}
+}
+
+func TestRelay(t *testing.T) {
+	m := New()
+	for _, line := range []string{"relay 3 2 100 1000 0 42 serving", "relay 1 2 3 4 5 6 sensitive", "relay 1 2 -1 4 5 6 timeout"} {
+		if m.Consume(strings.NewReader(line)) == nil {
+			t.Fatal(line)
+		}
+	}
+	if err := m.Consume(strings.NewReader("relay 2 8 123 1000 3 0 serving")); err != nil {
+		t.Fatal(err)
+	}
+	s := m.Snapshot()
+	var out strings.Builder
+	metrics(&out, s)
+	if !strings.Contains(out.String(), "grpc_dc_relay_denied_total 3") || s.Relay.Allocations != 2 {
+		t.Fatal(out.String())
+	}
+	s.Relay.Allocations = 5
+	if m.Snapshot().Relay.Allocations != 2 {
+		t.Fatal("mutable snapshot")
+	}
+	if err := m.Consume(strings.NewReader("relay 0 0 0 0 0 1200 timeout")); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	metrics(&out, m.Snapshot())
+	if !strings.Contains(out.String(), "grpc_dc_relay_latency_seconds 0.0012") || strings.Contains(out.String(), "relay_allocations") {
+		t.Fatal(out.String())
+	}
+}

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WebRTC Echo · grpc-dc</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #0a1728;
+      color: #f3f7ff;
+      font: 17px/1.55 system-ui;
+    }
+    main {
+      width: min(900px, 92%);
+      margin: 10vh auto;
+    }
+    header,
+    footer {
+      display: flex;
+      gap: 18px;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    small,
+    a {
+      color: #74ecd0;
+    }
+    h1 {
+      font-size: clamp(36px, 6vw, 64px);
+      letter-spacing: -0.04em;
+      margin: 22px 0 0;
+    }
+    p {
+      max-width: 63ch;
+      color: #bdd0e6;
+    }
+    section {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin: 38px 0 22px;
+    }
+    article {
+      background: #162c46;
+      border: 1px solid #29415d;
+      border-radius: 16px;
+      padding: 20px;
+      color: #bdd0e6;
+    }
+    strong {
+      display: block;
+      font-size: 26px;
+      color: white;
+      margin-top: 16px;
+    }
+    button {
+      font: inherit;
+      font-weight: 650;
+      border: none;
+      border-radius: 9px;
+      padding: 12px 25px;
+      background: #74ecd0;
+      color: #0a1728;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.6;
+    }
+    output {
+      font: 16px monospace;
+      color: #74ecd0;
+    }
+  </style>
+  <main>
+    <header>
+      <small>grpc-dc  /  LOCAL WEBRTC</small
+      ><a href="/dashboard" target="_blank" rel="noopener">Open server dashboard ↗</a>
+    </header>
+    <h1>Round trip to Echo</h1>
+    <p>
+      Connect to send a new gRPC request every 300 ms over one data channel. Compare the browser’s round-trip
+      time with the server’s handler latency.
+    </p>
+    <section>
+      <article>ICE state<strong id="ice">Idle</strong></article>
+      <article>ICE round trip<strong id="rtt">—</strong></article>
+      <article>UDP test loss<strong id="loss">—</strong></article>
+      <article>Verified replies<strong id="calls">0</strong></article>
+    </section>
+    <footer><button id="connect">Connect</button><output id="reply">Waiting for a call</output></footer>
+    <p>
+      <label
+        ><input type="checkbox" id="profile" /> Add 12 ms outbound delay and drop every 11th data
+        packet</label
+      >
+    </p>
+    <p>
+      Loss counts outbound data packets deliberately dropped by this local test. The browser reports the
+      selected ICE pair’s latest RTT when available.
+    </p>
+  </main>
+  <script type="module" src="/client.js"></script>
+</html>

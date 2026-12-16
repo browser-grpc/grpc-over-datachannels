@@ -51,6 +51,29 @@ func (m *Monitor) Consume(in io.Reader) error {
 			if len(f) != 2 || !m.SetICE(f[1]) {
 				return bad
 			}
+		case "relay":
+			if len(f) != 8 {
+				return bad
+			}
+			switch f[7] {
+			case "serving", "listening", "recovering", "timeout", "failed", "forced", "direct":
+			default:
+				return bad
+			}
+			var v [6]uint64
+			for i, s := range f[1:7] {
+				x, err := strconv.ParseUint(s, 10, 64)
+				if err != nil {
+					return bad
+				}
+				v[i] = x
+			}
+			if v[0] > v[1] {
+				return bad
+			}
+			m.mu.Lock()
+			m.stats.Relay = &Relay{v[0], v[1], v[2], v[3], v[4], v[5], f[7]}
+			m.mu.Unlock()
 		case "peer":
 			if len(f) != 2 || (f[1] != "+" && f[1] != "-") {
 				return bad
@@ -61,12 +84,22 @@ func (m *Monitor) Consume(in io.Reader) error {
 				m.Peer(-1)
 			}
 		case "bytes", "nat", "transport":
+			if len(f) == 2 && f[0] == "transport" && f[1] == "clear" {
+				m.mu.Lock()
+				m.stats.Transport = nil
+				m.stats.RTTUnknown, m.stats.RetransmitsUnknown = false, false
+				m.mu.Unlock()
+				continue
+			}
 			count := map[string]int{"bytes": 2, "nat": 4, "transport": 5}[f[0]]
 			if len(f) != count+1 {
 				return bad
 			}
 			var v [5]uint64
 			for i, s := range f[1:] {
+				if f[0] == "transport" && (i == 2 || i == 3) && s == "-" {
+					continue
+				}
 				x, err := strconv.ParseUint(s, 10, 64)
 				if err != nil {
 					return bad
@@ -88,7 +121,10 @@ func (m *Monitor) Consume(in io.Reader) error {
 				if v[4] > 10000 {
 					return bad
 				}
-				m.SetTransport(Transport{v[0], v[1], v[2], float64(v[3]) / 1000, float64(v[4]) / 100})
+				m.mu.Lock()
+				m.stats.Transport = &Transport{v[0], v[1], v[2], float64(v[3]) / 1000, float64(v[4]) / 100}
+				m.stats.RetransmitsUnknown, m.stats.RTTUnknown = f[3] == "-", f[4] == "-"
+				m.mu.Unlock()
 			}
 		default:
 			return bad

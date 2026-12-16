@@ -145,7 +145,25 @@ func metrics(w io.Writer, s Snapshot) {
 		fmt.Fprintf(w, "grpc_dc_ice_state{state=%q} 1\n", s.ICE)
 	}
 	if t := s.Transport; t != nil {
-		fmt.Fprintf(w, "grpc_dc_direct_peers %d\ngrpc_dc_relay_peers %d\ngrpc_dc_rtt_seconds %g\ngrpc_dc_loss_percent %g\ngrpc_dc_retransmits_total %d\n", t.Direct, t.Relayed, t.RTTMS/1000, t.LossPercent, t.Retransmits)
+		fmt.Fprintf(w, "grpc_dc_direct_peers %d\ngrpc_dc_relay_peers %d\ngrpc_dc_loss_percent %g\n", t.Direct, t.Relayed, t.LossPercent)
+		if !s.RTTUnknown {
+			fmt.Fprintf(w, "grpc_dc_rtt_seconds %g\n", t.RTTMS/1000)
+		}
+		if !s.RetransmitsUnknown {
+			fmt.Fprintf(w, "grpc_dc_retransmits_total %d\n", t.Retransmits)
+		}
+	}
+	if r := s.Relay; r != nil {
+		fmt.Fprintf(w, "grpc_dc_relay_state{state=%q} 1\n", r.State)
+		if r.Limit > 0 {
+			fmt.Fprintf(w, "grpc_dc_relay_allocations %d\ngrpc_dc_relay_limit %d\ngrpc_dc_relay_bytes_per_second %d\n", r.Allocations, r.Limit, r.BytesPerSecond)
+		}
+		if r.PerAllocationLimit > 0 {
+			fmt.Fprintf(w, "grpc_dc_relay_per_allocation_bytes_per_second_limit %d\ngrpc_dc_relay_denied_total %d\n", r.PerAllocationLimit, r.Denied)
+		}
+		if r.LatencyUS > 0 {
+			fmt.Fprintf(w, "grpc_dc_relay_latency_seconds %g\n", float64(r.LatencyUS)/1e6)
+		}
 	}
 	if n := s.NAT; n != nil {
 		mismatch := 0

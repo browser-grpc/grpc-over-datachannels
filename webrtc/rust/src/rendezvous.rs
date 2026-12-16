@@ -75,8 +75,8 @@ pub struct RendezvousOptions {
     pub certificate: Option<Certificate>,
     /// ICE servers each spawned session peer gathers with:
     /// STUN yields srflx candidates, TURN yields a relay
-    /// candidate — the NAT escape for a rendezvous server
-    /// behind CGNAT with no public UDP mapping. Empty keeps
+    /// candidate after the first check. Use relay::Exposure
+    /// to accept that first check behind CGNAT. Empty keeps
     /// the historical host-candidates-only behavior.
     pub stun_servers: Vec<String>,
     pub turn_servers: Vec<crate::turn::TurnServerConfig>,

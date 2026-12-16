@@ -56,7 +56,12 @@ jobs:
             [ "$STATE" = FAILED ] && exit 1
             sleep 15
           done
-          curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/deployment/$ID"
+          if ! curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/deployment/$ID"; then
+            if curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | grep -Ei 'monthly (release count|file count|release size) limit' >/dev/null; then
+              echo "::error::Central publishing quota reached"
+            fi
+            exit 1
+          fi
           for i in $(seq 1 120); do
             STATE=$(curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
             echo "state: $STATE"
@@ -88,7 +93,12 @@ jobs:
             [ "$STATE" = FAILED ] && exit 1
             sleep 15
           done
-          curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/deployment/$ID"
+          if ! curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/deployment/$ID"; then
+            if curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | grep -Ei 'monthly (release count|file count|release size) limit' >/dev/null; then
+              echo "::error::Central publishing quota reached"
+            fi
+            exit 1
+          fi
           for i in $(seq 1 120); do
             STATE=$(curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
             echo "state: $STATE"
@@ -98,14 +108,14 @@ jobs:
           done
           echo 'timed out waiting for PUBLISHED' >&2; exit 1
       - name: Build signed eventbus-grpc bundle
-        if: "!cancelled() && (inputs.artifact == 'all' || inputs.artifact == 'eventbus-grpc')"
+        if: inputs.artifact == 'all' || inputs.artifact == 'eventbus-grpc'
         run: mvn -B -f packages/eventbus-java/pom.xml deploy -Prelease -DcentralBaseUrl=http://127.0.0.1:9/nope || test -f packages/eventbus-java/target/central-publishing/central-bundle.zip
         env:
           MAVEN_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           MAVEN_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
       - name: Upload eventbus-grpc via Central Portal API
-        if: "!cancelled() && (inputs.artifact == 'all' || inputs.artifact == 'eventbus-grpc')"
+        if: inputs.artifact == 'all' || inputs.artifact == 'eventbus-grpc'
         shell: bash
         run: |
           set -euo pipefail
@@ -120,7 +130,12 @@ jobs:
             [ "$STATE" = FAILED ] && exit 1
             sleep 15
           done
-          curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/deployment/$ID"
+          if ! curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/deployment/$ID"; then
+            if curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | grep -Ei 'monthly (release count|file count|release size) limit' >/dev/null; then
+              echo "::error::Central publishing quota reached"
+            fi
+            exit 1
+          fi
           for i in $(seq 1 120); do
             STATE=$(curl -sfS -X POST -H "Authorization: Bearer $TOKEN" "https://central.sonatype.com/api/v1/publisher/status?id=$ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["deploymentState"])')
             echo "state: $STATE"

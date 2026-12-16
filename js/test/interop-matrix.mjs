@@ -22,7 +22,7 @@ import { StreamDataChannel } from "../src/stdio.js";
 import { FrameType, MAX_DATA_PAYLOAD, StatusCode, decodeFrame, encodeFrame, headersFrame, statusFrame } from "../src/codec.js";
 import { execSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -220,8 +220,8 @@ for (const name of new Set([...clients, ...servers])) {
     execSync(build, { cwd: ROOT, stdio: "inherit", shell: "/bin/bash" });
   }
   const exe = LANGS[name].client[0];
-  if (!exe.includes("/") || existsSync(join(ROOT, exe))) continue;
-  if (exe.includes("/")) throw new Error(`${name} client binary missing after build: ${exe}`);
+  if (!exe.includes("/") || existsSync(resolve(ROOT, exe))) continue;
+  throw new Error(`${name} client binary missing after build: ${exe}`);
 }
 
 // Verify actual span ancestry and sampling across two runtimes. The

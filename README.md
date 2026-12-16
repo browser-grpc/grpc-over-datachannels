@@ -40,7 +40,7 @@ paste a `.proto`, get protoc stubs for every language. Keywords:
 `rtcdatachannel`, `protobuf`, `protoc plugin`, `wasm`,
 `browser rpc`, `peer-to-peer`.
 
-This repository is a generated public export (version v0.54.0)
+This repository is a generated public export (version v0.56.0)
 of the grpc-over-datachannels project. Generated code may be used
 without restriction (see GENERATED-CODE-LICENSE.md); everything
 else is Apache-2.0 (see LICENSE).
@@ -172,6 +172,9 @@ socket). See `webrtc/rust/src/mux.rs`,
 scenario tests all three stacks, and the cross-stack
 matrix pairs mux against mux across stacks.
 
+Behind NAT? [Run the optional paired relay](examples/relay/README.md)
+for browser rendezvous or the shared native sidecar.
+
 Stuck? See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 (secure context, signaling, TURN/NAT, WebKit fallback, transports).
 
@@ -201,7 +204,7 @@ table runs natively in every language above and in real browsers.
 
 ## Provenance
 
-Exported from source commit `44e0be4771801702bd04923d0894d9f0f1f6b564` by the project's
+Exported from source commit `ad573ddd24497fe2f201dc655b425fcba7a06e03` by the project's
 code generator. This tree contains no build system: each language
 directory carries its runtime, generated stubs, examples, and
 tests in that language's usual layout.

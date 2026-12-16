@@ -171,6 +171,9 @@ export interface RendezvousDescriptor {
   setup?: string;
 }
 export interface RendezvousOptions {
+  mode?: "direct" | "auto" | "relay";
+  relay?: { host: string; port: number; iceServers: RTCIceServer[] };
+  directTimeoutMs?: number;
   iceServers?: RTCIceServer[];
   iceTransportPolicy?: RTCIceTransportPolicy;
   timeoutMs?: number;
@@ -189,6 +192,7 @@ export declare function rendezvousChannel(
 ): Promise<Channel & {
   peerConnection: RTCPeerConnection;
   dataChannel: RTCDataChannel;
+  route?: { route: "direct" | "relay"; reason: "connected" | "forced" | "timeout" | "failed"; setupMs: number };
   closeRendezvous(): void;
 }>;
 
