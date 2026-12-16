@@ -3,14 +3,15 @@
   <groupId>io.github.browser-grpc</groupId>
   <artifactId>eventbus-grpc</artifactId>
   <versioning>
-    <latest>0.54.0</latest>
-    <release>0.54.0</release>
+    <latest>0.56.0</latest>
+    <release>0.56.0</release>
     <versions>
       <version>0.51.0</version>
       <version>0.52.0</version>
       <version>0.53.0</version>
       <version>0.54.0</version>
+      <version>0.56.0</version>
     </versions>
-    <lastUpdated>20261215155932</lastUpdated>
+    <lastUpdated>20261216150353</lastUpdated>
   </versioning>
 </metadata>
