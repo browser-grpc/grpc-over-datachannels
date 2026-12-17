@@ -1,7 +1,29 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { fakeTurnServer, USER, PASS } from "../webrtc/js/test/fake_turn.js";
 
 export async function checkPeerLab(page) {
+  // Some hosted runners cannot resolve their own mDNS ICE candidates.
+  // Offer a loopback relay alongside direct ICE in the lab's two tabs.
+  if (process.env.GITHUB_ACTIONS !== "true") return exercisePeerLab(page);
+  const turn = await fakeTurnServer();
+  try {
+    await page.context().addInitScript(server => {
+      if (!location.pathname.endsWith("/lab.html")) return;
+      window.RTCPeerConnection = class extends RTCPeerConnection {
+        constructor(options) {
+          super({ ...options, iceServers: [...(options?.iceServers ?? []), server] });
+        }
+      };
+    }, { urls: "turn:" + turn.server, username: USER, credential: PASS });
+    await exercisePeerLab(page);
+    console.log("Peer lab TURN ChannelData packets", turn.stats.chanData);
+  } finally {
+    turn.close();
+  }
+}
+
+async function exercisePeerLab(page) {
   const ctx = page.context();
   await page.goto(new URL("lab.html", page.url()).href);
   assert.equal(await page.getByRole("region", { name: "Peer connection" }).count(), 1);

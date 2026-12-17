@@ -32,7 +32,9 @@ export async function installDownload(download) {
     });
     await download.saveAs(join(dir, "lesson.zip"));
     mkdirSync(cwd);
-    if (shell) execFileSync("powershell.exe", ["-NoProfile", "-Command", "Expand-Archive ../lesson.zip ."], { cwd });
+    // Windows ships bsdtar, which reads ZIP archives and reports errors
+    // directly. Expand-Archive depends on the installed .NET overloads.
+    if (shell) execFileSync("tar.exe", ["-xf", "../lesson.zip"], { cwd });
     else execFileSync("unzip", ["-q", "../lesson.zip"], { cwd });
     assert.equal(JSON.parse(readFileSync(join(cwd, "package.json"))).dependencies["grpc-dc"], pkg.version);
     await promisify(execFile)(npm, ["install", "--ignore-scripts", "--no-audit", "--no-fund"], {
