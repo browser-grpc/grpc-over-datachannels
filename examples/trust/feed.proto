@@ -1,0 +1,12 @@
+syntax = "proto3";
+package community;
+import "grpc_dc_auth.proto";
+
+service Feed {
+  rpc Watch(WatchRequest) returns (stream Update) {
+    option (grpc_dc.zk_membership) = true;
+    option (grpc_dc.daily_quota) = 5;
+  }
+}
+message WatchRequest {}
+message Update { repeated string items = 1; }

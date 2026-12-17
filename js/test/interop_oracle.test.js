@@ -3,7 +3,7 @@
 // oracle/interop) against the OFFICIAL TestServiceServers —
 // grpc-java and grpc-go over direct HTTP/2 (src/http2.js), and
 // grpc-dart (google's package:grpc) through the bridge
-// (oracle/bridge.mjs dc-to-http2; stdio = DataChannel). Case
+// (proxy/bridge.mjs dc-to-http2; stdio = DataChannel). Case
 // semantics mirror grpc's AbstractInteropTest. The dart leg
 // runs the canonical case table only: the grpc-dart server
 // registers no ORCA service and does not grade the compression
@@ -43,7 +43,7 @@ import {
 import { createTestServiceService } from "../examples/interop/test_grpc_dc.js";
 import { Channel, Server, memoryDataChannelPair } from "../index.js";
 import { openRcaHandlers, testServiceHandlers } from "./interop_service.js";
-import { StdioChannel } from "../../oracle/bridge.mjs";
+import { StdioChannel } from "../../proxy/bridge.mjs";
 
 // GRPC_DC_REQUIRE_ORACLE (set in the CI image, whose Dockerfile
 // builds both oracles) turns an availability skip into a hard
@@ -171,7 +171,7 @@ test("interop: JS client -> grpc-dart TestServiceServer (bridge dc-to-http2)", {
   if (!(await startDartTestServiceServer(t, port))) return;
   const bridge = spawn(
     "node",
-    [`${ROOT}oracle/bridge.mjs`, "dc-to-http2", "--grpc", `127.0.0.1:${port}`],
+    [`${ROOT}proxy/bridge.mjs`, "dc-to-http2", "--grpc", `127.0.0.1:${port}`],
     { stdio: ["pipe", "pipe", "inherit"] },
   );
   t.after(() => bridge.kill());

@@ -63,6 +63,22 @@ export class Peer {
   // transport) cannot ride the shared mux socket. Null for
   // ordinary peers, whose TURN leg rides the peer socket.
   #turnSocket = null;
+  #traceStep = null;
+
+  // Connection-local observer. Send only fixed operation names and outcomes.
+  async #step(name, run) {
+    if (!this.#traceStep) return run();
+    let finish;
+    try { finish = this.#traceStep(name); } catch { /* optional observer */ }
+    let outcome = "UNAVAILABLE";
+    try {
+      const result = await run();
+      outcome = "OK";
+      return result;
+    } finally {
+      try { finish?.(outcome); } catch { /* optional observer */ }
+    }
+  }
   // Trickle callback for local candidates (setOnLocalCandidate).
   onLocalCandidate = null;
   // Invoked exactly once if consent for the nominated pair
@@ -97,6 +113,7 @@ export class Peer {
     requirePeerCertificate = true,
     stunServers = [],
     turnServers = [],
+    traceStep = null,
     consentIntervalMs = 5000,
     consentExpiryMs = 30000,
     chunkMessages = false,
@@ -124,6 +141,7 @@ export class Peer {
       requirePeerCertificate,
       stunServers,
       turnServers,
+      traceStep,
       consentIntervalMs,
       consentExpiryMs,
       chunkMessages,
@@ -144,6 +162,7 @@ export class Peer {
       requirePeerCertificate = true,
       stunServers = [],
       turnServers = [],
+      traceStep = null,
       consentIntervalMs = 5000,
       consentExpiryMs = 30000,
       chunkMessages = false,
@@ -177,6 +196,7 @@ export class Peer {
       assocFactory: assocFactory ?? rust?.assocFactory ?? null,
       dtlsFactory: dtlsFactory ?? rust?.dtlsFactory ?? null,
     });
+    peer.#traceStep = traceStep;
     peer.#consentIntervalMs = consentIntervalMs;
     peer.#consentExpiryMs = consentExpiryMs;
     for (const server of stunServers) {
@@ -198,7 +218,7 @@ export class Peer {
     }
     for (const cfg of turnServers) {
       try {
-        const client = await allocateTurn(peer, cfg);
+        const client = await peer.#step("/turn.Relay/Allocate", () => allocateTurn(peer, cfg));
         const base = agent.localCandidates[0];
         if (!agent.localCandidates.some((c) => c.address === client.relayed.address && c.port === client.relayed.port)) {
           const cand = Candidate.relay(client.relayed.address, client.relayed.port, base, String(agent.localCandidates.length + 1));
@@ -632,19 +652,21 @@ export class Peer {
       // Relay the session: permissions (and channels) for every
       // remote candidate first, then all pair traffic goes
       // through the allocation (wrapped by #sendTo).
-      await createPermissions(this, this.turn, this.#agent.remoteCandidates);
+      await this.#step("/turn.Relay/CreatePermissions", () => createPermissions(this, this.turn, this.#agent.remoteCandidates));
       if (this.turn.peers.length) await bindChannels(this, this.turn, this.turn.peers);
       this.#relayActive = true;
     }
-    const deadline = Date.now() + 15000;
-    while (!this.#agent.nominated) {
-      if (Date.now() > deadline) throw new Error("ICE nomination timed out");
-      this.#maybeResolveRemote();
-      for (const { bytes, remote } of this.#agent.dueChecks()) {
-        this.#sendTo(bytes, remote);
+    await this.#step("/webrtc.ICE/Nominate", async () => {
+      const deadline = Date.now() + 15000;
+      while (!this.#agent.nominated) {
+        if (Date.now() > deadline) throw new Error("ICE nomination timed out");
+        this.#maybeResolveRemote();
+        for (const { bytes, remote } of this.#agent.dueChecks()) {
+          this.#sendTo(bytes, remote);
+        }
+        await new Promise((r) => setTimeout(r, 50));
       }
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    });
     const selected = this.#agent.nominated;
     emitStackEvent("ice.nominated", String(selected));
     const connectGen = this.#agent.generation;
@@ -702,7 +724,7 @@ export class Peer {
       config.pairHint = Buffer.from(this.#agent.remoteUfrag, "utf8");
     }
     if (!this.#dtlsFactory) throw new Error("peer created without a DTLS factory");
-    const dtls = await this.#dtlsFactory(io, config, this.#dtlsRole);
+    const dtls = await this.#step("/webrtc.DTLS/Handshake", () => this.#dtlsFactory(io, config, this.#dtlsRole));
     emitStackEvent("dtls.handshake", dtls.wasResumed?.() ? "resumed" : "full");
     this.#endpoint = new DcEndpoint(dtls, this.#dtlsRole, { chunkMessages: this.#chunkMessages, assocFactory: this.#assocFactory });
     emitStackEvent("endpoint.ready", this.#dtlsRole);

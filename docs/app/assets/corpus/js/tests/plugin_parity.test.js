@@ -43,7 +43,7 @@ function tree(dir, prefix = "") {
   return out;
 }
 
-test("node plugin shim matches racket plugins byte-for-byte", () => {
+test("node plugin shim matches bin plugins byte-for-byte", () => {
   const work = mkdtempSync(join(tmpdir(), "grpc-dc-plugin-parity-"));
   try {
     const binDir = join(work, "bin");
@@ -89,15 +89,16 @@ test("node plugin shim matches racket plugins byte-for-byte", () => {
   }
 });
 
-test("js plugin struct_codec output is byte-identical (racket vs node)", () => {
+test("js plugin struct_codec output is byte-identical (bin vs node)", () => {
   const work = mkdtempSync(join(tmpdir(), "grpc-dc-plugin-jsstruct-"));
   try {
     const outs = {};
     for (const [key, src] of [["racket", join(ROOT, "bin", "protoc-gen-grpc-dc-js")], ["node", SHIM]]) {
       const binDir = join(work, "bin-" + key);
       mkdirSync(binDir);
-      const plugin = join(binDir, "protoc-gen-grpc-dc-js");
-      symlinkSync(src, plugin);
+      // The exported shell wrapper resolves docs/app relative to its path.
+      const plugin = key === "racket" ? src : join(binDir, "protoc-gen-grpc-dc-js");
+      if (src !== plugin) symlinkSync(src, plugin);
       const out = join(work, key);
       mkdirSync(out, { recursive: true });
       execFileSync(

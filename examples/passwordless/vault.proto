@@ -1,0 +1,18 @@
+syntax = "proto3";
+package example;
+import "grpc_dc_auth.proto";
+
+message Request { string message = 1; }
+message Reply { string message = 1; }
+
+service Vault {
+  option (grpc_dc.auth) = "passkey";
+  rpc Read(Request) returns (Reply) { option (grpc_dc.scope) = "vault.read"; }
+  rpc Write(Request) returns (Reply) { option (grpc_dc.scope) = "vault.write"; option (grpc_dc.role) = "editor"; }
+  rpc Watch(Request) returns (stream Reply);
+  rpc Collect(stream Request) returns (Reply);
+  rpc Chat(stream Request) returns (stream Reply);
+}
+
+// This service stays public on the same server and channel.
+service Health { rpc Check(Request) returns (Reply); }

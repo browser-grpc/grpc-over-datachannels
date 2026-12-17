@@ -1,5 +1,7 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
+<meta name="grpc-dc-version" content="0.57.0">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>gRPC in the Browser — WebRTC DataChannel protoc Generator | grpc-over-datachannels</title>
 <meta name="description" content="Generate gRPC clients and servers that run in the browser over WebRTC DataChannels. Paste a .proto schema and get dependency-free stubs for JavaScript, Go, Rust, Python and 12 more languages — the real protoc plugins, running entirely in this page. No grpc-web proxy, no server.">
@@ -46,23 +48,58 @@
     <button id="nav-browse" type="button" class="view-btn">Browse generated code</button>
   </nav>
 </header>
-<section class="first-run">
-  <h2>New here? Run your first RPC</h2>
-  <p>One click: this page generates the Echo client from the bundled
-     schema, serves it in-page over a loopback DataChannel pair (the
-     same transport a real <code>RTCDataChannel</code> plugs into), and
-     runs unary + streaming calls. No server, nothing leaves the tab.</p>
+<section class="first-run" aria-labelledby="lessons-title">
+  <h2 id="lessons-title">New here? Run your first RPC</h2>
+  <div class="lab-controls">
+    <label>Lesson <select id="lesson"></select></label>
+    <label>Echo language <select id="lesson-lang"></select></label>
+    <a id="lesson-source"></a>
+  </div>
+  <p id="lesson-goal"></p>
+  <a href="lab.html">Open the two-tab WebRTC lab</a>
+  <a href="auth-lab.html">Try signed calls and session revocation</a>
+  <details id="sequence"><summary>Step through the call</summary>
+    <div class="ladder">
+      <strong>Client</strong><strong>Server</strong>
+      <ol id="steps" aria-live="polite"></ol>
+    </div>
+    <button id="advance">Next step</button>
+    <button id="cancel-demo">Show cancellation</button>
+  </details>
   <button id="first-run" type="button">Run your first RPC</button>
-  <span id="first-run-status" class="first-run-status">Takes a few seconds the first time.</span>
-  <pre id="first-run-code" class="first-run-code"></pre>
-  <pre id="first-run-out" class="first-run-out"></pre>
-  <p class="first-run-note">Next step: replace the loopback pair with two
-     <code>RTCPeerConnection</code>s (or a native peer) — <code>Channel</code>
-     and the generated client do not change; the zip's
-     <code>rendezvous.js</code>/<code>signaling.js</code> helpers build that
-     Channel for you, and <code>connectmux.js</code> speaks Connect the same
-     way. See
-     <a href="https://github.com/browser-grpc/grpc-over-datachannels/blob/main/QUICKSTART.md">QUICKSTART</a>.</p>
+  <button id="lesson-reset" type="button">Reset</button>
+  <button id="lesson-save" type="button" disabled>Download Node project</button>
+  <span id="first-run-status" class="first-run-status" role="status"></span>
+  <pre id="first-run-out" class="first-run-out" aria-live="polite"></pre>
+  <details id="lesson-editor">
+    <summary>Edit the JavaScript client and server</summary>
+    <p>Only run code you trust. The runner supplies Echo imports and a report function. Reset restores the example.</p>
+    <label for="lesson-schema">echo.proto · Keep the Echo service and edit its fields. Run again to regenerate the stubs.</label>
+    <textarea id="lesson-schema" class="first-run-code" rows="10" spellcheck="false"></textarea>
+    <label for="first-run-code">Client and server</label>
+    <textarea id="first-run-code" class="first-run-code" rows="18" spellcheck="false" aria-label="Echo client and server"></textarea>
+    <button id="trust-lesson" hidden>I reviewed this code. Enable Run</button>
+    <button id="share-lesson">Create share link</button>
+    <input id="share-url" type="text" hidden readonly aria-label="Link to this code and schema">
+    <p>Links contain your code and schema. Leave out secrets. Review shared code before running it.</p>
+  </details>
+  <pre hidden id="lesson-preview" class="first-run-code"></pre>
+  <details id="lesson-local"><summary>Run locally from the checkout</summary><pre id="lesson-command"></pre></details>
+  <details id="pair-kit">
+    <summary>Download a client and server</summary>
+    <p>Try two languages locally over standard I/O. Install Node 22+ and the selected interpreters. Python uses python3.</p>
+    <div class="lab-controls">
+      <label>Client <select id="pair-client"></select></label>
+      <label>Server <select id="pair-server"></select></label>
+      <button id="pair-download">Download Echo pair</button>
+    </div>
+    <p>Prefer a browser project? The two-tab starter includes chat, file transfer, telemetry and a two-player board.</p>
+    <button id="lab-download">Download WebRTC starter</button>
+    <span id="kit-status" role="status"></span>
+  </details>
+  <p class="first-run-note">The browser demo runs in memory. For a real WebRTC connection, try
+    <a href="https://github.com/browser-grpc/grpc-over-datachannels/blob/main/QUICKSTART.md">the Node starter</a>.
+    Explore <a href="https://github.com/browser-grpc/grpc-over-datachannels/blob/main/EXAMPLES.md">all 18 lessons</a>.</p>
 </section>
 <main id="generator-view">
   <section class="pane files-pane">
@@ -74,7 +111,7 @@
     <div id="tabs" class="tabs"></div>
     <div class="editor-wrap">
       <pre class="highlight" aria-hidden="true"><code id="highlight"></code></pre>
-      <textarea id="editor" spellcheck="false"></textarea>
+      <textarea id="editor" aria-label="Protobuf schema" spellcheck="false"></textarea>
     </div>
     <div id="status" class="status">loading compiler…</div>
     <h2>Google Drive</h2>

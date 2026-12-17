@@ -1,0 +1,10 @@
+syntax = "proto3";
+package example;
+import "grpc_dc_auth.proto";
+message IdentityRequest {}
+message IdentityReply { string subject = 1; }
+service Machine {
+  option (grpc_dc.auth) = "oidc";
+  rpc Identify(IdentityRequest) returns (IdentityReply);
+  rpc Admin(IdentityRequest) returns (IdentityReply) { option (grpc_dc.scope) = "vault.admin"; }
+}

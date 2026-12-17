@@ -21,7 +21,7 @@ import {
 import { StatusError } from "../src/codec.js";
 import { dynamicEchoHandlers } from "../examples/dynamic_echo.js";
 import { ORACLE_SCENARIOS } from "./oracle_driver.generated.js";
-import { StdioChannel, serveDcToHttp2, serveHttp2ToDc } from "../../oracle/bridge.mjs";
+import { StdioChannel, serveDcToHttp2, serveHttp2ToDc } from "../../proxy/bridge.mjs";
 
 // GRPC_DC_REQUIRE_ORACLE (set in the CI image, whose Dockerfile
 // builds both oracles) turns an availability skip into a hard

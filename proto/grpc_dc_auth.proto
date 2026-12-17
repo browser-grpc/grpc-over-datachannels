@@ -1,0 +1,28 @@
+// Optional per-service authentication for grpc-dc. No keys or grants in schemas.
+syntax = "proto2";
+package grpc_dc;
+import "google/protobuf/descriptor.proto";
+
+extend google.protobuf.ServiceOptions {
+  // Choose "passkey", "oidc" or "rendezvous".
+  optional string auth = 51852007;
+}
+extend google.protobuf.MethodOptions {
+  // Space-separated scopes. Every scope is required.
+  optional string scope = 51852008;
+  // A single required role, in addition to any scopes.
+  optional string role = 51852009;
+
+  // Optional anonymous membership guard for JS, Go and Rust unary services
+  // and JS server streams. A deployed
+  // issuer can impose stricter minima. Quotas count successful authorizations.
+  optional bool zk_membership = 51852010;
+  optional uint32 min_account_days = 51852011;
+  optional uint32 min_endorsements = 51852012;
+  optional uint32 daily_quota = 51852013;
+
+  // Omit trace context and reject identifying metadata in both directions
+  // of request handling. Does not grant membership or verify a proof.
+  // zk_membership implies anonymous. JS, Go and Rust targets only.
+  optional bool anonymous = 51852014;
+}

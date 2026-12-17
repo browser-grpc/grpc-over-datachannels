@@ -171,24 +171,27 @@ function checkRp(authData, rpId) {
  */
 export function createIssuer({ secret, rpId, origin, scopes = ["read"], tokenTtlSeconds = 3600 }) {
   const users = new Map(); // name -> { credentialId, jwk, signCount }
-  const challenges = new Map(); // name -> challenge (base64url)
+  const challenges = new Map(); // name -> single-use ceremony
 
-  const newChallenge = (name) => {
+  const newChallenge = (name, type) => {
     const challenge = b64u(randomBytes(32));
-    challenges.set(name, challenge);
+    challenges.set(name, { type, challenge, expires: Date.now() + 120000 });
     return challenge;
   };
-  const takeChallenge = (name) => {
-    const challenge = challenges.get(name);
+  const takeChallenge = (name, type) => {
+    const pending = challenges.get(name);
     challenges.delete(name);
-    if (!challenge) throw new Error("no pending challenge; restart the ceremony");
-    return challenge;
+    if (!pending || pending.type !== type || pending.expires <= Date.now()) {
+      throw new Error("no pending challenge; restart the ceremony");
+    }
+    return pending.challenge;
   };
 
   return {
     registrationOptions(name) {
+      if (users.has(name)) throw new Error("already registered");
       return {
-        challenge: newChallenge(name),
+        challenge: newChallenge(name, "register"),
         rp: { id: rpId, name: "grpc-dc rendezvous" },
         user: { id: b64u(enc.encode(name)), name, displayName: name },
         pubKeyCredParams: [{ type: "public-key", alg: -7 }],
@@ -198,7 +201,7 @@ export function createIssuer({ secret, rpId, origin, scopes = ["read"], tokenTtl
     },
 
     async verifyRegistration(name, response) {
-      const challenge = takeChallenge(name);
+      const challenge = takeChallenge(name, "register");
       checkClientData(unb64u(response.response.clientDataJSON), {
         type: "webauthn.create",
         challenge,
@@ -208,6 +211,7 @@ export function createIssuer({ secret, rpId, origin, scopes = ["read"], tokenTtl
       if (attestation.get("fmt") !== "none") throw new Error("only attestation 'none' is accepted");
       const authData = parseAuthenticatorData(attestation.get("authData"), { withAttestation: true });
       checkRp(authData, rpId);
+      if (users.has(name)) throw new Error("already registered");
       users.set(name, {
         credentialId: b64u(authData.credential.credentialId),
         jwk: coseToJwk(authData.credential.coseKey),
@@ -219,7 +223,7 @@ export function createIssuer({ secret, rpId, origin, scopes = ["read"], tokenTtl
     authenticationOptions(name) {
       if (!users.has(name)) throw new Error(`unknown user ${name}`);
       return {
-        challenge: newChallenge(name),
+        challenge: newChallenge(name, "login"),
         rpId,
         allowCredentials: [{ type: "public-key", id: users.get(name).credentialId }],
         userVerification: "preferred",
@@ -230,7 +234,7 @@ export function createIssuer({ secret, rpId, origin, scopes = ["read"], tokenTtl
       const user = users.get(name);
       if (!user) throw new Error(`unknown user ${name}`);
       if (response.id !== user.credentialId) throw new Error("credential mismatch");
-      const challenge = takeChallenge(name);
+      const challenge = takeChallenge(name, "login");
       const clientData = unb64u(response.response.clientDataJSON);
       checkClientData(clientData, { type: "webauthn.get", challenge, origin });
       const authDataBytes = unb64u(response.response.authenticatorData);
@@ -239,7 +243,6 @@ export function createIssuer({ secret, rpId, origin, scopes = ["read"], tokenTtl
       if (authData.signCount !== 0 && authData.signCount <= user.signCount) {
         throw new Error("sign count did not increase (possible clone)");
       }
-      user.signCount = authData.signCount;
       const key = await crypto.subtle.importKey(
         "jwk",
         user.jwk,
@@ -257,6 +260,8 @@ export function createIssuer({ secret, rpId, origin, scopes = ["read"], tokenTtl
         signed,
       );
       if (!ok) throw new Error("assertion signature did not verify");
+      if (user.signCount && authData.signCount <= user.signCount) throw new Error("stale sign count");
+      user.signCount = authData.signCount;
       const now = Math.floor(Date.now() / 1000);
       const token = await issueRendezvousToken(secret, {
         sub: name,

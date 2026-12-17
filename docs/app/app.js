@@ -10,6 +10,7 @@
 // dependency-free store-only zip writer packs it all up.
 
 import { generateFiles, describeFiles, buildPluginRequest, parsePluginResponse } from "./gen/generators.js";
+import { lessons, cancellation, handlers as lessonHandlers } from "./gen/tutorials.js";
 import { starterProjectFiles } from "./starters.mjs";
 
 const ACTIVE_LANGS = [
@@ -413,9 +414,10 @@ function makeZip(entries) {
     push(u16(c.nameBytes.length)); push(u16(0)); push(u16(0)); push(u16(0)); push(u16(0));
     push(u32(0)); push(u32(c.localOffset)); push(c.nameBytes);
   }
+  const centralSize = offset - centralStart; // exclude the end-of-directory record
   push(u32(0x06054b50)); push(u16(0)); push(u16(0));
   push(u16(central.length)); push(u16(central.length));
-  push(u32(offset - centralStart)); push(u32(centralStart)); push(u16(0));
+  push(u32(centralSize)); push(u32(centralStart)); push(u16(0));
   return new Blob(chunks, { type: "application/zip" });
 }
 
@@ -749,6 +751,58 @@ async function buildBundle(langs) {
   });
   return { entries, missing };
 }
+
+// Packages contain source only. Node pumps framed messages between the two processes.
+const commands = {
+  js: ["node", "mjs"], python: ["python3", "py"], ruby: ["ruby", "rb"], php: ["php", "php"],
+};
+for (const [id, name] of ACTIVE_LANGS.filter(([id]) => Object.hasOwn(commands, id))) {
+  $("pair-client").add(new Option(name, id));
+  if (id !== "js") $("pair-server").add(new Option(name, id));
+}
+function pairCommand(id, side) {
+  const [program, ext] = commands[id];
+  return [program, id === "js" ? "js/client.mjs" : id + "/examples/echo_" + side + "_stdio." + ext];
+}
+async function asset(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error("Cannot load " + path + ". Check the deployment and reload.");
+  return r;
+}
+function sourceZip(files, name) {
+  const enc = new TextEncoder();
+  downloadZip(files.map(([name, text]) => ({ name, data: enc.encode(text) })), name, "Downloaded " + name);
+}
+$("pair-download").onclick = async () => {
+  try {
+    const a = $("pair-client").value;
+    const b = $("pair-server").value;
+    const files = [];
+    for (const lang of new Set(["common", a, b])) {
+      files.push(...await (await asset("assets/pairs/" + lang + ".json")).json());
+    }
+    const pair = { client: pairCommand(a, "client"), server: pairCommand(b, "server") };
+    files.push(["pair.json", JSON.stringify(pair, null, 2)], ["README.md",
+      "# " + a + " client and " + b + " server\n\nInstall Node 22+ and put " + pair.client[0] + " and " + pair.server[0] +
+      " on PATH. Run `node run.mjs` from this folder. Expect `unary=echo: hello`.\n\n" +
+      "Open " + pair.client[1] + " and " + pair.server[1] + ". The driver forwards length-prefixed frames over standard I/O. No network is required.\n"]);
+    sourceZip(files, "echo-" + a + "-" + b + ".zip");
+    $("kit-status").textContent = "Unzip and run node run.mjs from the extracted directory.";
+  } catch (e) { $("kit-status").textContent = e.message; }
+};
+$("lab-download").onclick = async () => {
+  try {
+    const paths = ["lab.html", "lab.mjs", "style.css", "gen/echo_pb.js", "gen/echo_grpc_dc.js",
+      "assets/runtime/wire_gen.js", ...["channel", "server", "structdc", "codec", "endpoint", "dynamic"]
+        .map(name => "assets/runtime/js/" + name + ".js")];
+    const files = await Promise.all(paths.map(async p => [p, await (await asset(p)).text()]));
+    const common = await (await asset("assets/pairs/common.json")).json();
+    files.push(...common.filter(([p]) => p !== "run.mjs"));
+    files.push(["README.md", "# Two-tab starter\n\nRun `python3 -m http.server 8080 --bind 127.0.0.1` here and open http://localhost:8080/lab.html. Edit lab.mjs and reload both tabs.\n"]);
+    sourceZip(files, "two-tabs.zip");
+    $("kit-status").textContent = "Unzip and follow README.md to serve the lab on localhost.";
+  } catch (e) { $("kit-status").textContent = e.message; }
+};
 
 function downloadZip(entries, filename, label) {
   const blob = makeZip(entries);
@@ -1566,6 +1620,13 @@ if (!GOOGLE_OAUTH_CLIENT_ID) {
 
 // --- boot --------------------------------------------------------
 
+// The tutorial always uses Echo, even during startup or after an editor change.
+async function echoSchema() {
+  const response = await fetch("assets/echo.proto");
+  if (!response.ok) throw new Error("Could not load the bundled Echo schema. Reload the page.");
+  return response.text();
+}
+
 async function boot() {
   renderLangs();
   const go = new Go();
@@ -1579,7 +1640,9 @@ async function boot() {
   }
   go.run(instance);
   try {
-    const sample = await (await fetch("assets/echo.proto")).text();
+    const sample = await echoSchema();
+    defaultSchema = sample;
+    if (!schemaBox.value) schemaBox.value = sample;
     files.set("echo.proto", sample);
     active = "echo.proto";
     starterSchemaId = "echo";
@@ -1601,33 +1664,197 @@ async function boot() {
 // loopback DataChannel pair, and runs a unary and a
 // server-streaming call. The code panel shows exactly the calls
 // being made. Nothing leaves the tab.
-const FIRST_RUN_CODE = [
-  "import { Channel, Server, memoryDataChannelPair } from \"grpc-dc\";",
-  "import { EchoClient, createEchoService } from \"./echo_grpc_dc.js\";",
-  "import { EchoRequest } from \"./echo_pb.js\";",
-  "",
-  "const [a, b] = memoryDataChannelPair();",
-  "const server = new Server();",
-  "server.addService(createEchoService(handlers));",
-  "server.serve(b);",
-  "",
-  "const client = new EchoClient(new Channel(a));",
-  "await client.unary(new EchoRequest({ message: \"hello\" }));",
-  "for await (const r of client.serverStream(",
-  "  new EchoRequest({ message: \"tick\", count: 3 }))) { /* ... */ }",
-].join("\n");
+function lessonCode(mode) {
+  const calls = {
+    client: 'show("server → client", (await client.clientStream(messages(["a", "b", "c"]))).message);',
+    bidi: 'for await (const r of await client.bidi(messages(["x", "y"]))) show("server → client", r.message);',
+    error: 'await client.unary(request("fail"));',
+    deadline: 'await client.unary(request("hello"), { timeout: 0 });',
+  };
+  return `const lines = [];
+function show(direction, text) {
+  lines.push(direction + "   " + text);
+  report(lines.join("\\n"));
+}
+const handlers = {
+  async unary(req) {
+    if (req.message === "fail") throw new StatusError(StatusCode.INVALID_ARGUMENT, "asked to fail");
+    return new EchoResponse({ message: "echo: " + req.message });
+  },
+  async *serverStream(req) {
+    for (let i = 0; i < req.count; i++) yield new EchoResponse({ message: req.message, index: i });
+  },
+  async clientStream(input) {
+    const parts = [];
+    for await (const req of input) parts.push(req.message);
+    return new EchoResponse({ message: parts.join("+"), index: parts.length });
+  },
+  async *bidi(input) {
+    for await (const req of input) yield new EchoResponse({ message: req.message });
+  }
+};
+const [a, b] = memoryDataChannelPair();
+const server = new Server();
+server.addService(createEchoService(handlers));
+server.serve(b);
+const client = new EchoClient(new Channel(a));
+function request(message, count = 0) {
+  show("client request", message);
+  return new EchoRequest({ message, count });
+}
+async function* messages(items) {
+  for (const item of items) yield request(item);
+}
+${calls[mode] || `show("unary server → client", (await client.unary(request("hello"))).message);
+const ticks = [];
+for await (const r of await client.serverStream(request("tick", 3))) {
+  ticks.push(r.message + "#" + r.index);
+  show("server → client", ticks.at(-1));
+}
+show("stream complete", ticks.join(", "));`}`;
+}
+
+const lesson = () => lessons[$("lesson").selectedIndex];
+function resetLesson() {
+  const lab = lesson();
+  const lang = $("lesson-lang").value;
+  const local = lab.mode === "local";
+  const editable = !local && lang === "js";
+  $("lesson-goal").textContent = lab.goal + " " + lab.exercise;
+  $("lesson-command").textContent = local || lang === "js"
+    ? lab.command + "\nLook for " + lab.expect
+    : "cd examples/beginner/" + lang + "\ndocker compose run --build --rm echo";
+  const source = lessonHandlers[lang];
+  $("lesson-source").href = "https://github.com/browser-grpc/grpc-over-datachannels/blob/main/" + source;
+  $("lesson-source").textContent = "Open Echo source";
+  $("lesson-source").hidden = local;
+  $("lesson-local").open = !editable;
+  const preview = $("lesson-preview");
+  preview.hidden = local || editable;
+  if (!preview.hidden) {
+    preview.textContent = "Loading the handler…";
+    browseAssetText("assets/corpus/" + source).then(text => {
+      if (lang === $("lesson-lang").value) preview.textContent = text;
+    }).catch(() => {
+      if (lang === $("lesson-lang").value) preview.textContent = "Use Open Echo source to read this handler.";
+    });
+  }
+  sequence(lab.steps);
+  schemaBox.value = defaultSchema || "";
+  editedLesson();
+  $("trust-lesson").hidden = true;
+  $("first-run").disabled = false;
+  $("first-run-code").value = lessonCode(lab.mode);
+  $("lesson-editor").hidden = !editable;
+  $("first-run").hidden = $("lesson-save").hidden = !editable;
+  $("first-run-out").textContent = "";
+  $("first-run-status").textContent = editable ? "Runs in this tab." :
+    local ? "Run this lab from the repository root." : "Run the four call shapes and behavior checks in Docker.";
+  $("lesson-lang").parentElement.hidden = local;
+  $("lesson-reset").hidden = !editable;
+  $("first-run").textContent = $("lesson").selectedIndex ? "Run lesson" : "Run your first RPC";
+  $("lesson-save").disabled = true;
+}
+lessons.forEach((lab, i) => $("lesson").add(new Option((i + 1) + ". " + lab.title)));
+for (const [id, name] of ACTIVE_LANGS.filter(([id]) => lessonHandlers[id])) {
+  $("lesson-lang").add(new Option(name, id));
+}
+$("lesson").onchange = $("lesson-lang").onchange = $("lesson-reset").onclick = resetLesson;
+function sequence(steps) {
+  const list = $("steps");
+  list.replaceChildren();
+  $("sequence").hidden = steps.length === 0;
+  let step = 0;
+  const next = $("advance");
+  next.onclick = () => {
+    if (step === steps.length) {
+      step = 0;
+      list.replaceChildren();
+    }
+    const item = document.createElement("li");
+    const line = steps[step++];
+    item.className = line.startsWith("←") ? "reply" : line.startsWith("→") ? "request" : "event";
+    item.textContent = line;
+    list.append(item);
+    next.textContent = step === steps.length ? "Replay" : "Next step";
+  };
+  if (steps.length) next.onclick();
+}
+$("cancel-demo").onclick = () => sequence(cancellation);
+const schemaBox = $("lesson-schema");
+let defaultSchema;
+function editedLesson() {
+  $("lesson-save").disabled = true;
+  $("share-url").hidden = true;
+}
+$("first-run-code").oninput = schemaBox.oninput = editedLesson;
+$("share-lesson").onclick = () => {
+  const fragment = new URLSearchParams({
+    lesson: $("lesson").selectedIndex, proto: schemaBox.value, code: $("first-run-code").value,
+  });
+  const input = $("share-url");
+  input.value = location.origin + location.pathname + "#" + fragment;
+  input.hidden = false;
+  input.select();
+};
+
+function loadSharedLesson() {
+  const data = new URLSearchParams(location.hash.slice(1));
+  if (!data.has("lesson")) return;
+  const i = Number(data.get("lesson"));
+  if (!Number.isInteger(i) || !lessons[i] || lessons[i].mode === "local") return;
+  $("lesson").selectedIndex = i;
+  resetLesson();
+  if (data.has("proto")) schemaBox.value = data.get("proto");
+  if (data.has("code")) $("first-run-code").value = data.get("code");
+  $("lesson-editor").open = true;
+  $("first-run-status").textContent = "Shared lesson. Read the code before running it.";
+  $("first-run").disabled = true;
+  $("trust-lesson").hidden = false;
+}
+$("trust-lesson").onclick = () => {
+  $("first-run").disabled = false;
+  $("trust-lesson").hidden = true;
+};
+
+resetLesson();
+loadSharedLesson();
+
+// Run edits in a disposable module worker. Its only UI output is plain text.
+function runLesson(url, output) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(url, { type: "module" });
+    const timer = setTimeout(() => finish(new Error("Call stalled. Reset the lesson and check that both streams finish.")), 15000);
+    function finish(error) {
+      clearTimeout(timer);
+      worker.terminate();
+      if (error) reject(error);
+      else resolve(output.textContent);
+    }
+    worker.onerror = (event) => finish(new Error(event.message || "Check your edits or reset the lesson."));
+    worker.onmessage = ({ data }) => {
+      if (typeof data?.line === "string") output.textContent = data.line;
+      if (data?.error) finish(new Error(data.error));
+      if (data?.done) finish();
+    };
+  });
+}
 
 async function firstRun() {
   const btn = $("first-run");
   const status = $("first-run-status");
   const outEl = $("first-run-out");
   btn.disabled = true;
-  $("first-run-code").textContent = FIRST_RUN_CODE;
+  const controls = ["lesson", "lesson-lang", "lesson-reset", "first-run-code", "lesson-schema"].map($);
+  for (const control of controls) control.disabled = true;
+  $("lesson-save").disabled = true;
+  const urls = new Map();
+  window.__firstRunOutput = "";
   outEl.textContent = "";
   try {
     await whenCompilerReady();
     status.textContent = "Generating the Echo client from the schema…";
-    const texts = Object.fromEntries(files);
+    const texts = { "echo.proto": schemaBox.value || (defaultSchema === undefined ? await echoSchema() : "") };
     const names = Object.keys(texts);
     const out = JSON.parse(window.__grpcdcCompile(
       JSON.stringify({ files: texts, entries: names })));
@@ -1636,7 +1863,9 @@ async function firstRun() {
     const generated = generateFiles("js", setBytes, names, "");
     const pb = generated.find((f) => f.name.endsWith("_pb.js"));
     const stub = generated.find((f) => f.name.endsWith("_grpc_dc.js"));
-    if (!pb || !stub) throw new Error("Echo stubs not generated for this schema");
+    if (!pb || !stub?.content.includes("class EchoClient")) {
+      throw new Error("Keep service Echo, EchoRequest and EchoResponse. For a different service use Generate below.");
+    }
     const sources = new Map();
     sources.set(pb.name, pb.content);
     sources.set(stub.name, stub.content.replaceAll(
@@ -1648,34 +1877,27 @@ async function firstRun() {
     // Generated message classes import the wire table as ../wire_gen.js.
     sources.set("wire_gen.js",
       await (await fetch("assets/runtime/wire_gen.js")).text());
-    sources.set("z-run.mjs", [
-      'import { Channel, Server, memoryDataChannelPair } from "./index.js";',
+    const imports = [
+      'import { Channel, Server, StatusCode, StatusError, memoryDataChannelPair } from "./index.js";',
       'import { EchoClient, createEchoService } from "./' + stub.name + '";',
       'import { EchoRequest, EchoResponse } from "./' + pb.name + '";',
-      "",
-      "const handlers = {",
-      "  async unary(req) { return new EchoResponse({ message: \"echo: \" + req.message, index: 0 }); },",
-      "  async *serverStream(req) {",
-      "    for (let i = 0; i < req.count; i++) yield new EchoResponse({ message: req.message, index: i });",
-      "  },",
-      "  async clientStream(reqs) {",
-      "    const parts = []; for await (const r of reqs) parts.push(r.message);",
-      '    return new EchoResponse({ message: parts.join("+"), index: parts.length });',
-      "  },",
-      "  async *bidi(reqs) { let i = 0; for await (const r of reqs) yield new EchoResponse({ message: r.message, index: i++ }); },",
-      "};",
-      "const [a, b] = memoryDataChannelPair();",
-      "const server = new Server();",
-      "server.addService(createEchoService(handlers));",
-      "server.serve(b);",
-      "const client = new EchoClient(new Channel(a));",
-      'const lines = ["grpc-dc preview: real calls, not mocks"];',
-      'lines.push("unary         -> " + JSON.stringify(await client.unary(new EchoRequest({ message: "hello" }))));',
-      'const ticks = [];',
-      'for await (const r of await client.serverStream(new EchoRequest({ message: "tick", count: 3 }))) ticks.push(r.message + "#" + r.index);',
-      'lines.push("server-stream -> " + ticks.join(", "));',
-      "export const firstRunResult = lines.join(\"\\n\");",
-    ].join("\n"));
+    ].join("\n");
+    const edited = $("first-run-code").value;
+    const body = "async function main() {\n" + edited + "\n}\n";
+    sources.set("z-run.mjs", imports + "\nconst report = line => postMessage({ line });\n" + body +
+      "main().then(() => postMessage({ done: true }), e => postMessage({ error: String(e) }));");
+    const version = document.querySelector('meta[name="grpc-dc-version"]').content;
+    const zip = [
+      ["package.json", JSON.stringify({ type: "module", dependencies: { "grpc-dc": version } })],
+      ["main.mjs", imports.replace('"./index.js"', '"grpc-dc"') + "\nconst report = console.log;\n" + body + "await main();"],
+      [stub.name, stub.content], [pb.name, pb.content], ["echo.proto", texts["echo.proto"]],
+      ["README.md", "With Node 22+, run npm install and then node main.mjs.\n" + lesson().exercise],
+    ];
+    $("lesson-save").onclick = () => downloadZip(zip.map(([name, content]) => ({
+      name, data: new TextEncoder().encode(content),
+    })), "echo-lesson.zip", "Downloaded Echo");
+    $("lesson-save").disabled = version === "development";
+    if (version === "development") $("lesson-save").title = "Use a versioned export for package downloads.";
     const runtime = [
       'export { FrameType, StatusCode, StatusName, StatusError, encodeFrame, decodeFrame, encodeTimeout, parseTimeout, setTracer, setTraceFilter, toHex, fromHex } from "./codec.js";',
       'export { Endpoint, StreamInput } from "./endpoint.js";',
@@ -1685,7 +1907,6 @@ async function firstRun() {
     ].join("\n");
     sources.set("index.js", runtime);
     const enc = new TextEncoder();
-    const urls = new Map();
     const resolve = (name) => {
       if (!urls.has(name)) {
         const blob = new Blob([enc.encode(sources.get(name))], { type: "text/javascript" });
@@ -1723,14 +1944,19 @@ async function firstRun() {
       urls.set(name, URL.createObjectURL(blob));
     }
     status.textContent = "Serving Echo in-page and calling it…";
-    const mod = await import(urls.get("z-run.mjs"));
-    outEl.textContent = mod.firstRunResult;
-    window.__firstRunOutput = mod.firstRunResult;
-    status.textContent = "It worked — those were real gRPC calls over a DataChannel transport.";
+    window.__firstRunOutput = await runLesson(urls.get("z-run.mjs"), outEl);
+    status.textContent = "It worked — the calls ran over an in-memory channel.";
   } catch (e) {
-    status.textContent = "First run failed: " + e.message;
+    const hint = /INVALID[-_]ARGUMENT/.test(e.message) ? "The handler rejected fail. Try hello." :
+      /DEADLINE[-_]EXCEEDED/.test(e.message) ? "A zero timeout expires before sending. Try 1000 ms." :
+      /schema|proto/.test(e.message) ? "Check field numbers and types. Reset restores echo.proto." :
+      /fetch|load/i.test(e.message) ? "Reload the page and check that the compiler and runtime are available." :
+      "Check the code and network, or reset the lesson.";
+    status.textContent = e.message + " " + hint;
     window.__firstRunOutput = "ERROR: " + e.message;
   } finally {
+    for (const url of urls.values()) URL.revokeObjectURL(url);
+    for (const control of controls) control.disabled = false;
     btn.disabled = false;
   }
 }

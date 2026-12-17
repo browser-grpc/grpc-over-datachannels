@@ -165,6 +165,8 @@ export function fromHex(hex) {
 // stays dependency-free: sampling and export are the app's problem.
 
 let tracer = null;
+// Keep callbacks out of serializable contexts. Rotation only affects new spans.
+const spanObservers = new WeakMap();
 
 export function setTracer(t) {
   tracer = t;
@@ -180,6 +182,27 @@ let traceFilter = [];
 // means prefix match ('/echo.Echo/*'). Empty = trace all.
 export function setTraceFilter(patterns) {
   traceFilter = patterns.split(";").filter(Boolean);
+}
+
+// Anonymous calls cannot carry identity or distributed tracing metadata.
+// Validate after interceptors and before writing any request headers.
+const anonymousPaths = new Set(["/community.Ballot/Snapshot", "/community.Ballot/RosterFor", "/community.Ballot/Vote", "/community.Board/PostComment", "/community.Board/Recent", "/community.Feed/Watch"]);
+export function registerAnonymousMethod(path) {
+  anonymousPaths.add(path);
+}
+
+export function anonymousRpc(path, metadata) {
+  return anonymousPaths.has(path) || metadata?.["zk-proof"] !== undefined || metadata?.["zk-slot"] !== undefined;
+}
+
+export function checkAnonymousMetadata(path, metadata) {
+  if (!anonymousRpc(path, metadata)) return false;
+  for (const key of Object.keys(metadata ?? {})) {
+    if (key !== "grpc-timeout" && key !== "zk-proof" && key !== "zk-slot") {
+      throw new StatusError(StatusCode.PERMISSION_DENIED, "unexpected anonymous metadata");
+    }
+  }
+  return true;
 }
 
 function traceAllowed(method) {
@@ -227,6 +250,7 @@ export function traceStart(kind, method, parent) {
   // An upstream not-sampled decision is honored: the context
   // still propagates (with flags 00) but no span is recorded.
   if (!ctx.sampled) return ctx;
+  spanObservers.set(ctx, tracer);
   try {
     tracer.onStart?.(kind, method, ctx.traceId, ctx.spanId, ctx.parentSpanId);
   } catch {
@@ -236,9 +260,11 @@ export function traceStart(kind, method, parent) {
 }
 
 export function traceEnd(kind, method, ctx, status) {
-  if (ctx === null || tracer === null || ctx.sampled === false) return;
+  const observer = spanObservers.get(ctx);
+  if (!observer) return;
+  spanObservers.delete(ctx);
   try {
-    tracer.onEnd?.(kind, method, ctx.traceId, ctx.spanId, status, Date.now() - ctx.startMs);
+    observer.onEnd?.(kind, method, ctx.traceId, ctx.spanId, status, Date.now() - ctx.startMs);
   } catch {
     // observers must never break the call
   }

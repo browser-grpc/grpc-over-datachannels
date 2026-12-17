@@ -1,0 +1,1 @@
+php Echo and behavior checks passed

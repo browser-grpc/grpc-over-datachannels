@@ -1,0 +1,53 @@
+syntax = "proto3";
+package community;
+import "grpc_dc_auth.proto";
+
+// Enrollment and vouching require a signed-in member. Mutations also require
+// fresh WebAuthn verification for this specific operation and argument.
+service Trust {
+  option (grpc_dc.auth) = "passkey";
+  rpc Profile(Empty) returns (Result);
+  rpc Route(Empty) returns (Result);
+  rpc Challenge(Action) returns (Result);
+  rpc Commit(Confirmed) returns (Result);
+}
+message Empty {}
+message Action { string operation = 1; string argument = 2; }
+message Confirmed { Action action = 1; string ceremony = 2; string assertion = 3; }
+message Result { string json = 1; }
+
+// Deliberately separate from Trust. No login metadata on these calls.
+service Ballot {
+  rpc Snapshot(Empty) returns (Roster) { option (grpc_dc.anonymous) = true; }
+  rpc RosterFor(RosterQuery) returns (Roster) { option (grpc_dc.anonymous) = true; }
+  rpc Vote(Submission) returns (Receipt) { option (grpc_dc.anonymous) = true; }
+}
+message Roster {
+  repeated string members = 1;
+  string scope = 2;
+  string root = 3;
+  string day = 4;
+  string policy = 5;
+  string checkpoint = 6;
+  uint32 quota = 7;
+  string witness = 8;
+}
+message Submission { string choice = 1; string proof = 2; }
+message Receipt { bool accepted = 1; }
+
+// Only the narrow automation capability is valid here.
+service Automation { rpc Ping(Empty) returns (Result); }
+
+// The deployment can impose a higher minimum than the schema.
+service Board {
+  rpc PostComment(Comment) returns (Receipt) {
+    option (grpc_dc.zk_membership) = true;
+    option (grpc_dc.min_account_days) = 0;
+    option (grpc_dc.min_endorsements) = 1;
+    option (grpc_dc.daily_quota) = 2;
+  }
+  rpc Recent(Empty) returns (Comments) { option (grpc_dc.anonymous) = true; }
+}
+message Comment { string text = 1; }
+message Comments { repeated string items = 1; }
+message RosterQuery { string path = 1; string nonce = 2; }

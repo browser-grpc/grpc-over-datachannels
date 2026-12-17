@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <exception>
+#include <map>
 #include <optional>
 #include <random>
 #include <string>
@@ -39,6 +40,7 @@ struct Tracing {
     std::string parent_span_id;
     bool sampled = true;
     std::chrono::steady_clock::time_point start{};
+    Tracer* observer = nullptr;  // Non-owning. Keep alive until all spans end.
   };
 
   struct Parent {
@@ -132,6 +134,7 @@ struct Tracing {
     ctx.sampled = !parent || parent->sampled;
     ctx.start = std::chrono::steady_clock::now();
     if (!ctx.sampled) return ctx;
+    ctx.observer = t;
     try {
       t->OnStart(kind, method, ctx.trace_id, ctx.span_id, ctx.parent_span_id);
     } catch (...) {
@@ -154,8 +157,8 @@ struct Tracing {
   static void TraceEnd(const std::string& kind, const std::string& method,
                        const std::optional<TraceContext>& ctx,
                        const std::string& status) {
-    Tracer* t = TracerSlot();
-    if (!ctx || !t || !ctx->sampled) return;
+    if (!ctx || !ctx->observer || !ctx->sampled) return;
+    Tracer* t = ctx->observer;
     double duration_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ctx->start).count();
     try {

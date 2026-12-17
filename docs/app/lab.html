@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Two-tab WebRTC lab · grpc-dc</title>
+<link rel="stylesheet" href="style.css">
+<body class="peer-lab">
+<header><a href="./">← Lessons</a><h1>Two-tab WebRTC lab</h1>
+<p>Open a peer in this browser. Both tabs exchange connection details over BroadcastChannel. The RPCs use a real, ordered WebRTC DataChannel with no external signaling service.</p>
+</header>
+<section class="connection" aria-label="Peer connection">
+  <div><strong id="role">Client</strong> · <span id="state" role="status">Ready to connect</span></div>
+  <button id="connect">Open peer tab</button>
+  <button id="stop" disabled>Disconnect</button>
+</section>
+<main>
+<section class="pane">
+<h2>Applications</h2>
+<form id="apps">
+  <label>Chat <input id="chat" value="hello" maxlength="300"></label>
+  <button id="send">Send message</button>
+  <hr>
+  <label>Transfer a file up to 256 KiB <input id="file" type="file"></label>
+  <button type="button" id="upload">Send file</button>
+  <hr>
+  <button type="button" id="sample">Stream telemetry</button>
+  <p>Watch five live samples of the peer’s DataChannel buffer.</p>
+</form>
+<h3>Two-player board</h3>
+<p>Move your marker. Both tabs see both players.</p>
+<div class="board" aria-hidden="true"><span id="blue">●</span><span id="red">▲</span></div>
+<label>Position <input type="range" id="position" value="50" aria-label="Player position"></label>
+<output id="positions"></output>
+<h3>Activity</h3>
+<div id="activity" role="log"></div>
+</section>
+<aside class="pane">
+<h2>Connection inspector</h2>
+<dl>
+<dt>ICE state</dt><dd id="ice">Waiting</dd>
+<dt>Selected path</dt><dd id="path">Waiting for ICE</dd>
+<dt>Last RPC duration</dt><dd id="duration">No call yet</dd>
+<dt>DataChannel throughput</dt><dd id="rate">Waiting for data</dd>
+</dl>
+<fieldset><legend>Simulate delivery problems</legend>
+<label>Extra one-way delay (ms) <input type="number" id="delay" value="0" min="0" max="2000"></label>
+<label>Drop outbound messages (%) <input type="number" id="loss" value="0" min="0" max="100"></label>
+<p>This drops application frames before WebRTC sends them. Real network packet loss on a reliable channel can trigger retransmission.</p>
+<button id="clear">Restore delivery</button></fieldset>
+<p>Use Disconnect and Reconnect to start a fresh channel. Allow pop-ups and keep both tabs open on the same origin.</p>
+</aside></main>
+<script type="module" src="lab.mjs"></script>
+</body></html>

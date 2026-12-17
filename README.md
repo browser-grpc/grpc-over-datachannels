@@ -11,6 +11,12 @@
 
 ![Guided first run: generate a client and call it, entirely in the browser](docs/first-run.gif)
 
+[18 guided lessons and language projects](EXAMPLES.md) · [Coverage](COVERAGE.md) · [Migration](MIGRATION.md) · [Benchmarks](BENCHMARKS.md) · [Deployment](examples/deploy/)
+
+[Optional passkey login, JWT authorization and local administration](examples/passwordless/README.md)
+
+[Optional peer attestations and zero-knowledge ballot](examples/trust/README.md)
+
 **New here? Start with [QUICKSTART.md](QUICKSTART.md)** — your
 first browser RPC in about five lines, a Docker client/server
 pair, and stubs for your own `.proto`. Or open the
@@ -40,7 +46,7 @@ paste a `.proto`, get protoc stubs for every language. Keywords:
 `rtcdatachannel`, `protobuf`, `protoc plugin`, `wasm`,
 `browser rpc`, `peer-to-peer`.
 
-This repository is a generated public export (version v0.56.1)
+This repository is a generated public export (version v0.57.0)
 of the grpc-over-datachannels project. Generated code may be used
 without restriction (see GENERATED-CODE-LICENSE.md); everything
 else is Apache-2.0 (see LICENSE).
@@ -204,7 +210,7 @@ table runs natively in every language above and in real browsers.
 
 ## Provenance
 
-Exported from source commit `d42594c72d2dcde6e2b5954722a9e2c3ca208bb1` by the project's
+Exported from source commit `913e67a9c70a75e80892ed0c6fc0055820548f1a` by the project's
 code generator. This tree contains no build system: each language
 directory carries its runtime, generated stubs, examples, and
 tests in that language's usual layout.

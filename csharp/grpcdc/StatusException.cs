@@ -48,7 +48,10 @@ public static class Tracing
     }
 
     /// <summary>One in-flight span's context.</summary>
-    public sealed record TraceContext(string TraceId, string SpanId, string ParentSpanId, bool Sampled, long StartTicks);
+    public sealed record TraceContext(string TraceId, string SpanId, string ParentSpanId, bool Sampled, long StartTicks)
+    {
+        internal ITracer Observer { get; init; }
+    }
 
     /// <summary>Parsed traceparent parent.</summary>
     public sealed record Parent(string TraceId, string SpanId, bool Sampled);
@@ -138,7 +141,7 @@ public static class Tracing
             RandomHex(8),
             parent != null ? parent.SpanId : "",
             parent == null || parent.Sampled,
-            System.Diagnostics.Stopwatch.GetTimestamp());
+            System.Diagnostics.Stopwatch.GetTimestamp()) { Observer = tracer };
         if (!ctx.Sampled)
         {
             return ctx;
@@ -164,7 +167,7 @@ public static class Tracing
 
     public static void TraceEnd(string kind, string method, TraceContext ctx, string status)
     {
-        ITracer tracer = _tracer;
+        ITracer tracer = ctx?.Observer;
         if (ctx == null || tracer == null || !ctx.Sampled)
         {
             return;

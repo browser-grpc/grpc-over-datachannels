@@ -12,10 +12,10 @@ import (
 // Consume reads a dedicated, line-oriented event stream. IDs need only be
 // unique among in-flight calls. No raw line is included in errors or metrics.
 func (m *Monitor) Consume(in io.Reader) error {
-	pending := map[string]func(string, string, string){}
+	pending := map[string]func(string, string, string, string){}
 	defer func() {
 		for _, finish := range pending {
-			finish("UNAVAILABLE", "", "")
+			finish("UNAVAILABLE", "", "", "")
 		}
 		m.SetReady(false)
 	}()
@@ -32,15 +32,15 @@ func (m *Monitor) Consume(in io.Reader) error {
 			if len(f) != 3 || len(f[1]) > 64 || pending[f[1]] != nil || len(pending) >= 16384 || !methodPath.MatchString(f[2]) {
 				return bad
 			}
-			pending[f[1]] = m.BeginRPC(f[2])
+			pending[f[1]] = m.BeginSpanRPC(f[2])
 		case "end":
-			if (len(f) != 3 && len(f) != 5) || pending[f[1]] == nil || !statusName.MatchString(f[2]) {
+			if (len(f) != 3 && len(f) != 5 && len(f) != 6) || pending[f[1]] == nil || !statusName.MatchString(f[2]) {
 				return bad
 			}
-			if len(f) == 3 {
-				f = append(f, "", "")
+			for len(f) < 6 {
+				f = append(f, "")
 			}
-			pending[f[1]](f[2], f[3], f[4])
+			pending[f[1]](f[2], f[3], f[4], f[5])
 			delete(pending, f[1])
 		case "ready":
 			if len(f) != 2 || (f[1] != "0" && f[1] != "1") {

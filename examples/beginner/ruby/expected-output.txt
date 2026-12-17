@@ -1,0 +1,1 @@
+ruby Echo and behavior checks passed

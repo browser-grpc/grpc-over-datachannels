@@ -82,13 +82,23 @@ function getDataViewMemory0() {
     return cachedDataViewMemory0;
 }
 /**
- * Serve the generated Echo service over the given JS transport.
- * Returns immediately; serving runs as a local task until the
- * transport closes.
- * @param {any} transport
+ * Run the nested tracing scenario and resolve with its JSON.
+ * @returns {Promise<string>}
  */
-export function echo_server(transport) {
-    wasm.echo_server(transport);
+export function echo_tracing() {
+    const ret = wasm.echo_tracing();
+    return ret;
+}
+
+/**
+ * One unary call over the JS transport with the recorder
+ * registered; resolves with the response plus recorded spans.
+ * @param {any} transport
+ * @returns {Promise<string>}
+ */
+export function echo_client_tracing(transport) {
+    const ret = wasm.echo_client_tracing(transport);
+    return ret;
 }
 
 /**
@@ -104,12 +114,22 @@ export function echo_client(transport) {
 }
 
 /**
- * Run the nested tracing scenario and resolve with its JSON.
- * @returns {Promise<string>}
+ * Serve Echo over the JS transport with the matrix recorder
+ * registered (spans readable via echo_tracing_spans).
+ * @param {any} transport
  */
-export function echo_tracing() {
-    const ret = wasm.echo_tracing();
-    return ret;
+export function echo_server_tracing(transport) {
+    wasm.echo_server_tracing(transport);
+}
+
+/**
+ * Serve the generated Echo service over the given JS transport.
+ * Returns immediately; serving runs as a local task until the
+ * transport closes.
+ * @param {any} transport
+ */
+export function echo_server(transport) {
+    wasm.echo_server(transport);
 }
 
 /**
@@ -129,26 +149,6 @@ export function echo_tracing_spans() {
     }
 }
 
-/**
- * One unary call over the JS transport with the recorder
- * registered; resolves with the response plus recorded spans.
- * @param {any} transport
- * @returns {Promise<string>}
- */
-export function echo_client_tracing(transport) {
-    const ret = wasm.echo_client_tracing(transport);
-    return ret;
-}
-
-/**
- * Serve Echo over the JS transport with the matrix recorder
- * registered (spans readable via echo_tracing_spans).
- * @param {any} transport
- */
-export function echo_server_tracing(transport) {
-    wasm.echo_server_tracing(transport);
-}
-
 let WASM_VECTOR_LEN = 0;
 
 function passArray8ToWasm0(arg, malloc) {
@@ -160,19 +160,19 @@ function passArray8ToWasm0(arg, malloc) {
 function __wbg_adapter_22(arg0, arg1, arg2) {
     const ptr0 = passArray8ToWasm0(arg2, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    wasm._dyn_core__ops__function__FnMut__A____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h701e37b81ed54114(arg0, arg1, ptr0, len0);
+    wasm._dyn_core__ops__function__FnMut__A____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h5b0a6e67c192dcc3(arg0, arg1, ptr0, len0);
 }
 
 function __wbg_adapter_25(arg0, arg1) {
-    wasm._dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h3b52059ee760b610(arg0, arg1);
+    wasm._dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h2c5d8e5dab46f405(arg0, arg1);
 }
 
 function __wbg_adapter_28(arg0, arg1, arg2) {
-    wasm.closure218_externref_shim(arg0, arg1, arg2);
+    wasm.closure214_externref_shim(arg0, arg1, arg2);
 }
 
 function __wbg_adapter_53(arg0, arg1, arg2, arg3) {
-    wasm.closure240_externref_shim(arg0, arg1, arg2, arg3);
+    wasm.closure236_externref_shim(arg0, arg1, arg2, arg3);
 }
 
 async function __wbg_load(module, imports) {
@@ -301,16 +301,16 @@ function __wbg_get_imports() {
         const ret = false;
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper314 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 127, __wbg_adapter_22);
+    imports.wbg.__wbindgen_closure_wrapper379 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 124, __wbg_adapter_22);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper823 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 206, __wbg_adapter_25);
+    imports.wbg.__wbindgen_closure_wrapper910 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 204, __wbg_adapter_25);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper918 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 219, __wbg_adapter_28);
+    imports.wbg.__wbindgen_closure_wrapper960 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 215, __wbg_adapter_28);
         return ret;
     };
     imports.wbg.__wbindgen_init_externref_table = function() {

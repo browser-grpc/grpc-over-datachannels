@@ -359,3 +359,60 @@ test("monitoring counts unsampled calls and isolates observer failures", async (
     await client.unary(new EchoRequest({message: "ok"}));
   } finally { setTracer(null); }
 });
+
+test("rotating the observer inside a handler closes both spans on the original", async () => {
+  const original = recorder(), replacement = recorder();
+  const client = setup(original.tracer, {
+    ...handlers(),
+    unary(req) {
+      setTracer(replacement.tracer);
+      return new EchoResponse({ message: req.message });
+    },
+  });
+  try {
+    await client.unary(new EchoRequest({ message: "rotate" }));
+    assert.equal(original.starts.length, 2);
+    assert.deepEqual(original.ends.map(e => e.spanId).sort(), original.starts.map(e => e.spanId).sort());
+    assert.deepEqual(replacement.ends, []);
+  } finally {
+    setTracer(null);
+  }
+});
+
+test("OTLP transport failure is visible to flush and leaves the RPC successful", async () => {
+  const { OtlpTracer } = await import("../examples/otlp_tracer.js");
+  const tracer = new OtlpTracer({ sender() { throw new Error("unreachable"); } });
+  try {
+    const client = setup(tracer);
+    const response = await client.unary(new EchoRequest({ message: "ok" }));
+    assert.equal(response.message, "echo: ok");
+    assert.equal(await tracer.flush(), false);
+    assert.equal(tracer.open.size, 0);
+  } finally {
+    setTracer(null);
+  }
+});
+
+test("a schema-declared private RPC needs no proof header to suppress both observers", async () => {
+  const rec = recorder();
+  const [a, b] = memoryDataChannelPair();
+  const service = createEchoService(handlers());
+  const path = "/example.PublicBoard/Recent";
+  const server = new Server();
+  server.addService({ name: "example.PublicBoard", methods: {
+    Recent: { ...service.methods.Unary, path, anonymous: true },
+  } });
+  server.serve(b);
+  setTracer(rec.tracer);
+  try {
+    const channel = new Channel(a);
+    channel.registerAnonymousMethod(path);
+    const call = metadata => channel.unary(path, new EchoRequest(), EchoRequest, EchoResponse, { metadata });
+    await call({});
+    await assert.rejects(call({ authorization: "private" }), e => e.code === StatusCode.PERMISSION_DENIED);
+    assert.deepEqual(rec.starts, []);
+    assert.deepEqual(rec.ends, []);
+  } finally {
+    setTracer(null);
+  }
+});

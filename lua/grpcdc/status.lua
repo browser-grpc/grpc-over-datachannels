@@ -53,6 +53,7 @@ end
 -- Dependency-free: sampling and export are the app's problem.
 
 local tracer = nil
+local spanObservers = setmetatable({}, { __mode = "k" })
 
 local function setTracer(t)
   tracer = t
@@ -133,6 +134,7 @@ local function traceStart(kind, method, parent)
   end
   if ctx.sampled == false then return ctx end
   pcall(function()
+    spanObservers[ctx] = tracer
     if tracer.onStart then
       tracer.onStart(kind, method, ctx.traceId, ctx.spanId, ctx.parentSpanId)
     end
@@ -152,7 +154,9 @@ local function parentOf(ctx)
 end
 
 local function traceEnd(kind, method, ctx, status)
-  if ctx == nil or tracer == nil or ctx.sampled == false then return end
+  local tracer = spanObservers[ctx]
+  if tracer == nil then return end
+  spanObservers[ctx] = nil
   pcall(function()
     if tracer.onEnd then
       tracer.onEnd(kind, method, ctx.traceId, ctx.spanId, status,

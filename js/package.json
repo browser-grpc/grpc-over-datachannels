@@ -1,6 +1,6 @@
 {
   "name": "grpc-dc",
-  "version": "0.56.1",
+  "version": "0.57.0",
   "description": "gRPC in the browser over WebRTC DataChannels: dependency-free generated gRPC clients & servers for JavaScript — no grpc-web proxy, no external runtime",
   "keywords": [
     "grpc",
@@ -36,6 +36,7 @@
     "./http2": "./src/http2.js",
     "./eventbus_gitlog": "./src/eventbus_gitlog.js",
     "./stdio": "./src/stdio.js",
+    "./tracing": "./src/tracing.js",
     "./connect": "./src/connectdc.js",
     "./connectmux": "./src/connectmux.js"
   },

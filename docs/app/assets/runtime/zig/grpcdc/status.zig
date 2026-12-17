@@ -66,6 +66,7 @@ pub fn RecvResult(comptime T: type) type {
 // stays dependency-free: sampling and export are the app's problem.
 
 pub const TraceContext = struct {
+    observer: ?Tracer = null, // Caller owns the callback context until completion.
     trace_id: [32]u8,
     span_id: [16]u8,
     parent_span_id: [16]u8,
@@ -204,6 +205,7 @@ pub fn traceStart(kind: []const u8, method: []const u8, parent: ?Parent) ?TraceC
     }
     ctx.sampled = if (parent) |par| par.sampled else true;
     ctx.start_ms = traceNowMs();
+    ctx.observer = t;
     if (!ctx.sampled) return ctx;
     const parent_span: []const u8 = if (ctx.has_parent) &ctx.parent_span_id else "";
     t.on_start(t.ctx, kind, method, &ctx.trace_id, &ctx.span_id, parent_span);
@@ -224,8 +226,8 @@ pub fn parentOf(ctx: ?*const TraceContext) ?Parent {
 }
 
 pub fn traceEnd(kind: []const u8, method: []const u8, ctx: ?TraceContext, status: []const u8) void {
-    const t = tracer orelse return;
     const c = ctx orelse return;
+    const t = c.observer orelse return;
     if (!c.sampled) return;
     const duration_ms: f64 = if (c.start_ms == 0) 0 else @floatFromInt(traceNowMs() - c.start_ms);
     t.on_end(t.ctx, kind, method, &c.trace_id, &c.span_id, status, duration_ms);

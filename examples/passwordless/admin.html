@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vault administration</title>
+<link rel="stylesheet" href="/style.css">
+<main>
+<header>grpc-dc / Local administration <a href="/">Vault</a></header>
+<h1>Access and sessions</h1>
+<label>Administrator token <input type="password" id="token" autocomplete="off"></label>
+<button id="connect">Connect</button> <button id="lock">Lock</button>
+<p role="status" id="output">Locked</p>
+<div id="panel" hidden>
+<section><h2>Enrollment</h2>
+<p>Give the one-time code privately to the person you want to invite.</p>
+<button id="invite">Create five-minute invitation</button>
+<pre id="code"></pre></section>
+<section><h2>Users</h2>
+<p>Readers can read. Editors can also write. Changing access signs the user out.</p>
+<div id="users"></div></section>
+<section id="keyPanel" hidden><h2>Registered passkeys</h2><div id="keyRows"></div></section>
+<section><h2>Active sessions</h2><div id="sessions"></div>
+<button id="rotate">Rotate signing key and revoke all sessions</button>
+</section>
+<section id="communityPanel" hidden><h2>Community trust</h2>
+<p>Current membership and activity, with cumulative withdrawal and revocation counts.</p>
+<div id="community"></div></section>
+<section><h2>RPC activity</h2><div id="rpc"></div></section>
+<section><h2>TURN relay</h2><div id="relay"></div></section>
+<section><h2>Live decisions</h2>
+<p id="counts"></p><ol id="events"></ol></section>
+</div>
+</main>
+<script type="module" src="/admin.mjs"></script>
+</html>

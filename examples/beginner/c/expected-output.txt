@@ -1,0 +1,1 @@
+c Echo and behavior checks passed

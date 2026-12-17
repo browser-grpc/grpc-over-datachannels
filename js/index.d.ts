@@ -36,6 +36,7 @@ export declare function decodeFrame(
 export declare function encodeTimeout(timeoutMs: number): string;
 export declare function parseTimeout(text: string): number | null;
 export declare function setTracer(tracer: unknown): void;
+export declare function registerAnonymousMethod(path: string): void;
 export declare function setTraceFilter(patterns: unknown): void;
 export declare function toHex(bytes: Uint8Array): string;
 export declare function fromHex(hex: string): Uint8Array;
@@ -64,6 +65,7 @@ export declare class Endpoint {
 }
 
 export declare class Channel {
+  registerAnonymousMethod(path: string): void;
   readonly endpoint: Endpoint;
   constructor(dcOrEndpoint: DataChannelLike | Endpoint,
               options?: { parity?: "odd" | "even" });
@@ -104,7 +106,7 @@ export interface CallContext {
 
 export declare class Server {
   monitor: null | ((method: string) => (status: string, span: {traceId: string; spanId: string} | null) => void);
-  monitorTo(emit: (line: string) => void): void;
+  monitorTo(emit: (line: string) => void, options?: { parents?: boolean }): void;
   addService(definition: ServiceDef): void;
   serve(dcOrEndpoint: DataChannelLike | Endpoint,
         options?: { parity?: "odd" | "even" }): void;

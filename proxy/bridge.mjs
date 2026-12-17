@@ -22,7 +22,7 @@ import http2 from "node:http2";
 import { spawn } from "node:child_process";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { Endpoint, FrameType, StatusCode, StatusError, StatusName, encodeFrame } from "../js/index.js";
-import { formatTraceparent, headersFrame, parseTraceparent, parseTimeout, statusFrame, traceEnd, traceStart } from "../js/src/codec.js";
+import { checkAnonymousMetadata, formatTraceparent, headersFrame, parseTraceparent, parseTimeout, statusFrame, traceEnd, traceStart } from "../js/src/codec.js";
 
 const { HTTP2_HEADER_PATH, HTTP2_HEADER_STATUS, HTTP2_HEADER_CONTENT_TYPE } = http2.constants;
 
@@ -246,8 +246,16 @@ export function serveHttp2ToDc({ port, endpoint, host = "127.0.0.1", tls = null 
     // traceparent and rewrite the downstream traceparent to it,
     // so the server span parents to the proxy span. Dormant
     // (traceStart returns null) when no tracer is registered.
-    const proxyTraceCtx = traceStart("proxy", path, parseTraceparent(requestMetadata.traceparent));
+    let proxyTraceCtx = null;
     let proxyTraceEnded = false;
+    try {
+      if (!checkAnonymousMetadata(path, requestMetadata)) {
+        proxyTraceCtx = traceStart("proxy", path, parseTraceparent(requestMetadata.traceparent));
+      }
+    } catch (error) {
+      finish(error);
+      return;
+    }
     if (proxyTraceCtx !== null) {
       requestMetadata.traceparent = formatTraceparent(proxyTraceCtx.traceId, proxyTraceCtx.spanId, proxyTraceCtx.sampled);
     }
@@ -337,6 +345,22 @@ export function serveHttp2ToDc({ port, endpoint, host = "127.0.0.1", tls = null 
 export function serveDcToHttp2({ grpcAuthority, endpoint }) {
   const session = http2.connect(`http://${grpcAuthority}`);
   endpoint.dispatcher = async (path, headers, input, sink) => {
+    const metadata = { ...headers.metadata };
+    const span = checkAnonymousMetadata(path, metadata) ? null
+      : traceStart("proxy", path, parseTraceparent(metadata.traceparent));
+    if (span) metadata.traceparent = formatTraceparent(span.traceId, span.spanId, span.sampled);
+    let status = "OK";
+    try {
+      return await forward(path, { ...headers, metadata }, input, sink);
+    } catch (error) {
+      status = StatusName[error?.code] ?? "INTERNAL";
+      throw error;
+    } finally {
+      traceEnd("proxy", path, span, status);
+    }
+  };
+
+  async function forward(path, headers, input, sink) {
     const requestHeaders = {
       ":path": path,
       ":method": "POST",
@@ -485,7 +509,7 @@ export function serveDcToHttp2({ grpcAuthority, endpoint }) {
     await sendHeadersOnce();
     // The endpoint merges returned trailers into the OK status.
     return { trailers: trailerMeta };
-  };
+  }
   return session;
 }
 

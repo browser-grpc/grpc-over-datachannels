@@ -1,0 +1,10 @@
+services:
+  playground:
+    image: grpc-dc-playground:v0.57.0
+    build:
+      context: ../..
+      dockerfile: examples/deploy/Dockerfile
+    ports: ["127.0.0.1:8080:8080"]
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

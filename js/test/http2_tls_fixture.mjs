@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { Endpoint, Server, StatusCode, StatusError, memoryDataChannelPair } from "../index.js";
 import { EchoResponse } from "../examples/echo_pb.js";
 import { createEchoService } from "../examples/echo_grpc_dc.js";
-import { serveHttp2ToDc } from "../../oracle/bridge.mjs";
+import { serveHttp2ToDc } from "../../proxy/bridge.mjs";
 
 const handlers = {
   async unary(req, ctx) {

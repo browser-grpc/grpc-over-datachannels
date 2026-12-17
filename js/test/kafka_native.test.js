@@ -12,6 +12,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
+import { newTraceContext, setTracer, traceEnd } from "../src/codec.js";
+import { consumeWithTrace, produceWithTrace } from "../src/tracing.js";
 import { KafkaNativeClient } from "../src/kafka_native.js";
 import {
   Acks,
@@ -30,7 +32,7 @@ const enc = (s) => new TextEncoder().encode(s);
 const dec = (b) => new TextDecoder().decode(b);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test("KafkaNativeClient roundtrip", { skip: !BROKER }, async () => {
+test("KafkaNativeClient roundtrip", { skip: !BROKER }, async (t) => {
   const client = new KafkaNativeClient(BROKER);
   const topic = `js-kafka-native-${randomUUID().slice(0, 8)}`;
   try {
@@ -54,25 +56,43 @@ test("KafkaNativeClient roundtrip", { skip: !BROKER }, async () => {
       await sleep(250);
     }
 
-    const produced = await client.produce(new ProduceRequest({
+    const starts = [];
+    setTracer({
+      onStart(kind, path, traceId, spanId, parentSpanId) {
+        starts.push({ kind, traceId, spanId, parentSpanId });
+      },
+    });
+    t.after(() => setTracer(null));
+    const root = newTraceContext("internal", "/test.Broker/Trace");
+    const produced = await produceWithTrace(client, new ProduceRequest({
       topic,
       partition: 0,
       records: ["one", "two", "three"].map(
         (v) => new Record({ value: enc(v) })),
       acks: Acks.ACKS_ALL,
-    }));
+    }), root);
     assert.equal(produced.errorCode, 0);
 
     const stream = client.consume(new ConsumeRequest({
       topic, partition: 0, offset: -2n, maxRecords: 10, maxWaitMs: 2000,
     }));
+    const producer = starts.find(s => s.kind === "producer");
+    assert.equal(producer.parentSpanId, root.spanId);
     const values = [];
     for await (const chunk of stream) {
       assert.equal(chunk.errorCode, 0);
-      for (const r of chunk.records) values.push(dec(r.value));
+      for (const r of chunk.records) {
+        await consumeWithTrace(r, ctx => {
+          assert.equal(ctx.traceId, root.traceId);
+          assert.equal(ctx.parentSpanId, producer.spanId);
+          values.push(dec(r.value));
+        });
+      }
       if (values.length >= 3) break;
     }
     stream.close();
+    traceEnd("internal", "/test.Broker/Trace", root, "OK");
+    assert.equal(starts.filter(s => s.kind === "consumer").length, 3);
     assert.deepEqual(values, ["one", "two", "three"]);
 
     const latest = await client.listOffsets(new ListOffsetsRequest({

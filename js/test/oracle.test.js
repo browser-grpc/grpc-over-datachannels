@@ -1,5 +1,5 @@
 // Oracle tests: the official grpc-java implementation, bridged over
-// TCP<->DataChannel by oracle/bridge.mjs, must agree with our runtimes
+// TCP<->DataChannel by proxy/bridge.mjs, must agree with our runtimes
 // on every case of the Racket-generated scenario file
 // (fixtures/oracle_scenarios.txt). Skips when the Java oracle or the
 // Rust example binaries are not built (Dockerfile.ci builds both).
@@ -18,7 +18,7 @@ import { startAgent } from "../../proxy/grpc-dc-agent.mjs";
 import { dialDc, startIngressProxy } from "../../proxy/grpc-dc-proxy.mjs";
 import { runOracleScenarios } from "./oracle_driver.generated.js";
 import { EchoClient, createEchoService } from "../examples/echo_grpc_dc.js";
-import { StdioChannel, serveDcToHttp2, serveHttp2ToDc } from "../../oracle/bridge.mjs";
+import { StdioChannel, serveDcToHttp2, serveHttp2ToDc } from "../../proxy/bridge.mjs";
 
 // GRPC_DC_REQUIRE_ORACLE (set in the CI image, whose Dockerfile
 // builds both oracles) turns an availability skip into a hard

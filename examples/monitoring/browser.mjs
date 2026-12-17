@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { Server } from "../../js/src/server.js";
+import { setTracer } from "../../js/src/codec.js";
 import { EchoResponse } from "../../js/examples/echo_pb.js";
 import { createEchoService } from "../../js/examples/echo_grpc_dc.js";
 import { RendezvousListener } from "../../webrtc/js/rendezvous.js";
@@ -82,7 +83,9 @@ export async function startDemo({ emit, dashboard }) {
   await loadRustCores();
   const link = new Link();
   const server = new Server();
-  server.monitorTo(emit);
+  const tracing = process.env.GRPC_DC_DEMO_TRACING === "1";
+  if (tracing) setTracer({});
+  server.monitorTo(emit, { parents: tracing });
   server.addService(
     createEchoService({
       unary: (req) => new EchoResponse({ message: req.message }),

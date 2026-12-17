@@ -92,6 +92,7 @@ typedef struct {
     int active;
     int sampled;
     int64_t start_ms;
+    grpcdc_tracer observer; /* ctx must outlive in-flight spans */
 } grpcdc_trace_context;
 
 /* Begin a span; parent_traceparent may be NULL. The returned

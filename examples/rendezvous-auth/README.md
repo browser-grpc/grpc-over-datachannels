@@ -43,4 +43,4 @@ server rejects bad or expired tokens with `UNAUTHENTICATED`
 and under-scoped ones with `PERMISSION_DENIED`; handlers see
 verified claims as `ctx.claims`. Set `RENDEZVOUS_SECRET` in
 production — the issuer and the rendezvous server must share
-it, and it must not be the dev default.
+it. The local example generates a fresh secret on startup if none is configured.

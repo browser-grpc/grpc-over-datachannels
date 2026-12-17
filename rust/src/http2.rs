@@ -1189,6 +1189,31 @@ pub mod proxy {
     use futures_util::StreamExt;
     use tokio::net::TcpListener;
 
+    // Dropping the forwarding future must also finish its span.
+    struct ProxySpan {
+        path: String,
+        ctx: crate::status::TraceContext,
+        status: &'static str,
+    }
+
+    impl Drop for ProxySpan {
+        fn drop(&mut self) {
+            crate::status::trace_end("proxy", &self.path, Some(&self.ctx), self.status);
+        }
+    }
+
+    fn proxy_span(path: &str, metadata: &mut Metadata, parent: Option<&crate::status::TraceContext>)
+        -> Result<Option<ProxySpan>, Status>
+    {
+        use crate::status::*;
+        if check_anonymous_metadata(path, metadata)? { return Ok(None); }
+        let parent = parent.map(trace_parent_of).or_else(|| parse_traceparent(metadata.get("traceparent")));
+        Ok(trace_start("proxy", path, parent).map(|ctx| {
+            metadata.insert("traceparent".into(), format_traceparent(&ctx.trace_id, &ctx.span_id, ctx.sampled));
+            ProxySpan { path: path.to_string(), ctx, status: "CANCELLED" }
+        }))
+    }
+
     fn header_value(headers: &H2Headers, name: &str) -> Option<String> {
         headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
     }
@@ -1227,9 +1252,17 @@ pub mod proxy {
         let path = header_value(&headers, ":path").unwrap_or_default();
         let encoding = header_value(&headers, "grpc-encoding").unwrap_or_else(|| "identity".into());
         let mut parser = LpmParser::new(encoding);
-        let request_metadata = metadata_from_h2(&headers);
+        let mut request_metadata = metadata_from_h2(&headers);
         let (dc_id, mut dc_rx) = endpoint.open_stream();
         let state = Arc::new(Mutex::new((false, false)));
+
+        let mut span = match proxy_span(&path, &mut request_metadata, None) {
+            Ok(span) => span,
+            Err(status) => {
+                finish(&stream, &state, &endpoint, dc_id, status);
+                return;
+            }
+        };
 
         // HTTP/2 -> DataChannel.
         let ep = endpoint.clone();
@@ -1305,12 +1338,14 @@ pub mod proxy {
                     if stream.send_data(data, false).await.is_err() { break; }
                 }
                 StreamEvent::Trailers(status) | StreamEvent::Rst(status) => {
+                    if let Some(span) = &mut span { span.status = status.code.name(); }
                     finish(&stream, &state, &endpoint, dc_id, status);
                     return;
                 }
                 StreamEvent::HalfClose => {}
             }
         }
+        if let Some(span) = &mut span { span.status = "UNAVAILABLE"; }
         finish(&stream, &state, &endpoint, dc_id, Status::unavailable("data channel closed"));
     }
 
@@ -1482,7 +1517,15 @@ pub mod proxy {
         endpoint.set_fallback_handler(Arc::new(move |call| {
             let client = client.clone();
             let authority = authority.clone();
-            Box::pin(dc_to_http2_call(client, authority, call))
+            Box::pin(async move {
+                let mut call = call;
+                let mut span = proxy_span(&call.ctx.path, &mut call.ctx.metadata, call.ctx.trace_context.as_ref())?;
+                let result = dc_to_http2_call(client, authority, call).await;
+                if let Some(span) = &mut span {
+                    span.status = result.as_ref().err().map_or("OK", |s| s.code.name());
+                }
+                result
+            })
         }));
         endpoint.run().await;
         Ok(())

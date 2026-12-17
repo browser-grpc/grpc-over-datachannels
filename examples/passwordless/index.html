@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Passkey Vault · grpc-dc</title>
+<link rel="stylesheet" href="style.css">
+<body class="vault">
+<main>
+<header><span>grpc-dc &nbsp; / &nbsp; WebRTC</span><strong id="identity">Signed out</strong></header>
+<h1>Passkey Vault</h1>
+<p>Public and protected calls share one WebRTC channel. Check health before signing in.</p>
+<button id="health">Check public health</button>
+<section><h2>Account</h2>
+<p>Choose an existing passkey or create one for a new account. No name or email needed.</p>
+<label id="invitation" hidden>Invitation code <input type="password" autocomplete="off" id="invite"></label>
+<label id="factor" hidden>Authenticator or recovery code <input id="code" autocomplete="one-time-code"></label>
+<button id="register">Register passkey</button>
+<button id="login">Sign in with a passkey</button>
+<button id="legacy" hidden>Use an older named credential</button>
+<p>Registration creates a separate read-only account. To return to an existing account, select Sign in.</p>
+<button id="read">Read vault</button>
+<button id="write">Try writing</button>
+<button id="echo" hidden>Call private Echo</button>
+</section>
+<section id="keys" hidden><h2>Passkeys</h2>
+<p>Sign in first. To add a device, verify an existing passkey, then select a different provider or security key when asked where to save the new one.</p>
+<button id="add">Add passkey</button>
+<button id="saveKey" hidden>Choose where to save the new passkey</button> <button id="showKeys">List passkeys</button>
+<ul id="keyList"></ul>
+<div id="rescue" hidden>
+<h2>Account recovery</h2>
+<p>Save your codes offline. Generating a new set invalidates the old ones. Recovery replaces every passkey, signs out all sessions and leaves your second factor enabled.</p>
+<button id="issueCodes">Generate recovery codes</button>
+<pre id="codes"></pre><button id="hideCodes">Hide codes</button>
+<label>Account recovery code <input type="password" id="recovery" autocomplete="off"></label>
+<p>If you have a second factor, also enter its code in the Account section above.</p>
+<button id="recover">Recover with a new passkey</button>
+</div></section>
+<section id="setup" hidden><h2>Add an authenticator</h2>
+<p>Sign in first. Add the setup key to an authenticator app, enter its six-digit code above and confirm with your passkey. Save the recovery codes before leaving.</p>
+<button id="begin">Get setup key</button> <button id="confirm">Confirm and sign out</button>
+<pre id="secret"></pre></section>
+<section><h2>Sessions</h2>
+<p id="renewal" hidden>Active sessions renew about one minute before token expiry. Sign-in is required again after eight hours.</p>
+<button id="refresh">Refresh token</button>
+<button id="list">List sessions</button>
+<button id="logout">Sign out</button>
+<ul id="sessions"></ul></section>
+<section id="trust" hidden>
+<h2>Community membership</h2>
+<details id="walkthrough" open>
+<summary>Try anonymous access in two browser profiles</summary>
+<p id="routeInfo"></p>
+<progress id="trustProgress" value="0" max="5" aria-label="Tutorial progress"></progress>
+<ol id="trustSteps">
+<li>Register, sign in and join in both profiles. Each gets a different voting key.</li>
+<li>Show an invitation in one profile and confirm in the other. Compare codes and approve, then refresh both profiles.</li>
+<li>Check the ballot roster. Compare fingerprints and history at the same revision.</li>
+<li>Vote once. Try voting again to see the daily limit.</li>
+<li>Post a comment. Watch the feed in the other profile and withdraw the link here to see access end.</li>
+</ol>
+<p id="trustHint" aria-live="polite"></p>
+</details>
+<p>The issuer sees your public commitment and meetings. Eligible commitments appear on a public roster. Your private voting key stays in this browser. Clearing browser data or changing devices can lose it. A synced passkey does not sync this key.</p>
+<button id="join">Join community</button>
+<button id="profile">Refresh membership</button>
+<button id="leave">Leave community</button>
+<p id="membership"></p>
+<h3>Meet a peer</h3>
+<p>Only confirm a person you know. Both accounts spend one endorsement. Attestations expire after 180 days. An attestation records mutual approval and cannot prove physical presence or unique personhood.</p>
+<button id="offer">Show invitation</button>
+<canvas id="inviteQR" hidden></canvas><pre id="outCode"></pre>
+<label>Invitation code <input id="inCode" autocomplete="off"></label>
+<button id="scan">Scan QR for 15 seconds</button>
+<button id="meet">Confirm meeting</button>
+<video id="camera" muted playsinline hidden></video>
+<p>The browser reads the QR code locally and sends only the invitation code when you confirm.</p>
+<strong id="compare"></strong>
+<p>Hosting? Refresh membership after your peer confirms. Compare the codes in person before accepting.</p>
+<strong id="phrase"></strong>
+<button id="seal" hidden>Codes match</button>
+<ul id="links"></ul>
+<h3>Move your voting key</h3>
+<p>Sign in to the same account on both devices. On the new device, create a replacement key. On the original device, approve its code. The old key stops immediately, and the new one activates on the next UTC day.</p>
+<button id="prepare">Create replacement on this device</button>
+<canvas id="transferQR" hidden></canvas><pre id="transferCode"></pre>
+<label>Code from your new device <input id="replacement" autocomplete="off"></label>
+<button id="scanTransfer">Scan transfer QR</button>
+<button id="transfer">Approve replacement</button>
+<h3>Daily ballot</h3>
+<p>Should the community hold a meetup tomorrow? Submit one response per voting key per UTC day. A zero-knowledge proof hides which eligible key voted. The server sees the choice and network connection.</p>
+<button id="yes">Vote yes</button> <button id="no">Vote no</button>
+<h3>Community board</h3>
+<p>Two public comments per voting key and UTC day. Use each slot once. The board shows today's ten most recent comments. Leave out any identifying details.</p>
+<label>Message <input id="comment" maxlength="240" autocomplete="off"></label>
+<label>Daily slot <select id="slot"><option value="0">First</option><option value="1">Second</option></select></label>
+<button id="post">Post comment</button> <button id="recent">Load comments</button>
+<ol id="comments"></ol>
+<label>Subscription slot <select id="watchSlot"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+<button id="watch">Watch for one minute</button>
+<button id="endWatch" hidden>Stop watching</button>
+<p id="watchStatus" role="status"></p>
+<h3>Roster transparency</h3>
+<p>Compare the issuer fingerprint and history digest with a peer for the same method and revision. Stop if they differ. Your first visit establishes the local record.</p>
+<button id="inspect">Check ballot roster</button>
+<pre id="checkpoint"></pre>
+<h3>Automation</h3>
+<p>Delegate only the Ping method for an hour. All bot keys share a limit of 30 pings per day for your account. Reissuing replaces the previous key.</p>
+<button id="delegate">Issue bot key</button>
+<button id="stopBot">Revoke bot key</button>
+<label>Private bot key <input id="botToken" type="password" autocomplete="off"></label>
+<button id="pingBot">Test automated ping</button>
+</section>
+<section><h2>Try it yourself</h2>
+<p>Run these experiments on the same channel. Each checkmark reflects a real response.</p>
+<ol id="lesson">
+<li>Check public health before signing in.</li>
+<li>Read the vault while signed out. Status 16 means a credential is missing.</li>
+<li>Register, sign in and read the vault.</li>
+<li>Try writing with read access. Status 7 means you need additional permissions.</li>
+<li>Refresh the token, sign out and try reading again.</li>
+</ol></section>
+</main>
+<p role="status" id="output">Ready</p>
+<script type="module" src="/client.mjs"></script>
+</body>
+</html>

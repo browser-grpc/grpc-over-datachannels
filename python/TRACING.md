@@ -24,6 +24,16 @@ capability itself is always present and dormant. Sampling
 and export (OTLP or otherwise) are the application's 
 problem — see the `tracing_demo` and `otlp_tracer` examples.
 
+## Observer lifetime and privacy
+
+Each sampled span ends on the observer that started it, even after
+replacement or removal. Keep any external resources it uses alive
+until all in-flight spans finish. Treat the context as process-local.
+Use the traceparent formatter for propagation.
+
+Keep private RPCs out of the trace filter and their request metadata free of identity fields.
+A filter alone does not remove caller-supplied headers.
+
 ## Starting a trace (client-initiated)
 
 A client call with no parent starts a root span 
@@ -51,7 +61,7 @@ metadata.
 
 ## Tests
 
-Run with `make test-python` (in the CI image). Tracing coverage:
+Run with `docker build -f docker/python.Dockerfile -t grpc-dc-python . && docker run --rm grpc-dc-python` from the repository root. Tracing coverage:
 
 - [`test_otlp_tracer.py`](tests/test_otlp_tracer.py) — Tracing: traceparent propagation, span observers, nested calls
 - [`test_trace_option.py`](tests/test_trace_option.py) — Tracing: traceparent propagation, span observers, nested calls

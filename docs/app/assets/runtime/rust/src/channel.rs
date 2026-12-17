@@ -217,7 +217,7 @@ impl Channel {
             );
         }
         let mut trace_ctx = None;
-        if crate::status::tracing_enabled() {
+        if !crate::status::check_anonymous_metadata(path, &metadata)? && crate::status::tracing_enabled() {
             let parent = crate::status::parse_traceparent(metadata.get("traceparent"))
                 .or_else(|| options.trace_parent.clone());
             trace_ctx = crate::status::trace_start("client", path, parent);

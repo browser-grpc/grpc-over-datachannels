@@ -135,6 +135,10 @@ def parse_traceparent(value):
     return (trace_id, span_id, bool(flags_int & 1))
 
 
+class _TraceContext(dict):
+    """Keep the observer out of the wire fields and mapping repr."""
+
+
 def trace_start(kind, method, parent):
     """Begin a span; parent is a parsed traceparent or None.
 
@@ -144,34 +148,37 @@ def trace_start(kind, method, parent):
     the context still propagates (flags 00) but no span is
     recorded.
     """
-    if _tracer is None or not _trace_allowed(method):
+    observer = _tracer
+    if observer is None or not _trace_allowed(method):
         return None
     if parent is not None:
         trace_id, parent_span_id, sampled = parent
     else:
         trace_id, parent_span_id, sampled = _new_trace_id(), "", True
-    ctx = {
+    ctx = _TraceContext({
         "trace_id": trace_id,
         "span_id": _new_span_id(),
         "parent_span_id": parent_span_id,
         "sampled": sampled,
         "start": _time.monotonic(),
-    }
+    })
     if not sampled:
         return ctx
+    ctx.observer = observer
     try:
-        _tracer.on_start(kind, method, ctx["trace_id"], ctx["span_id"], parent_span_id)
+        observer.on_start(kind, method, ctx["trace_id"], ctx["span_id"], parent_span_id)
     except Exception:
         pass  # observers must never break the call
     return ctx
 
 
 def trace_end(kind, method, ctx, status):
-    if ctx is None or _tracer is None or not ctx.get("sampled", True):
+    observer = getattr(ctx, "observer", None)
+    if observer is None:
         return
     try:
         duration_ms = (_time.monotonic() - ctx["start"]) * 1000.0
-        _tracer.on_end(kind, method, ctx["trace_id"], ctx["span_id"], status, duration_ms)
+        observer.on_end(kind, method, ctx["trace_id"], ctx["span_id"], status, duration_ms)
     except Exception:
         pass
 

@@ -306,6 +306,10 @@ func (s *Server) dispatch(ctx context.Context, headers Headers, in *streamInput,
 	if !ok {
 		return NewStatus(CodeUnimplemented, "unknown method "+*headers.Path)
 	}
+	anonymous := anonymousRPC(*headers.Path, headers.Metadata)
+	if err := checkAnonymousMetadata(anonymous, headers.Metadata); err != nil {
+		return err
+	}
 	if s.auth != nil {
 		claims, st := s.auth.verify(headers.Metadata)
 		if st != nil {
@@ -344,17 +348,27 @@ func (s *Server) dispatch(ctx context.Context, headers Headers, in *streamInput,
 	s.mu.RLock()
 	monitor := s.monitor
 	s.mu.RUnlock()
-	traceCtx := traceStart("server", *headers.Path, ParseTraceparent(headers.Metadata["traceparent"]))
+	var traceCtx *traceContext
+	if !anonymous {
+		traceCtx = traceStart("server", *headers.Path, ParseTraceparent(headers.Metadata["traceparent"]))
+	}
 	status := "INTERNAL"
 	if monitor != nil {
-		finish := monitor.BeginRPC(*headers.Path)
-		defer func() {
-			if traceCtx != nil && traceCtx.Sampled {
-				finish(status, traceCtx.TraceID, traceCtx.SpanID)
-			} else {
-				finish(status, "", "")
-			}
-		}()
+		if detailed, ok := monitor.(interface {
+			BeginSpanRPC(string) func(string, string, string, string)
+		}); ok && traceCtx != nil && traceCtx.Sampled {
+			finish := detailed.BeginSpanRPC(*headers.Path)
+			defer func() { finish(status, traceCtx.TraceID, traceCtx.SpanID, traceCtx.ParentSpanID) }()
+		} else {
+			finish := monitor.BeginRPC(*headers.Path)
+			defer func() {
+				if traceCtx != nil && traceCtx.Sampled {
+					finish(status, traceCtx.TraceID, traceCtx.SpanID)
+				} else {
+					finish(status, "", "")
+				}
+			}()
+		}
 	}
 	ctx = ContextWithTraceContext(ctx, traceCtx)
 	err := method.Handler(ctx, &RequestStream{in: in, structCodec: useStruct}, sinkAdapter{sink: sink})

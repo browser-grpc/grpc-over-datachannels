@@ -12,6 +12,7 @@ export {
   encodeTimeout,
   parseTimeout,
   asTraceParent,
+  registerAnonymousMethod,
   newTraceContext,
   setTracer,
   setTraceFilter,

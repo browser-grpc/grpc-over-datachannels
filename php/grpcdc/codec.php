@@ -124,8 +124,9 @@ final class Status
             "start_time" => microtime(true),
         ];
         if ($ctx["sampled"]) {
+            $ctx["observer"] = self::$tracer;
             try {
-                self::$tracer->onStart($kind, $method, $ctx["trace_id"], $ctx["span_id"], $ctx["parent_span_id"]);
+                $ctx["observer"]->onStart($kind, $method, $ctx["trace_id"], $ctx["span_id"], $ctx["parent_span_id"]);
             } catch (\Throwable) {
             }
         }
@@ -146,12 +147,12 @@ final class Status
 
     public static function traceEnd(string $kind, string $method, ?array $ctx, string $status): void
     {
-        if ($ctx === null || self::$tracer === null || ($ctx["sampled"] ?? true) === false) {
+        if (!isset($ctx["observer"])) {
             return;
         }
         try {
             $durationMs = (microtime(true) - $ctx["start_time"]) * 1000.0;
-            self::$tracer->onEnd($kind, $method, $ctx["trace_id"], $ctx["span_id"], $status, $durationMs);
+            $ctx["observer"]->onEnd($kind, $method, $ctx["trace_id"], $ctx["span_id"], $status, $durationMs);
         } catch (\Throwable) {
         }
     }

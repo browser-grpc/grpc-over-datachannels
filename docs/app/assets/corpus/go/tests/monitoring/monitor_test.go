@@ -185,3 +185,25 @@ func TestRelay(t *testing.T) {
 		t.Fatal(out.String())
 	}
 }
+
+func TestWaterfallKeepsBoundedTimingAndValidatedParents(t *testing.T) {
+	m := New()
+	root := m.BeginSpanRPC("/demo.Parent/Read")
+	child := m.BeginSpanRPC("/demo.Child/Read")
+	trace := strings.Repeat("a", 32)
+	id := strings.Repeat("b", 16)
+	child("OK", trace, strings.Repeat("c", 16), id)
+	root("OK", trace, id, "private-data")
+	root("INTERNAL", trace, id, "")
+	spans := m.Snapshot().Spans
+	if len(spans) != 2 || spans[0].ParentSpanID != id || spans[1].ParentSpanID != "" ||
+		spans[0].StartMS < spans[1].StartMS || spans[1].DurationMS < spans[0].DurationMS {
+		t.Fatal(spans)
+	}
+	if err := m.Consume(strings.NewReader("begin id /demo.C/Call\nend id OK " + trace + " dddddddddddddddd " + id + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if m.Snapshot().Spans[2].ParentSpanID != id {
+		t.Fatal("lost parent")
+	}
+}

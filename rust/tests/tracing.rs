@@ -122,6 +122,26 @@ fn traceparent_validation() {
 
 #[tokio::test]
 async fn tracing_parented_spans() {
+    struct Panicking;
+    impl grpc_dc::status::Tracer for Panicking {
+        fn on_start(&self, _: &str, _: &str, _: &str, _: &str, _: &str) {
+            panic!("observer start");
+        }
+        fn on_end(&self, _: &str, _: &str, _: &str, _: &str, _: &str, _: f64) {
+            panic!("observer end");
+        }
+    }
+    // This test owns the process-wide observer. Exercise unwinding on both
+    // sides of an RPC before replacing it with the recording observer.
+    grpc_dc::status::set_tracer(Some(Arc::new(Panicking)));
+    assert_eq!(setup().await.unary(req("ok", 0)).await.unwrap().message, "echo: ok");
+    let first = Arc::new(Recorder::default());
+    grpc_dc::status::set_tracer(Some(first.clone()));
+    let root = grpc_dc::status::new_trace_context("internal", "rotation").unwrap();
+    grpc_dc::status::set_tracer(None);
+    grpc_dc::status::trace_end("internal", "rotation", Some(&root), "OK");
+    assert_eq!(first.ends.lock().unwrap().len(), 1);
+
     let recorder = Arc::new(Recorder::default());
     grpc_dc::status::set_tracer(Some(recorder.clone()));
     let (a, b) = loopback_pair();
@@ -173,6 +193,18 @@ async fn tracing_parented_spans() {
         .await
         .unwrap();
     assert_eq!(resp.message, "echo: hello");
+    assert!(recorder.starts.lock().unwrap().is_empty());
+    assert!(recorder.ends.lock().unwrap().is_empty());
+
+    // A proof on a custom method suppresses both hooks. Reject extra
+    // metadata before it can be sent to a peer.
+    let mut options = grpc_dc::CallOptions::default();
+    options.metadata.insert("zk-proof".into(), "opaque".into());
+    options.metadata.insert("zk-slot".into(), "0".into());
+    client.unary_with_options(req("ok", 0), options.clone()).await.unwrap();
+    options.metadata.insert("baggage".into(), "private".into());
+    let err = client.unary_with_options(req("ok", 0), options).await.err().unwrap();
+    assert_eq!(err.code, Code::PermissionDenied);
     assert!(recorder.starts.lock().unwrap().is_empty());
     assert!(recorder.ends.lock().unwrap().is_empty());
 

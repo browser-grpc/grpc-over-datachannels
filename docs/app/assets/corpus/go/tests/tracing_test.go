@@ -284,3 +284,42 @@ func TestTracingCancelWithoutRecv(t *testing.T) {
 		t.Fatalf("starts=%v ends=%v", rec.starts, rec.ends)
 	}
 }
+
+func TestObserverRotation(t *testing.T) {
+	original, replacement := &traceRecorder{}, &traceRecorder{}
+	grpcdc.SetTracer(original)
+	defer grpcdc.SetTracer(nil)
+	root := grpcdc.NewTraceContext("internal", "workflow")
+	grpcdc.SetTracer(replacement)
+	grpcdc.EndTraceContext(root, "OK")
+	if len(original.ends) != 1 || len(replacement.ends) != 0 {
+		t.Fatal("span finished on the wrong observer")
+	}
+}
+
+func TestAnonymousTracing(t *testing.T) {
+	rec := &traceRecorder{}
+	grpcdc.SetTracer(rec)
+	defer grpcdc.SetTracer(nil)
+	a, b := grpcdc.MemoryTransportPair()
+	server := grpcdc.NewServer()
+	echo.RegisterEchoServer(server, echo.EchoService{})
+	server.ServeTransport(b)
+	channel := grpcdc.NewChannel(a)
+	defer channel.Endpoint().Close()
+	call := func(path string, metadata map[string]string) error {
+		return channel.UnaryWithMetadata(context.Background(), path,
+			&echo.EchoRequest{}, &echo.EchoResponse{}, metadata)
+	}
+	if err := call("/echo.Echo/Unary", map[string]string{"zk-proof": "opaque", "zk-slot": "0"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := call("/community.Ballot/Vote", map[string]string{"baggage": "private"}); err == nil {
+		t.Fatal("expected anonymous metadata rejection")
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.starts)+len(rec.ends) != 0 {
+		t.Fatal("unexpected anonymous span")
+	}
+}

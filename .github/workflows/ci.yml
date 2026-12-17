@@ -7,6 +7,18 @@ on:
     branches: [main]
   pull_request:
 jobs:
+  download:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci && npx playwright install chromium
+        working-directory: browser-test
+      - run: node browser-test/tutorial.test.mjs chromium
   lang:
     runs-on: ubuntu-latest
     strategy:
@@ -19,6 +31,13 @@ jobs:
         run: docker build -f docker/${{ matrix.lang }}.Dockerfile -t grpc-dc-${{ matrix.lang }} .
       - name: Run ${{ matrix.lang }} tests
         run: docker run --rm grpc-dc-${{ matrix.lang }}
+      - name: Run the beginner project
+        if: matrix.lang != 'connect'
+        run: |
+          sh examples/beginner/${{ matrix.lang }}/pack.sh
+          unzip -q echo-${{ matrix.lang }}.zip -d "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/echo-${{ matrix.lang }}/examples/beginner/${{ matrix.lang }}"
+          docker compose run --build --rm echo
   interop:
     runs-on: ubuntu-latest
     steps:
@@ -55,6 +74,39 @@ jobs:
           cargo install wasm-bindgen-cli --version 0.2.100
           for c in sctp dtls ice; do (cd crates/dc-$c-wasm && cargo build --release --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir ../../browser-test/dc_${c}_gen target/wasm32-unknown-unknown/release/dc_${c}_wasm.wasm); done
           (cd crates/dc-bridge-wasm && cargo build --release --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir ../../browser-test/dc_bridge_gen target/wasm32-unknown-unknown/release/dc_bridge_wasm.wasm)
+      - name: Check the quickstart, lessons and package install
+        run: |
+          sudo apt-get update && sudo apt-get install -y protobuf-compiler unzip ruby php-cli
+          node browser-test/newbie.test.mjs
+          node browser-test/native_step2.mjs chromium
+          docker compose -f examples/deploy/compose.yaml up --build -d
+          trap 'docker compose -f examples/deploy/compose.yaml down' EXIT
+          curl --retry 6 --retry-delay 1 --retry-all-errors --fail -sS -o /dev/null http://127.0.0.1:8080/lab.html
+          GRPC_DC_TEST_SITE=http://127.0.0.1:8080/ node browser-test/tutorial.test.mjs
+      - name: Verify optional passwordless example and regenerate protected stubs
+        run: |
+          sudo apt-get install -y libprotobuf-dev
+          protoc -I proto -I examples/passwordless --plugin=protoc-gen-grpc-dc-js=bin/protoc-gen-grpc-dc-js --grpc-dc-js_out=examples/passwordless examples/passwordless/vault.proto examples/passwordless/machine.proto
+          git diff --exit-code -- examples/passwordless/vault_pb.js examples/passwordless/vault_grpc_dc.js examples/passwordless/machine_pb.js examples/passwordless/machine_grpc_dc.js
+          (cd examples/passwordless && npm ci --ignore-scripts && npm test)
+          node examples/passwordless/test-policies.mjs
+          node examples/passwordless/native-examples.mjs python
+          (cd examples/passwordless/native/go && go build -o ../vault-go .)
+          (cd examples/passwordless/native/rust && cargo build --locked)
+          AUTH_NATIVE=1 node browser-test/passwordless.test.mjs
+          AUTH_MANAGED=1 node browser-test/passwordless.test.mjs
+      - name: Verify optional peer attestations and zero-knowledge ballot
+        run: |
+          protoc -I proto -I examples/trust --plugin=protoc-gen-grpc-dc-js=bin/protoc-gen-grpc-dc-js --grpc-dc-js_out=examples/trust examples/trust/trust.proto
+          git diff --exit-code -- examples/trust/trust_pb.js examples/trust/trust_grpc_dc.js
+          (cd examples/trust && npm ci --ignore-scripts && npm run build && npm test && npm run simulate)
+          node examples/trust/codegen.test.mjs
+          node browser-test/trust.test.mjs
+          (cd examples/trust/native/go && go test ./... && go build -o verifier .)
+          (cd examples/trust/native/rust && cargo test --locked && cargo build --locked --release)
+          (cd examples/trust && node native.test.mjs)
+          TRUST_VERIFIER=go node browser-test/trust.test.mjs
+          TRUST_VERIFIER=rust node browser-test/trust.test.mjs
       - name: Run browser suites (Chromium/Firefox/WebKit)
         working-directory: browser-test
         run: npm test

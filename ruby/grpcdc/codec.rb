@@ -98,7 +98,8 @@ module Grpcdc
   end
 
   def self.trace_start(kind, method, parent)
-    return nil if @tracer.nil? || !trace_allowed?(method)
+    observer = @tracer
+    return nil if observer.nil? || !trace_allowed?(method)
 
     require "securerandom"
     trace_id, parent_span_id, parent_sampled = parent || [SecureRandom.hex(16), "", true]
@@ -111,7 +112,8 @@ module Grpcdc
     }
     if ctx["sampled"]
       begin
-        @tracer.on_start(kind, method, ctx["trace_id"], ctx["span_id"], parent_span_id)
+        ctx.instance_variable_set(:@observer, observer)
+        observer.on_start(kind, method, ctx["trace_id"], ctx["span_id"], parent_span_id)
       rescue StandardError
         # observers must never break the call
       end
@@ -132,11 +134,12 @@ module Grpcdc
   end
 
   def self.trace_end(kind, method, ctx, status)
-    return if ctx.nil? || @tracer.nil? || ctx["sampled"] == false
+    observer = ctx.instance_variable_get(:@observer)
+    return unless observer
 
     duration_ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - ctx["start_time"]) * 1000.0
     begin
-      @tracer.on_end(kind, method, ctx["trace_id"], ctx["span_id"], status, duration_ms)
+      observer.on_end(kind, method, ctx["trace_id"], ctx["span_id"], status, duration_ms)
     rescue StandardError
       # observers must never break the call
     end

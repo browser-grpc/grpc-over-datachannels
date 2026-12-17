@@ -24,6 +24,16 @@ capability itself is always present and dormant. Sampling
 and export (OTLP or otherwise) are the application's 
 problem — see the `tracing_demo` and `otlp_tracer` examples.
 
+## Observer lifetime and privacy
+
+Each sampled span ends on the observer that started it, even after
+replacement or removal. Keep any external resources it uses alive
+until all in-flight spans finish. Treat the context as process-local.
+Use the traceparent formatter for propagation.
+
+The bundled anonymous trust methods and requests with `zk-proof` or `zk-slot` suppress tracing and reject identity metadata.
+A filter alone does not remove caller-supplied headers.
+
 ## Starting a trace (client-initiated)
 
 A client call with no parent starts a root span 
@@ -51,7 +61,8 @@ metadata.
 
 ## Tests
 
-Run with `make test-js` (in the CI image). Tracing coverage:
+Run with `docker build -f docker/js.Dockerfile -t grpc-dc-js . && docker run --rm grpc-dc-js` from the repository root. Tracing coverage:
 
 - [`tracing.test.js`](test/tracing.test.js) — Tracing: traceparent propagation, span observers, nested calls
+- [`tracing_boundaries.test.js`](test/tracing_boundaries.test.js) — Tracing: traceparent propagation, span observers, nested calls
 - [`tracing_nested_demo.test.js`](test/tracing_nested_demo.test.js) — Tracing: traceparent propagation, span observers, nested calls

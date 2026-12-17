@@ -71,9 +71,25 @@ pub trait Tracer: Send + Sync {
     fn on_end(&self, kind: &str, method: &str, trace_id: &str, span_id: &str, status: &str, duration_ms: f64);
 }
 
+#[derive(Clone)]
+struct SpanObserver(std::sync::Arc<dyn Tracer>);
+
+impl std::fmt::Debug for SpanObserver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SpanObserver")
+    }
+}
+
+// Invoke application code outside the registry lock. Unwinding observers
+// must not abort RPCs or prevent stream cleanup.
+fn observe(callback: impl FnOnce()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
+}
+
 /// One in-flight span's context.
 #[derive(Clone, Debug)]
 pub struct TraceContext {
+    observer: SpanObserver,
     pub trace_id: String,
     pub span_id: String,
     pub parent_span_id: String,
@@ -118,6 +134,28 @@ fn trace_filter_slot() -> &'static std::sync::RwLock<Vec<String>> {
 pub fn set_trace_filter(patterns: &str) {
     *trace_filter_slot().write().unwrap() =
         patterns.split(';').filter(|p| !p.is_empty()).map(str::to_string).collect();
+}
+
+static ANONYMOUS_METHODS: std::sync::OnceLock<std::sync::RwLock<std::collections::HashSet<&'static str>>> =
+    std::sync::OnceLock::new();
+
+/// Reserve a schema-declared method for the lifetime of this process.
+pub fn register_anonymous_method(path: &'static str) {
+    ANONYMOUS_METHODS.get_or_init(Default::default).write().unwrap().insert(path);
+}
+
+pub(crate) fn anonymous_rpc(path: &str, metadata: &Metadata) -> bool {
+    matches!(path, "/community.Ballot/Snapshot" | "/community.Ballot/RosterFor" | "/community.Ballot/Vote" | "/community.Board/PostComment" | "/community.Board/Recent" | "/community.Feed/Watch")
+        || ANONYMOUS_METHODS.get().is_some_and(|set| set.read().unwrap().contains(path))
+        || metadata.contains_key("zk-proof") || metadata.contains_key("zk-slot")
+}
+
+pub(crate) fn check_anonymous_metadata(path: &str, metadata: &Metadata) -> Result<bool, Status> {
+    let anonymous = anonymous_rpc(path, metadata);
+    if anonymous && metadata.keys().any(|k| !matches!(k.as_str(), "grpc-timeout" | "zk-proof" | "zk-slot")) {
+        return Err(Status::new(Code::PermissionDenied, "unexpected anonymous metadata"));
+    }
+    Ok(anonymous)
 }
 
 fn trace_allowed(method: &str) -> bool {
@@ -196,6 +234,7 @@ pub fn trace_start(kind: &str, method: &str, parent: Option<TraceParent>) -> Opt
     let tracer = tracer_slot().read().unwrap().clone()?;
     let sampled = parent.as_ref().map(|p| p.sampled).unwrap_or(true);
     let ctx = TraceContext {
+        observer: SpanObserver(tracer),
         trace_id: parent
             .as_ref()
             .map(|p| p.trace_id.clone())
@@ -208,26 +247,26 @@ pub fn trace_start(kind: &str, method: &str, parent: Option<TraceParent>) -> Opt
     if !ctx.sampled {
         return Some(ctx);
     }
-    tracer.on_start(kind, method, &ctx.trace_id, &ctx.span_id, &ctx.parent_span_id);
+    observe(|| ctx.observer.0.on_start(kind, method, &ctx.trace_id, &ctx.span_id, &ctx.parent_span_id));
     Some(ctx)
 }
 
 /// End a span started with trace_start.
 pub fn trace_end(kind: &str, method: &str, ctx: Option<&TraceContext>, status: &str) {
-    let (Some(tracer), Some(ctx)) = (tracer_slot().read().unwrap().clone(), ctx) else {
+    let Some(ctx) = ctx else {
         return;
     };
     if !ctx.sampled {
         return;
     }
-    tracer.on_end(
+    observe(|| ctx.observer.0.on_end(
         kind,
         method,
         &ctx.trace_id,
         &ctx.span_id,
         status,
         ctx.start.elapsed().as_secs_f64() * 1000.0,
-    );
+    ));
 }
 
 /// Start a root span context (e.g. for a client workflow grouping

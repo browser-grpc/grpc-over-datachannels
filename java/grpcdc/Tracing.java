@@ -19,7 +19,10 @@ public final class Tracing {
     }
 
     /** One in-flight span's context. */
-    public record TraceContext(String traceId, String spanId, String parentSpanId, boolean sampled, long startNanos) {
+    public record TraceContext(String traceId, String spanId, String parentSpanId, boolean sampled, long startNanos, Tracer observer) {
+        public TraceContext(String traceId, String spanId, String parentSpanId, boolean sampled, long startNanos) {
+            this(traceId, spanId, parentSpanId, sampled, startNanos, null);
+        }
     }
 
     /** Parsed traceparent parent (trace + parent span). */
@@ -111,7 +114,7 @@ public final class Tracing {
                 randomHex(8),
                 parent != null ? parent.spanId() : "",
                 parent == null || parent.sampled(),
-                System.nanoTime());
+                System.nanoTime(), t);
         if (!ctx.sampled()) {
             return ctx;
         }
@@ -134,7 +137,7 @@ public final class Tracing {
     }
 
     public static void traceEnd(String kind, String method, TraceContext ctx, String status) {
-        Tracer t = tracer;
+        Tracer t = ctx == null ? null : ctx.observer();
         if (ctx == null || t == null || !ctx.sampled()) {
             return;
         }

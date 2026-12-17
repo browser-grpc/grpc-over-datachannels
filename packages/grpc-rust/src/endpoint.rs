@@ -307,6 +307,10 @@ impl Endpoint {
                         .await;
                     return;
                 }
+                if let Err(status) = crate::status::check_anonymous_metadata(&path, &headers.metadata) {
+                    let _ = self.send_frame(Frame::trailers(frame.stream_id, &status).unwrap()).await;
+                    return;
+                }
                 let handler = {
                     let services = self.services.read().unwrap();
                     services.get(&path).map(|m| m.handler.clone())
@@ -388,11 +392,13 @@ impl Endpoint {
                 let finish = monitor.and_then(|begin| {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| begin(&path))).ok()
                 });
-                let trace_ctx = crate::status::trace_start(
-                    "server",
-                    &path,
-                    crate::status::parse_traceparent(headers.metadata.get("traceparent")),
-                );
+                let trace_ctx = if crate::status::anonymous_rpc(&path, &headers.metadata) {
+                    None
+                } else {
+                    crate::status::trace_start(
+                        "server", &path, crate::status::parse_traceparent(headers.metadata.get("traceparent")),
+                    )
+                };
                 let call = ServerCall {
                     ctx: CallCtx {
                         path: path.clone(),

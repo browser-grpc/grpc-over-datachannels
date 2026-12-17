@@ -26,8 +26,9 @@ type series struct {
 }
 
 type Span struct {
-	Method, Status, TraceID, SpanID string
-	DurationMS                      float64
+	Method, Status, TraceID, SpanID, ParentSpanID string
+	StartMS                                       float64
+	DurationMS                                    float64
 }
 
 type Transport struct {
@@ -126,6 +127,13 @@ func validID(id string, size int) bool {
 // BeginRPC returns a completion callback. Only sampled spans have IDs.
 // No request bodies, headers, error messages or network addresses are accepted.
 func (m *Monitor) BeginRPC(path string) func(string, string, string) {
+	finish := m.BeginSpanRPC(path)
+	return func(status, trace, span string) { finish(status, trace, span, "") }
+}
+
+// BeginSpanRPC records a parent ID and start relative to this monitor's clock.
+// Request data and client-supplied timestamps never enter the history.
+func (m *Monitor) BeginSpanRPC(path string) func(string, string, string, string) {
 	m.mu.Lock()
 	if len(path) > 192 || !methodPath.MatchString(path) || (len(m.methods) >= maxMethods && m.methods[path] == nil) {
 		path = "other"
@@ -140,7 +148,7 @@ func (m *Monitor) BeginRPC(path string) func(string, string, string) {
 	m.mu.Unlock()
 	start := time.Now()
 	var once sync.Once
-	return func(status, trace, span string) {
+	return func(status, trace, span, parent string) {
 		once.Do(func() {
 			ms := float64(time.Since(start)) / 1e6
 			m.mu.Lock()
@@ -167,7 +175,10 @@ func (m *Monitor) BeginRPC(path string) func(string, string, string) {
 					copy(m.stats.Spans, m.stats.Spans[1:])
 					m.stats.Spans = m.stats.Spans[:31]
 				}
-				m.stats.Spans = append(m.stats.Spans, Span{path, status, trace, span, ms})
+				if !validID(parent, 16) || parent == span {
+					parent = ""
+				}
+				m.stats.Spans = append(m.stats.Spans, Span{Method: path, Status: status, TraceID: trace, SpanID: span, ParentSpanID: parent, StartMS: float64(start.Sub(m.since)) / 1e6, DurationMS: ms})
 			}
 		})
 	}

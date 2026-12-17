@@ -78,6 +78,8 @@ test("webauthn register + login mints a verifiable rendezvous token", async () =
     },
   });
 
+  assert.throws(() => issuer.registrationOptions("alice"), /already registered/);
+
   // Login (assertion), then token verification.
   const login = issuer.authenticationOptions("alice");
   const loginAuth = authData({ credentialId, coseKey, signCount: 2, attested: false });

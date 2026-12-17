@@ -45,6 +45,7 @@ public enum Tracing {
         public let parentSpanId: String
         public let sampled: Bool
         public let startMs: Double
+        public var observer: Tracer? = nil
     }
 
     public struct Parent {
@@ -112,7 +113,7 @@ public enum Tracing {
             spanId: RandomHex(8),
             parentSpanId: parent?.spanId ?? "",
             sampled: parent?.sampled ?? true,
-            startMs: GrpcTime.NowMs())
+            startMs: GrpcTime.NowMs(), observer: t)
         if !ctx.sampled { return ctx }
         t.OnStart(kind, method, ctx.traceId, ctx.spanId, ctx.parentSpanId)
         return ctx
@@ -130,7 +131,7 @@ public enum Tracing {
     }
 
     public static func TraceEnd(_ kind: String, _ method: String, _ ctx: TraceContext?, _ status: String) {
-        guard let ctx, let t = tracer, ctx.sampled else { return }
+        guard let ctx, let t = ctx.observer, ctx.sampled else { return }
         let durationMs = GrpcTime.NowMs() - ctx.startMs
         t.OnEnd(kind, method, ctx.traceId, ctx.spanId, status, durationMs)
     }

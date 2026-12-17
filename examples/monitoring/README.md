@@ -207,3 +207,17 @@ JavaScript heap. Growth of 32 MiB or more in either sample fails the
 test. Adjust `DC_SOAK_MEMORY_MB` for a different budget. This check catches
 large retention regressions. It does not measure browser native allocations,
 prove the absence of leaks or model a WAN.
+
+## Trace waterfall
+
+Set `GRPC_DC_DEMO_TRACING=1` when launching the browser demo to see sampled
+calls. Tracing stays off by default. The dashboard groups up to 32 recent
+completed spans by trace ID. Choose a trace to hold it on screen, or
+choose **Latest** to follow completions. A bent arrow marks a child with
+a retained parent. Red bars mark non-OK outcomes. Timing starts at this
+monitor, so the chart shows local overlap and excludes remote clock skew.
+
+With a current sidecar, JS servers can use `server.monitorTo(emit, { parents: true })`.
+This appends a parent span ID to the existing sampled `end` event when present.
+Older senders can keep using the three- or five-field form. Go servers
+automatically supply parent IDs to monitors that support `BeginSpanRPC`.

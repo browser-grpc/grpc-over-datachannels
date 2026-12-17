@@ -166,15 +166,16 @@ grpcdc_trace_context grpcdc_trace_start(const char *kind, const char *method,
     ctx.active = 1;
     ctx.start_ms = grpcdc_now_ms();
     if (!ctx.sampled) return ctx;
-    g_tracer.on_start(g_tracer.ctx, kind, method, ctx.trace_id, ctx.span_id,
+    ctx.observer = g_tracer;
+    ctx.observer.on_start(ctx.observer.ctx, kind, method, ctx.trace_id, ctx.span_id,
                       ctx.parent_span_id);
     return ctx;
 }
 
 void grpcdc_trace_end(const char *kind, const char *method,
                       const grpcdc_trace_context *ctx, const char *status) {
-    if (!ctx || !ctx->active || !ctx->sampled || !g_tracer_set || !g_tracer.on_end) return;
-    g_tracer.on_end(g_tracer.ctx, kind, method, ctx->trace_id, ctx->span_id,
+    if (!ctx || !ctx->active || !ctx->sampled || !ctx->observer.on_end) return;
+    ctx->observer.on_end(ctx->observer.ctx, kind, method, ctx->trace_id, ctx->span_id,
                     status, (double)(grpcdc_now_ms() - ctx->start_ms));
 }
 

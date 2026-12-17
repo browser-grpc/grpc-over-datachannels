@@ -1,0 +1,31 @@
+{
+  "name": "grpc-dc-trust-demo",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test trust.test.mjs mobile.test.mjs",
+    "bench": "node benchmark.mjs",
+    "simulate": "node simulate.mjs"
+  },
+  "dependencies": {
+    "@semaphore-protocol/group": "4.14.5",
+    "@semaphore-protocol/identity": "4.14.5",
+    "@semaphore-protocol/proof": "4.14.5",
+    "jsqr": "1.4.0",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "@levischuck/tiny-cbor": "0.2.13",
+    "esbuild": "0.28.2"
+  },
+  "overrides": {
+    "ws": "8.23.3",
+    "underscore": "1.13.8",
+    "snarkjs": "0.7.5"
+  }
+}

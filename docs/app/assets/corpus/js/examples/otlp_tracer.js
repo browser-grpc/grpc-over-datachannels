@@ -12,7 +12,7 @@
 //   ... make calls ...
 //   await tracer.flush();
 
-const KIND = { client: 3, server: 2 }; // OTLP SpanKind CLIENT / SERVER
+const KIND = { client: 3, server: 2, producer: 4, consumer: 5 }; // OTLP SpanKind CLIENT / SERVER
 
 export class OtlpTracer {
   constructor({
@@ -66,21 +66,24 @@ export class OtlpTracer {
   }
 
   async flush() {
-    if (this.ended.length === 0) return;
+    if (this.ended.length === 0) return true;
     const spans = this.ended;
     this.ended = [];
     try {
       await this.sender(this.payload(spans));
+      return true;
     } catch {
-      // tracing must never break the call
+      // Let explicit flush callers report a failed export without breaking RPCs.
+      return false;
     }
   }
 
   async #post(payload) {
-    await fetch(this.endpoint, {
+    const response = await fetch(this.endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+    if (!response.ok) throw new Error("OTLP HTTP " + response.status);
   }
 }

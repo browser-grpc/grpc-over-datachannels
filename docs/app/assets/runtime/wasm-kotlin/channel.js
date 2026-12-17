@@ -10,6 +10,8 @@ import {
   encodeFrame,
   encodeTimeout,
   formatTraceparent,
+  registerAnonymousMethod,
+  checkAnonymousMetadata,
   getTracer,
   headersFrame,
   asTraceParent,
@@ -84,6 +86,8 @@ export class Channel {
   // ctx.traceContext, or a root from newTraceContext). Explicit
   // call metadata still wins. This is the browser-safe propagation
   // path: no ambient async context is assumed.
+  registerAnonymousMethod(path) { registerAnonymousMethod(path); }
+
   withTraceContext(traceContext) {
     const ch = new Channel(this.#endpoint);
     ch.#traceContext = traceContext ?? null;
@@ -141,7 +145,7 @@ export class Channel {
       metadata = { ...metadata, [STRUCT_CODEC_HEADER]: STRUCT_CODEC_V1 };
     }
     let traceCtx = null;
-    if (getTracer() !== null) {
+    if (!checkAnonymousMetadata(path, metadata) && getTracer() !== null) {
       traceCtx = traceStart(
         "client",
         path,

@@ -1,0 +1,7 @@
+services:
+  echo:
+    build:
+      context: ../../..
+      dockerfile: docker/php.Dockerfile
+    volumes: ["./run.sh:/run-echo.sh:ro"]
+    command: ["sh", "/run-echo.sh"]

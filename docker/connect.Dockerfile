@@ -31,7 +31,7 @@ COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable && export PATH="$HOME/.cargo/bin:$PATH" && cd crates/dc-connect-ffi && cargo build && cd ../../rust && cargo build --release
-RUN case "$(uname -m)" in x86_64) A=amd64 ;; aarch64) A=arm64 ;; esac && curl -fsSL "https://go.dev/dl/go1.26.0.linux-${A}.tar.gz" -o /tmp/go.tgz && tar -xzf /tmp/go.tgz -C /usr/local && rm /tmp/go.tgz
+RUN case "$(uname -m)" in x86_64) A=amd64 ;; aarch64) A=arm64 ;; esac && curl -fsSL "https://go.dev/dl/go1.26.12.linux-${A}.tar.gz" -o /tmp/go.tgz && tar -xzf /tmp/go.tgz -C /usr/local && rm /tmp/go.tgz
 ENV PATH="/usr/local/go/bin:${PATH}"
 RUN cd oracle/connect-eliza && go build -o /tmp/eliza-oracle .
 RUN export PATH="$HOME/.cargo/bin:$PATH" && cd apps/connect-gateway && cargo build

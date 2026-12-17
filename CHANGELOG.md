@@ -3,7 +3,92 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
-## v0.56.1 — 2026-12-16
+## Unreleased
+
+## v0.57.0 — 2026-12-17
+
+**Native upgrade required.** Rebuild C and C++ clients, servers and bindings
+together. Review the Rust and Go source changes below before upgrading.
+
+### Tracing and package fixes
+
+- Keep each sampled span with its starting observer through completion,
+  including when the application replaces its tracer. Add optional parent
+  links and a bounded waterfall to the local monitor. Upgrade the monitor
+  before enabling parent links on a sidecar.
+- Add opt-in JavaScript helpers in `grpc-dc/tracing` for Kafka record
+  headers, Connect and local WebRTC setup timings. Relay packets carry
+  no additional trace fields.
+- Declare anonymous RPCs in protobuf with `(grpc_dc.anonymous) = true`
+  in JavaScript, Go and Rust. These methods suppress tracing and reject
+  unexpected request metadata. See [SPEC.md](SPEC.md#declaring-anonymous-methods)
+  for standalone bridge registration.
+- Fix the Kafka Rust package's local dependency path. The Python runtime
+  now owns all shared modules. When upgrading an existing installation,
+  upgrade the companion wheels first, then force-reinstall `grpc-dc` to
+  restore any files removed by old wheels.
+
+### Upgrading tracing from v0.56.1
+
+- **Rebuild native clients, servers and bindings together.** The C
+  `grpcdc_trace_context` and `grpcdc_channel` layouts changed, as did the
+  C++ `Tracing::TraceContext` layout. Keep C callback data, C++ tracer
+  objects and Zig callback data alive until outstanding spans finish.
+- In Rust, construct contexts with `trace_start` or `new_trace_context`.
+  A private observer field prevents external struct literals. Use keyed
+  literals for Go `monitoring.Span`, which gained `ParentSpanID` and
+  `StartMS`.
+- Java keeps the five-argument constructor and adds a record component.
+  This affects equality, string output and record reflection. Pass the
+  original context to the end callback. Use the W3C traceparent header
+  when forwarding context between processes.
+
+### Authentication and anonymous membership
+
+- Generate optional Go and Rust proof guards and JavaScript anonymous
+  subscriptions. Add an independent witness, relay-only proof connections,
+  aggregate abuse indicators, an interactive walkthrough and browser benchmarks.
+- Qualify Rust return types when a protobuf message shadows `Result`.
+
+- Add an opt-in Vault example for mutual peer attestations, revocable
+  automation and a daily Semaphore zero-knowledge membership proof.
+  Include practice mode, adversarial graph simulations and browser tests.
+- Generate anonymous JavaScript unary method guards with per-method quotas.
+  Add signed roster checkpoints, passkey-approved key replacement, aging
+  endorsements and aggregate trust statistics to the optional Vault example.
+
+- Add optional backup passkeys, one-use account recovery codes, foreground
+  JWT renewal and live checks for idle Vault streams. Exercise disconnects
+  and recovery with Redis-backed issuers.
+- Export method grants with `auth_config=json` and run native callback
+  examples from the generated package. Require Go 1.26.12 for native Vault.
+
+- Opt individual Node services into passkey-issued JWTs, external access
+  tokens or compact rendezvous tokens. Require method scopes with protobuf
+  options and try token renewal and revocation in the passwordless example.
+- Sign in with discoverable passkeys without entering a username or email.
+  Preserve older SQLite credentials with opt-in named login.
+- Generate native authorization callbacks and optional gateway policies in
+  16 languages. Go and Rust Vault examples can check revocation on each RPC.
+- Try managed enrollment, TOTP, Redis-backed issuers, signing key rollover,
+  JWKS discovery, a local RPC and TURN dashboard and a Keycloak machine
+  client. Explore token scope and revocation in the browser playground.
+- Prevent replacement of existing passkeys in the original rendezvous demo.
+
+### Getting started
+
+- Run a real WebRTC call between two tabs. Experiment with messaging,
+  file transfer, streaming telemetry, shared state and connection failures.
+- Edit an Echo schema, inspect a call one step at a time and share a lesson.
+  Review shared code explicitly before running it.
+- Follow 18 guided lessons and run Echo projects in 16 languages. Download
+  local client and server pairs and a standalone two-tab starter.
+- Pin Node project downloads to the corresponding release. Fix browser ZIP
+  directory sizes and verify extracted projects in clean directories.
+- Add migration guides, a feature coverage index, a repeatable Echo benchmark
+  and Docker Compose and Kubernetes recipes for the playground.
+
+## v0.56.1 — 2026-12-16 (published to GitHub/npm/PyPI/GHCR/NuGet/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR)
 
 - Generate large schemas such as Kafka with the Node protoc plugins without
   exceeding the JavaScript argument limit.

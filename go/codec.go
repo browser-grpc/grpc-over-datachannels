@@ -101,7 +101,37 @@ func SetTraceFilter(patterns string) {
 	}
 }
 
+var anonymousMethods sync.Map
+
+// RegisterAnonymousMethod reserves an exact path for the lifetime of this process.
+func RegisterAnonymousMethod(path string) { anonymousMethods.Store(path, true) }
+
+func checkAnonymousMetadata(anonymous bool, metadata map[string]string) *StatusError {
+	if anonymous {
+		for key := range metadata {
+			if key != "grpc-timeout" && key != "zk-proof" && key != "zk-slot" {
+				return NewStatus(CodePermissionDenied, "unexpected anonymous metadata")
+			}
+		}
+	}
+	return nil
+}
+
+// Anonymous requests may carry a proof and a deadline, never a trace ID.
+func anonymousRPC(path string, metadata map[string]string) bool {
+	switch path {
+	case "/community.Ballot/Snapshot", "/community.Ballot/RosterFor", "/community.Ballot/Vote", "/community.Board/PostComment", "/community.Board/Recent", "/community.Feed/Watch":
+		return true
+	}
+	_, proof := metadata["zk-proof"]
+	_, slot := metadata["zk-slot"]
+	_, declared := anonymousMethods.Load(path)
+	return proof || slot || declared
+}
+
 func traceAllowed(method string) bool {
+	tracerMu.RLock()
+	defer tracerMu.RUnlock()
 	if len(traceFilter) == 0 {
 		return true
 	}
@@ -118,6 +148,7 @@ func traceAllowed(method string) bool {
 }
 
 type traceContext struct {
+	observer     Tracer
 	TraceID      string
 	SpanID       string
 	ParentSpanID string
@@ -182,8 +213,11 @@ func traceStart(kind, method string, parent *traceContext) *traceContext {
 	if !ctx.Sampled {
 		return ctx
 	}
-	defer func() { _ = recover() }() // observers must never break the call
-	t.OnStart(kind, method, ctx.TraceID, ctx.SpanID, ctx.ParentSpanID)
+	ctx.observer = t
+	func() {
+		defer func() { _ = recover() }()
+		t.OnStart(kind, method, ctx.TraceID, ctx.SpanID, ctx.ParentSpanID)
+	}()
 	return ctx
 }
 
@@ -191,7 +225,7 @@ func traceEnd(kind, method string, ctx *traceContext, status string) {
 	if ctx == nil || !ctx.Sampled {
 		return
 	}
-	t := getTracer()
+	t := ctx.observer
 	if t == nil {
 		return
 	}

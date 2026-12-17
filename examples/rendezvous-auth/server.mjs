@@ -10,6 +10,7 @@
 //   # open http://localhost:8080/ and use a passkey /
 //   # platform authenticator (WebAuthn needs localhost or
 //   # HTTPS; rpId is derived from the Host header)
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
@@ -24,7 +25,7 @@ import { createIssuer } from "./issuer.mjs";
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const PORT = Number(process.env.PORT || 8080);
-const SECRET = process.env.RENDEZVOUS_SECRET || "dev-secret-change-me";
+const SECRET = process.env.RENDEZVOUS_SECRET || randomBytes(32).toString("base64url");
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript" };
 
 const hostIp =

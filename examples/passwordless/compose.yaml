@@ -1,0 +1,58 @@
+# Generated loopback demo for Linux. Host networking carries the dynamic UDP port.
+services:
+  vault:
+    image: node:24-bookworm-slim
+    network_mode: host
+    working_dir: /app/examples/passwordless
+    command: ["sh", "-ec", "npm ci --ignore-scripts && exec node server.mjs"]
+    environment:
+      - PORT=${PORT:-8088}
+      - AUTH_LIVE_SECONDS=${AUTH_LIVE_SECONDS:-0}
+      - AUTH_PASSKEYS=${AUTH_PASSKEYS:-0}
+      - AUTH_RECOVERY=${AUTH_RECOVERY:-0}
+      - AUTH_AUTO_RENEW=${AUTH_AUTO_RENEW:-0}
+      - AUTH_LEGACY_LOGIN=${AUTH_LEGACY_LOGIN:-0}
+      - AUTH_ADMIN_TOKEN
+      - AUTH_CLUSTER_KEY
+      - AUTH_MONITOR_ORIGIN
+      - AUTH_DATABASE=${AUTH_DATABASE:-/data/credentials.sqlite}
+      - AUTH_REDIS_URL=${AUTH_REDIS_URL:-}
+      - AUTH_TOTP=${AUTH_TOTP:-0}
+      - AUTH_INTROSPECT=${AUTH_INTROSPECT:-0}
+      - AUTH_ROTATE_SECONDS=${AUTH_ROTATE_SECONDS:-0}
+      - AUTH_AUDIT=${AUTH_AUDIT:-0}
+    volumes:
+      - .:/app/examples/passwordless:ro
+      - ../../js:/app/js:ro
+      - ../../webrtc/js:/app/webrtc/js:ro
+      - ../../browser-test/dc_ice_gen:/app/browser-test/dc_ice_gen:ro
+      - ../../browser-test/dc_dtls_gen:/app/browser-test/dc_dtls_gen:ro
+      - ../../browser-test/dc_sctp_gen:/app/browser-test/dc_sctp_gen:ro
+      - packages:/app/examples/passwordless/node_modules
+      - accounts:/data
+  redis:
+    image: redis:7.4-alpine
+    profiles: [redis]
+    ports: ["127.0.0.1:16379:6379"]
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["sessions:/data"]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 2s
+      retries: 15
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4.7
+    profiles: [keycloak]
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+    ports: ["127.0.0.1:${KEYCLOAK_TEST_PORT:-18443}:8443"]
+    volumes: ["${KEYCLOAK_CONFIG:-./.keycloak}:/opt/keycloak/data/import:ro"]
+    command:
+      - start-dev
+      - --import-realm
+      - --hostname=https://localhost:${KEYCLOAK_TEST_PORT:-18443}
+      - --https-certificate-file=/opt/keycloak/data/import/cert.pem
+      - --https-certificate-key-file=/opt/keycloak/data/import/key.pem
+volumes:
+  packages:
+  accounts:
+  sessions:

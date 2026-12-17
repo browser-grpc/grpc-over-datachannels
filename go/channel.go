@@ -229,6 +229,10 @@ func (ch *Channel) open(ctx context.Context, path string, metadata map[string]st
 	if err := callContextError(ctx); err != nil {
 		return nil, err
 	}
+	anonymous := anonymousRPC(path, metadata)
+	if err := checkAnonymousMetadata(anonymous, metadata); err != nil {
+		return nil, err
+	}
 	var traceCtx *traceContext
 	_, hasDeadline := ctx.Deadline()
 	if hasDeadline || getTracer() != nil || ch.structCodec {
@@ -243,7 +247,7 @@ func (ch *Channel) open(ctx context.Context, path string, metadata map[string]st
 			deadline, _ := ctx.Deadline()
 			merged["grpc-timeout"] = EncodeTimeout(time.Until(deadline))
 		}
-		if getTracer() != nil {
+		if !anonymous && getTracer() != nil {
 			parent := ParseTraceparent(metadata["traceparent"])
 			if parent == nil {
 				parent = traceParentOf(TraceContextFromContext(ctx))

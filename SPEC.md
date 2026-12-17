@@ -142,6 +142,23 @@ the original client. Sampling policy, batching, and export
 (OTLP or otherwise) are deliberately out of scope — this is
 propagation plus hooks, not an OpenTelemetry SDK.
 
+A sampled span finishes on the observer that started it, even when the
+application changes or removes the registered observer. In C, C++ and Zig
+keep the callback state alive until all outstanding calls finish. Rust
+isolates observer panics on unwind builds. An aborting panic still exits
+the process. Both Node and Rust HTTP/2 bridges add a proxy span in either
+direction when tracing is enabled.
+
+The optional trust protocol reserves the anonymous Ballot, Board and Feed
+methods listed in the generated JS, Go and Rust runtimes. These runtimes
+and the Node and Rust bridges also recognize calls with `zk-proof` or
+`zk-slot`. They omit automatic spans and trace headers for these calls.
+Before forwarding a request they reject metadata other than `grpc-timeout`,
+`zk-proof` and `zk-slot`. The service still checks its narrower allowlist
+and verifies each proof. For other private methods configure a positive
+method filter on every hop and exclude identity metadata separately.
+See [W3C Trace Context privacy considerations](https://www.w3.org/TR/trace-context/#privacy-considerations).
+
 Nested propagation is automated by the runtimes. The server
 attaches its span context to the handler context
 (`ctx.traceContext` / `CallCtx.trace_context` /
@@ -304,3 +321,20 @@ language with a generated runtime:
 Reference deployment: examples/plugin-host (Rust host, Node
 plugin, discovery + routed Echo). Plugin lifecycle (spawn,
 health, restart) remains the host application's job.
+
+### Declaring anonymous methods
+
+Import `grpc_dc_auth.proto` and set `option (grpc_dc.anonymous) = true;`
+inside a method declaration. This controls tracing and metadata only.
+Authentication and proof checks are separate. The generator rejects an
+anonymous method on a service requiring identity. Membership protection
+implies anonymous handling and cannot opt out. The JavaScript, Go and Rust
+targets implement this option. Other targets report a generation error.
+
+The generated services and clients register exact paths in their runtime
+for the life of the process. A standalone bridge using a custom schema
+must also register those paths when it starts. Use
+`registerAnonymousMethod(path)` in JavaScript, `RegisterAnonymousMethod(path)`
+in Go or `status::register_anonymous_method(path)` in Rust. The bundled
+trust service paths are compiled from protobuf descriptors for bridges
+that run independently. Distinct services must use distinct method paths.

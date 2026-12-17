@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.56.1
+## 0.57.0
 
 - First pub.dev release: the dependency-free Dart
-  runtime (client + server) from grpc-over-datachannels v0.56.1.
+  runtime (client + server) from grpc-over-datachannels v0.57.0.

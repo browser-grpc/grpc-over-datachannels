@@ -1,0 +1,6 @@
+node_modules/
+dist/
+*.sqlite*
+native/go/verifier
+native/go/go.work.sum
+native/rust/target/

@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package echo;
+import "grpc_dc_auth.proto";
+
+message EchoRequest {
+  string message = 1;
+  int32 count = 2;    // server-streaming: number of responses to produce
+  int32 delay_ms = 3; // ignored by the reference servers; reserved
+}
+
+message EchoResponse {
+  string message = 1;
+  int32 index = 2;
+}
+
+// Exercises all four gRPC method shapes over one DataChannel.
+service Echo {
+  option (grpc_dc.auth) = "passkey";
+  rpc Unary(EchoRequest) returns (EchoResponse) { option (grpc_dc.scope) = "vault.read"; }
+  rpc ServerStream(EchoRequest) returns (stream EchoResponse) { option (grpc_dc.scope) = "vault.read"; }
+  rpc ClientStream(stream EchoRequest) returns (EchoResponse) { option (grpc_dc.scope) = "vault.read"; }
+  rpc Bidi(stream EchoRequest) returns (stream EchoResponse) { option (grpc_dc.scope) = "vault.read"; }
+}

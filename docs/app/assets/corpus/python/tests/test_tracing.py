@@ -40,6 +40,15 @@ class TestTracing(unittest.TestCase):
         server.serve_transport(b)
         self.client = echo_grpc_dc.EchoClient(grpcdc.Channel(a))
 
+    def test_observer_rotation(self):
+        from grpcdc.codec import trace_start, trace_end
+        ctx = trace_start("client", "/echo.Echo/Unary", None)
+        replacement = Recorder()
+        grpcdc.set_tracer(replacement)
+        trace_end("client", "/echo.Echo/Unary", ctx, "OK")
+        self.assertEqual(len(self.recorder.ends), 1)
+        self.assertEqual(replacement.ends, [])
+
     def tearDown(self):
         grpcdc.set_tracer(None)
         grpcdc.set_trace_filter("")

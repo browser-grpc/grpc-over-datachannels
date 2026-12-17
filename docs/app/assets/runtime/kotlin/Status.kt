@@ -37,7 +37,9 @@ object Tracing {
     }
 
     /** One in-flight span's context. */
-    data class TraceContext(val traceId: String, val spanId: String, val parentSpanId: String, val sampled: Boolean, val startNanos: Long)
+    data class TraceContext(val traceId: String, val spanId: String, val parentSpanId: String, val sampled: Boolean, val startNanos: Long) {
+        internal var observer: Tracer? = null
+    }
 
     /** Parsed traceparent parent. */
     data class Parent(val traceId: String, val spanId: String, val sampled: Boolean)
@@ -103,6 +105,7 @@ object Tracing {
             System.nanoTime()
         )
         if (!ctx.sampled) return ctx
+        ctx.observer = t
         try {
             t.onStart(kind, method, ctx.traceId, ctx.spanId, ctx.parentSpanId)
         } catch (ignored: Throwable) {
@@ -119,7 +122,7 @@ object Tracing {
         ctx?.let { Parent(it.traceId, it.spanId, it.sampled) }
 
     fun traceEnd(kind: String, method: String, ctx: TraceContext?, status: String) {
-        val t = tracer
+        val t = ctx?.observer
         if (ctx == null || t == null || !ctx.sampled) return
         try {
             t.onEnd(kind, method, ctx.traceId, ctx.spanId, status,

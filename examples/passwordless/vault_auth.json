@@ -1,0 +1,10 @@
+{
+  "version":1,
+  "methods":[
+    {"path":"/example.Vault/Read","provider":"passkey","scope":"vault.read","role":""},
+    {"path":"/example.Vault/Write","provider":"passkey","scope":"vault.write","role":"editor"},
+    {"path":"/example.Vault/Watch","provider":"passkey","scope":"","role":""},
+    {"path":"/example.Vault/Collect","provider":"passkey","scope":"","role":""},
+    {"path":"/example.Vault/Chat","provider":"passkey","scope":"","role":""}
+  ]
+}

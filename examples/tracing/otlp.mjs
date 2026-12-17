@@ -106,7 +106,7 @@ try {
   setTracer(null);
 }
 
-await tracer.flush();
+assert.ok(await tracer.flush(), "OTLP export failed");
 
 if (collector) {
   const payload = await Promise.race([
@@ -140,5 +140,5 @@ if (collector) {
   assert.deepEqual(kinds, [3, 2, 3, 2], "client,server,client,server");
   console.log(`OTLP_EXAMPLE_OK spans=${spans.length} trace=${spans[0].traceId} (self-check collector)`);
 } else {
-  console.log(`OTLP_EXAMPLE_OK exported to ${endpoint}`);
+  console.log("OTLP_EXAMPLE_OK export accepted");
 }

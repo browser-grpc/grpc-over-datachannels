@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.56.1
+## 0.57.0
 
 - First pub.dev release: generated `grpcdc.kafka.v1`
-  Dart stubs from grpc-over-datachannels v0.56.1.
+  Dart stubs from grpc-over-datachannels v0.57.0.

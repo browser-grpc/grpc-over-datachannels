@@ -13,6 +13,7 @@ abstract class Tracer {
 
 /// One in-flight span's context.
 class TraceContext {
+  Tracer? _observer;
   final String traceId;
   final String spanId;
   final String parentSpanId;
@@ -94,6 +95,7 @@ TraceContext? traceStart(
     parent?.sampled ?? true,
   );
   if (!ctx.sampled) return ctx;
+  ctx._observer = tracer;
   try {
     tracer.onStart(kind, method, ctx.traceId, ctx.spanId, ctx.parentSpanId);
   } catch (_) {
@@ -113,7 +115,7 @@ TraceContext? newTraceContext(String kind, String method) =>
         : (traceId: ctx.traceId, spanId: ctx.spanId, sampled: ctx.sampled);
 
 void traceEnd(String kind, String method, TraceContext? ctx, String status) {
-  final tracer = _tracer;
+  final tracer = ctx?._observer;
   if (ctx == null || tracer == null || !ctx.sampled) return;
   try {
     tracer.onEnd(kind, method, ctx.traceId, ctx.spanId, status,

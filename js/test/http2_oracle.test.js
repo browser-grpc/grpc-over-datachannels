@@ -18,7 +18,7 @@ import { EchoRequest, EchoResponse } from "../examples/echo_pb.js";
 import { EchoClient, createEchoService } from "../examples/echo_grpc_dc.js";
 import { runOracleScenarios } from "./oracle_driver.generated.js";
 import { Http2DataChannel, http2Channel } from "../src/http2.js";
-import { serveHttp2ToDc } from "../../oracle/bridge.mjs";
+import { serveHttp2ToDc } from "../../proxy/bridge.mjs";
 
 // GRPC_DC_REQUIRE_ORACLE (set in the CI image, whose Dockerfile
 // builds both oracles) turns an availability skip into a hard

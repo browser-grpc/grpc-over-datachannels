@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Access lab · grpc-dc</title>
+<link rel="stylesheet" href="style.css">
+<body class="peer-lab">
+<header><a href="./">← Lessons</a>
+<h1>Which calls get through?</h1>
+<p>One tab plays both client and server. Each button makes a real Echo RPC on a loopback channel. The tab signs temporary tokens with a fresh key. No account, passkey or personal data is saved.</p>
+</header>
+<section class="connection"><div>Last result · <strong id="result" role="status">Ready</strong></div>
+<button id="reset">Start over</button></section>
+<main>
+<section class="pane">
+<h2>1. Prove who you are</h2>
+<p>Call Echo without a token. The server rejects the call before the handler runs.</p>
+<button id="anonymous">Call without credentials</button>
+<h2>2. Check permission</h2>
+<p>Try a signed token with only <code>echo.list</code>. Then issue a token with <code>echo.call</code>, the required scope.</p>
+<button id="limited">Try limited scope</button>
+<button id="grant">Grant and call</button>
+<h2>3. Revoke access</h2>
+<p>Keep the token on the client, revoke its session on the server and retry. The signature still verifies.</p>
+<button id="revoke" disabled>Revoke and replay</button>
+</section>
+<section class="pane">
+<h2>Decision history</h2><p id="count">Handler runs · 0</p>
+<ol id="history"></ol>
+<h2>Try a real passkey</h2>
+<p>Run the optional Passkey Vault locally. Select Register passkey, then sign in from the account picker. The server verifies a fresh signature before issuing a short-lived token.</p>
+<pre>cd examples/passwordless
+npm ci --ignore-scripts
+npm start</pre>
+<p>Visit <code>http://localhost:8088/</code> on the same machine.</p>
+</section>
+</main>
+<script type="module" src="auth-lab.mjs"></script>
+</body></html>

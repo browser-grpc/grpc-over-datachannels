@@ -1,5 +1,12 @@
 # Kafka over gRPC
 
+## Broker compatibility
+
+The native client and proxy require Kafka Metadata API 3 version 9.
+Integration tests passed with Apache Kafka 4.3.1 and Redpanda 26.3.2.
+Redpanda 25.2.12-rc1 advertised a maximum of version 8 and rejected
+the Metadata request. Check broker support if you see `broker max 8`.
+
 ## Which Kafka package do I need?
 
 Three names, three different jobs — do not use them interchangeably:

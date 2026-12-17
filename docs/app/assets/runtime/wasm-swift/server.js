@@ -10,6 +10,8 @@ import {
   parseTimeout,
   parseTraceparent,
   traceEnd,
+  registerAnonymousMethod,
+  checkAnonymousMetadata,
   traceStart,
 } from "./codec.js";
 import { Endpoint } from "./endpoint.js";
@@ -48,13 +50,14 @@ export class Server {
   monitor = null;
 
   /** Send one event per line to a dedicated sidecar stream. */
-  monitorTo(emit) {
+  monitorTo(emit, { parents = false } = {}) {
     this.monitor = (path) => {
       const id = ++nextMonitorId;
       emit(`begin ${id} ${path}\n`);
       return (status, span) => {
         const ids = span ? ` ${span.traceId} ${span.spanId}` : "";
-        emit(`end ${id} ${status}${ids}\n`);
+        const parent = parents && span?.parentSpanId ? ` ${span.parentSpanId}` : "";
+        emit(`end ${id} ${status}${ids}${parent}\n`);
       };
     };
   }
@@ -81,6 +84,7 @@ export class Server {
       if (typeof method.handler !== "function") {
         throw new Error(`grpc-dc: missing handler for ${definition.name}.${name}`);
       }
+      if (method.anonymous) registerAnonymousMethod(method.path);
       this.#methods.set(method.path, { ...method, service: definition.name, method: name });
     }
     return this;
@@ -146,6 +150,7 @@ export class Server {
       throw StatusError.unimplemented(`unknown method ${path}`);
     }
     const metadata = headers.metadata ?? {};
+    const anonymous = checkAnonymousMetadata(path, metadata);
     let claims = null;
     if (this.#authVerifier !== null) {
       const header = metadata.authorization ?? "";
@@ -227,7 +232,7 @@ export class Server {
     };
     let finish;
     try { finish = this.monitor?.(path); } catch { /* optional observer */ }
-    const traceCtx = traceStart("server", path, parseTraceparent(metadata.traceparent));
+    const traceCtx = anonymous ? null : traceStart("server", path, parseTraceparent(metadata.traceparent));
     ctx.traceContext = traceCtx;
     let traceStatus = "OK";
     try {

@@ -5,6 +5,8 @@ this directory is generated and speaks the gRPC wire
 protocol over WebRTC DataChannels (net8.0 dependency-free;
 netstandard2.0 adds BCL compat packages).
 
+Run commands from the repository root. For a guided first run with Docker Compose, open [the Echo project](../examples/beginner/csharp/README.md).
+
 ## First run
 
 ```sh
@@ -21,10 +23,11 @@ The netstandard2.0 build is the Unity target. Add `GrpcDc` with NuGetForUnity (o
 
 ## Regenerate stubs for your schema
 
-From the repository root (one wrapper per language in `bin/`):
+Install protoc and Node 22+. Try Echo, then replace the input path with your schema.
 
-    protoc --plugin=protoc-gen-grpc-dc-csharp=$PWD/bin/protoc-gen-grpc-dc-csharp \
-           --grpc-dc-csharp_out=out -I . your.proto
+    mkdir -p out
+    protoc --plugin=protoc-gen-grpc-dc-csharp="$PWD/bin/protoc-gen-grpc-dc-csharp" \
+           --grpc-dc-csharp_out=out -I proto proto/echo.proto
 
 Or generate in the browser and download the zip:
 https://browser-grpc.github.io/grpc-over-datachannels/app/
@@ -33,7 +36,7 @@ https://browser-grpc.github.io/grpc-over-datachannels/app/
 
 - Runtime: this directory (see its generated sources).
 - Worked example: `examples/` (Echo in every method shape).
-- Tests: `tests/` — the same BDD scenarios every language runs.
+- Tests and shared behavior scenarios are indexed below.
 - Test and example index: [`TESTS.md`](TESTS.md) — every suite and example here, plus shared matrix coverage.
 
 Full project quickstart: [`../QUICKSTART.md`](../QUICKSTART.md).

@@ -24,6 +24,16 @@ capability itself is always present and dormant. Sampling
 and export (OTLP or otherwise) are the application's 
 problem — see the `tracing_demo` and `otlp_tracer` examples.
 
+## Observer lifetime and privacy
+
+Each sampled span ends on the observer that started it, even after
+replacement or removal. Keep any external resources it uses alive
+until all in-flight spans finish. Treat the context as process-local.
+Use the traceparent formatter for propagation.
+
+The caller owns the callback state and must keep it alive until the last span ends.
+A filter alone does not remove caller-supplied headers.
+
 ## Starting a trace (client-initiated)
 
 A client call with no parent starts a root span 
@@ -51,6 +61,6 @@ metadata.
 
 ## Tests
 
-Run with `make test-cpp` (in the CI image). Tracing coverage:
+Run with `docker build -f docker/cpp.Dockerfile -t grpc-dc-cpp . && docker run --rm grpc-dc-cpp` from the repository root. Tracing coverage:
 
 - [`test_tracing.cpp`](tests/test_tracing.cpp) — Tracing: traceparent propagation, span observers, nested calls
