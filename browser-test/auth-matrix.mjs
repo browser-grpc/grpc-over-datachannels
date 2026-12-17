@@ -30,7 +30,10 @@ export async function testServers(issuer, token) {
       for (const claims of [{ roles: ["reader"] }, { scope: "vault.read" }]) {
         await assert.rejects(write(await sign(claims)), { code: 7 });
       }
-      for (const claims of [{ iss: "untrusted" }, { aud: "another" }, { exp: 1 }, { exp: undefined }, { sub: "" }]) {
+      for (const claims of [
+        { iss: "untrusted" }, { aud: "another" }, { exp: 1 }, { exp: undefined },
+        { nbf: "invalid" }, { nbf: Math.floor(Date.now() / 1000) + 3600 }, { sub: "" },
+      ]) {
         await assert.rejects(write(await sign(claims)), { code: 16 });
       }
       await assert.rejects(write(await sign({}, "JWT")), { code: 16 });
