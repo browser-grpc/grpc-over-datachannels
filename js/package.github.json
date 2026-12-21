@@ -1,6 +1,6 @@
 {
   "name": "@browser-grpc/grpc-dc",
-  "version": "0.58.0",
+  "version": "0.58.1",
   "description": "gRPC in the browser over WebRTC DataChannels: dependency-free generated gRPC clients & servers for JavaScript — no grpc-web proxy, no external runtime",
   "keywords": [
     "grpc",

@@ -3,7 +3,28 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
-## v0.58.0 — 2026-12-21
+## v0.58.1 — 2026-12-21
+
+The JavaScript Connect mux client now rejects replies that arrive after
+the call deadline with `DEADLINE_EXCEEDED` (code 4). This fixes a race
+where a synchronous browser handler could block the event loop and let
+a late reply arrive before the timeout callback ran.
+
+The fix ships in the JavaScript packages and the browser app generator.
+The regression test also checks that the next RPC on the channel succeeds.
+Existing gRPC-DC applications need no configuration changes.
+
+## v0.58.0 — 2026-12-21 (published to GitHub/npm/PyPI/GHCR/NuGet/Maven Central/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR/Packagist)
+
+**JavaScript deadline fix after release.** The v0.58.0 tag and npm packages
+can accept a late Connect mux reply when synchronous work blocks the
+browser event loop. The [updated client](https://github.com/browser-grpc/grpc-over-datachannels/commit/3cd867c17abb09d03a32c350068af3d486b88918)
+checks the deadline when each response arrives. The hosted app generator
+includes the fix.
+
+The three GHCR images target Linux ARM64. The standalone `connect-dc`
+package is available on npm and PyPI. JSR carries the gRPC-DC, Kafka
+and EventBus packages.
 
 ConnectRPC is optional. Existing gRPC-DC applications can keep their
 current transport. See the [ConnectRPC guide](CONNECT.md) for generated

@@ -15,7 +15,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: web
-          image: grpc-dc-playground:v0.58.0
+          image: grpc-dc-playground:v0.58.1
           ports: [{containerPort: 8080}]
           securityContext:
             runAsNonRoot: true
