@@ -204,6 +204,22 @@ test("reversed: gzip-compressed requests to generated server", async () => {
   assert.deepEqual(got, [0, 1]);
 });
 
+test("a synchronous browser handler cannot beat an overdue Connect deadline", async () => {
+  const [a, b] = framePair();
+  serveGeneratedService(b, createEchoService({
+    ...handlers(),
+    unary(req) {
+      // Like a synchronous iframe handler, stall the shared event loop.
+      // The reply arrives by microtask before the overdue timer can fire.
+      if (req.message === "slow") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      return new EchoResponse({message: req.message});
+    },
+  }));
+  const client = new EchoClient(createConnectMuxChannel(a));
+  await assert.rejects(client.unary(new EchoRequest({message: "slow"}), {timeout: 5}), {code: 4});
+  assert.equal((await client.unary(new EchoRequest({message: "next"}))).message, "next");
+});
+
 test("generated Connect calls propagate deadlines, wake canceled readers and discard late replies", {timeout: 3000}, async () => {
   const [a, b] = framePair();
   const seen = [];

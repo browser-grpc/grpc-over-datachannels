@@ -155,6 +155,11 @@ export class MuxClient {
     const len = view.getUint32(5, false);
     const current = this.#streams.get(streamId);
     if (!current || current.ended) return;
+    // A synchronous handler can block the event loop past the deadline.
+    // A response task can then run before the overdue timer.
+    if (current.deadline != null && performance.now() >= current.deadline) {
+      return this.reset(streamId, 4, "deadline exceeded");
+    }
     if (len !== bytes.length - 9) return this.reset(streamId, 13, "invalid envelope length");
     const payload = bytes.subarray(9);
     if (flags === MuxFlag.Headers) {
@@ -231,8 +236,10 @@ export class MuxClient {
       signal?.removeEventListener("abort", cancel);
     };
     if (timeoutMs > 0) {
-      obj["connect-timeout-ms"] = [String(Math.ceil(timeoutMs))];
-      timer = setTimeout(() => this.reset(id, 4, "deadline exceeded"), Math.ceil(timeoutMs));
+      const delay = Math.ceil(timeoutMs);
+      s.deadline = performance.now() + delay;
+      obj["connect-timeout-ms"] = [String(delay)];
+      timer = setTimeout(() => this.reset(id, 4, "deadline exceeded"), delay);
     }
     signal?.addEventListener("abort", cancel, { once: true });
     try {
