@@ -13,9 +13,11 @@ pub fn main() !void {
     var transport = stdio_mod.StdioTransport.init(alloc, std.posix.STDIN_FILENO, std.posix.STDOUT_FILENO);
     var server = server_mod.Server.init(alloc);
     stubs.EchoGrpcDc.registerEchoServer(&server, &impl.echo_server_impl);
-    _ = server.serveTransport(transport.transport());
-    // Serve until stdin EOF closes the endpoint or the driver kills us.
-    while (true) {
-        std.Thread.sleep(1 * std.time.ns_per_s);
-    }
+    const endpoint = server.serveTransport(transport.transport());
+    defer server.deinit();
+    // Only the endpoint reader observes EOF. Join it before tearing down
+    // the server and let deinit finish any outstanding handlers.
+    const reader = endpoint.read_thread orelse return error.ReadThreadUnavailable;
+    reader.join();
+    endpoint.read_thread = null;
 }

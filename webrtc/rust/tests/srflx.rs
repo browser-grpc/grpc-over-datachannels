@@ -54,6 +54,28 @@ fn srflx_peer(stun: &str) -> Peer {
 }
 
 #[test]
+fn distinguish_repeated_observation_from_no_reply() {
+    let mut peer = Peer::new(PeerConfig::default()).unwrap();
+    let server = fake_stun_server(None);
+    let wait = Duration::from_secs(1);
+    let before = peer.local_candidates().len();
+    let first = peer.probe_srflx(&server, wait).unwrap().unwrap();
+    let second = peer.probe_srflx(&server, wait).unwrap().unwrap();
+    assert_eq!(first, second);
+    let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    assert_eq!(
+        peer.probe_srflx(
+            &silent.local_addr().unwrap().to_string(),
+            Duration::from_millis(60),
+        )
+        .unwrap(),
+        None
+    );
+    assert_eq!(peer.probe_srflx(&server, wait).unwrap(), Some(first));
+    assert_eq!(peer.local_candidates().len(), before);
+}
+
+#[test]
 fn gather_srflx_candidate() {
     let fixed: SocketAddr = "203.0.113.9:54321".parse().unwrap();
     let server = fake_stun_server(Some(fixed));

@@ -33,9 +33,9 @@ export function iphones({devices},versions){
 
 export function discover(platform){
   if(platform==="android") return [{platform,device:env.MOBILE_AVD || "",label:"Android"}];
-  const tool=!ssh && env.MOBILE_SIMCTL?[env.MOBILE_SIMCTL]:["xcrun","simctl"];
+  const tool=env.MOBILE_SIMCTL?[env.MOBILE_SIMCTL]:["xcrun","simctl"];
   const command=[...tool,"list","devices","available","-j"];
-  const output=execFileSync(...(ssh?["ssh",[...options,"--",ssh,command.join(" ")]]:[command[0],command.slice(1)]),
+  const output=execFileSync(...(ssh?["ssh",[...options,"--",ssh,command.map(quote).join(" ")]]:[command[0],command.slice(1)]),
     {encoding:"utf8",timeout:30000});
   return iphones(JSON.parse(output),env.MOBILE_IOS_VERSIONS?.split(","));
 }
@@ -44,6 +44,9 @@ export function open(target,url,forward=true){
   const port=new URL(url).port;
   const command=["bash","-c",hostScript,"mobile",target.platform,target.device,url+"#mobile",port,
     env.MOBILE_SDK || "",env.MOBILE_AVD_HOME || "",target.boot?"boot":"",env.MOBILE_PROFILE==="1"?"profile":""];
+  if(target.platform==="android" && env.DIRECT_ANDROID_AVD) command.push("signed-out");
+  if(ssh && target.platform==="ios" && env.MOBILE_SIMCTL)
+    command.unshift("env","MOBILE_SIMCTL="+env.MOBILE_SIMCTL);
   const tunnel=forward?["-R","localhost:"+port+":127.0.0.1:"+port]:[];
   const args=ssh?["ssh",...options,...tunnel,"--",ssh,command.map(quote).join(" ")]:command;
   const host=spawn(args[0],args.slice(1),{stdio:["pipe","pipe","inherit"]});
@@ -137,7 +140,7 @@ async function run(target,samples){
 }
 
 async function main(){
-  const platforms=(env.MOBILE_TARGETS ?? "ios,android").split(",");
+  const platforms=(env.MOBILE_TARGETS ?? "ios").split(",");
   if(platforms.some(p=>!["ios","android"].includes(p))) throw Error("MOBILE_TARGETS expects ios,android");
   const samples=Number(env.SAMPLES ?? 5);
   if(!Number.isInteger(samples)||samples<1||samples>100) throw Error("Choose 1 to 100 samples");
@@ -155,4 +158,4 @@ async function main(){
     }
   }
 }
-if(import.meta.url===pathToFileURL(process.argv[1]).href) await main();
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) await main();

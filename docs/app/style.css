@@ -128,3 +128,60 @@ footer { overflow-wrap: anywhere; }
 #red { color: #b23519; }
 #activity { max-height: 18rem; overflow: auto; }
 @media (max-width: 640px) { .peer-lab main { grid-template-columns: minmax(0, 1fr); } }
+
+#rpc-tool { margin-block: 1rem; border-block: 1px solid #8886; padding: .8rem 0; min-width: 0; }
+#rpc-tool summary { cursor: pointer; font-weight: 600; }
+#rpc-tool fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+#rpc-tool label:not([hidden]) { display: block; margin: .65rem 0; }
+#rpc-tool :is(select, textarea, input:not([type=checkbox])) { width: 100%; box-sizing: border-box; padding: .45rem; display: block; margin-top: .25rem; }
+#rpc-tool .toolbar { margin-top: .85rem; }
+#rpc-tool :is(pre, small) { white-space: pre-wrap; overflow-wrap: anywhere; }
+#rpc-output { max-height: 22rem; overflow: auto; }
+#rpc-output:not(:empty) { background: #80808016; border-radius: .4rem; padding: .7rem; }
+
+/* Application builder */
+#nav-app { color:#fff;background:#006657;border-color:#006657;font-weight:650 }
+#app-builder[hidden],.building .first-run,.building .side-pane,.building #drive-tools,.building header p { display:none }
+.building #generator-view { grid-template-columns:minmax(0, 1fr) minmax(0, 1.15fr);gap:18px;margin-top:18px }
+.building header h1 { font-size:1.35rem }
+.building .files-pane { min-width:0;border-color:#839fa870 }
+.building .editor-wrap { height:clamp(310px,57vh,750px) }
+#app-builder { min-width:0;border:1px solid #839fa870;border-radius:12px;padding:16px }
+#app-builder fieldset { margin:0;min-width:0;padding:0;border:0 }
+#app-builder .build-top,#app-builder .build-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px }
+#app-builder .build-route { padding:14px 16px;margin:18px 0;background:#113346;color:#d1f5eb;border-radius:9px;border-left:5px solid #36c0a7 }
+#app-builder strong { color:white;font-size:1.2rem }
+#app-builder label { display:block;font-size:.88rem;font-weight:550;min-width:0 }
+#app-builder input:not([type=checkbox]),#app-builder select,#app-builder textarea { box-sizing:border-box;display:block;width:100%;padding:.55rem;border:1px solid #92aab2;border-radius:6px;background:canvas;color:canvastext;font:inherit;font-weight:400;margin-top:4px }
+#app-builder textarea { min-height:9rem;font:13px/1.4 monospace }
+#app-builder details { border-top:1px solid #839fa870;padding:12px 0 }
+#app-builder summary { font-weight:620;cursor:pointer }
+#app-builder details[open] summary { margin-bottom:12px }
+#app-builder label[hidden], #app-builder [hidden] {display:none}
+#app-builder small { display:block;margin:10px 0;overflow-wrap:anywhere }
+#app-builder :disabled { opacity:.55 }
+#app-builder #app-hint,#app-builder li { font-size:.87rem }
+#app-builder h3 { font-size:1rem;margin-bottom:.4rem }
+#app-builder ol { padding-left:1.4rem;margin-top:0 }
+#app-download { width:100%;padding:.8rem;font-weight:650;font-size:1rem;background:#006657;color:white;border:0 }
+#app-status { white-space:pre-wrap;overflow-wrap:anywhere;max-height:20em;overflow:auto }
+#app-status.err {color:#bf4a29}
+@media (max-width:800px) {
+  .building #generator-view { grid-template-columns:minmax(0,1fr) }
+  .building .editor-wrap { height:15rem }
+  .view-nav { flex-wrap:wrap }
+}
+@media (max-width:480px) { #app-builder .build-top,#app-builder .build-grid { grid-template-columns: minmax(0,1fr) } }
+body:not(.building) .builder-title,body:not(.building) .builder-intro,.building .stub-title { display:none }
+.building header .builder-intro { display:block; margin:0; font-size:.95rem }
+.building header h1 { margin:.3rem 0; font-size:1.8rem;letter-spacing:-.035em }
+.building .files-pane { border-radius:12px }
+.building footer { display:none }
+.building .view-nav { margin:1.1rem 0 }
+.building .view-btn { padding:.5rem .9rem;text-decoration:none;font-weight:550 }
+#app-recipes { border-top:1px solid #839fa870;margin-top:1rem;font-size:.9rem }
+#app-recipes select { margin:4px 0 10px;width:100%;padding:.55rem;border:1px solid #92aab2;border-radius:6px;font:inherit;background:canvas;color:canvastext }
+#kit-native:not([hidden]) { display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:10px;margin:0;padding:0;border:0 }
+#kit-commands { white-space:pre-wrap;overflow-wrap:anywhere;background:#113346;color:#d1f5eb;padding:.75rem;border-radius:6px }
+#kit-download { padding: .6rem .9rem;font-weight:600 }
+#kit-feedback { display:block;margin-top:.4rem;overflow-wrap:anywhere }

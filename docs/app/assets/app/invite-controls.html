@@ -1,0 +1,24 @@
+<p>Paste the invite from Messages or choose its saved QR image. Only connect if you trust the sender.</p>
+<textarea rows="4" id="code" aria-label="Invite text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="grpc-dc://dial/1/…"></textarea>
+<div class="choices"><label>QR image<input id="photo" type="file" accept="image/*"></label><button id="scan">Scan QR</button></div>
+<video id="camera" muted playsinline hidden></video><div id="cameraStatus" role="status"></div>
+<details><summary>Behind two routers?</summary>
+<label><input id="two" type="checkbox"> Create a return code</label>
+This optional IPv4 mode contacts stun.l.google.com:19302 via STUN to find your UDP address. Send the return code only to the server operator while connecting.
+<p><button type="button" id="comparePorts">Check UDP ports</button>
+This optional check contacts Google and Cloudflare STUN without sending your invitation.</p>
+<div role="status" id="portAdvice"></div>
+<label><input id="useTurn" type="checkbox"> Allow a trusted TURN relay only if direct setup fails</label>
+<label hidden id="turnRow">Local TURN iceServers JSON <input type="password" id="turnJson" autocomplete="off"></label>
+<label>Seconds for each reply <input type="number" min="10" max="300" value="120" id="seconds"></label>
+<label>Setup retries <input type="number" min="0" max="4" value="2" id="retries"></label>
+<label><input type="checkbox" id="keep"> Reconnect until this invitation expires</label>
+</details>
+<pre id="details"></pre><button id="dial" disabled>Connect directly</button><button id="cancel" hidden>Stop</button><output id="result" aria-live="polite"></output>
+<div id="handoffPanel" hidden>
+<button type="button" id="handoff">Open in the native RPC app</button>
+<p>Use only with a trusted installation. The app registered for this link receives the private invitation. Enter any token separately in the app.</p>
+</div>
+<section id="response" hidden><strong>Return this to the sender now · <span id="remaining"></span></strong>
+<p id="returnWarning" hidden></p><canvas id="returnQR"></canvas><a id="sms">Text reply</a> · <a id="download" download="reply.png">Save QR</a>
+<button id="share">Share reply</button><code id="reply"></code></section>

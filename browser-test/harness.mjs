@@ -19,7 +19,10 @@ export const MIME = {
   ".html": "text/html",
   ".js": "text/javascript",
   ".mjs": "text/javascript",
+  ".json": "application/json",
   ".wasm": "application/wasm",
+  ".css": "text/css",
+  ".proto": "text/plain",
 };
 
 export const ENGINES = { chromium, firefox, webkit };
@@ -28,12 +31,12 @@ export const ENGINES = { chromium, firefox, webkit };
 // also carry the COOP/COEP headers SharedArrayBuffer (the wasm worker
 // mailbox) requires. `page` is a repo-relative path such as
 // "browser-test/wasm_page.html"; returns { server, pageUrl }.
-export async function startStaticServer(page, { isolated = false } = {}) {
+export async function startStaticServer(page, { isolated = false, fixtures = new Map() } = {}) {
   const server = createServer(async (req, res) => {
     try {
       const path = normalize(join(ROOT, decodeURIComponent(new URL(req.url, "http://x").pathname)));
       if (!path.startsWith(ROOT)) throw new Error("outside root");
-      const body = await readFile(path);
+      const body = fixtures.get(path.slice(ROOT.length)) ?? await readFile(path);
       const headers = { "content-type": MIME[extname(path)] ?? "application/octet-stream" };
       if (isolated) {
         // SharedArrayBuffer (worker mailbox) needs cross-origin isolation.

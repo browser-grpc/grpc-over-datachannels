@@ -5,7 +5,6 @@
 # TCP socket using u32 big-endian length-prefixed messages
 # (one prefix per DataChannel message). Stdlib only.
 
-require "socket"
 require_relative "endpoint"
 
 module Grpcdc
@@ -18,6 +17,7 @@ module Grpcdc
     end
 
     def self.connect(host, port)
+      require "socket"
       new(TCPSocket.new(host, port))
     end
 

@@ -7,6 +7,7 @@ Browser legs run via the `test-wasm*` and `test-*-wasm-browser` make targets (Ch
 ## Tests and sources
 
 - [`TESTS.md`](TESTS.md) — Generated suite/example
+- [`transport.h`](c/transport.h) — Browser worker transport
 - [`bridge.cpp`](cpp/bridge.cpp) — Generated suite/example
 - [`bridge.hpp`](cpp/bridge.hpp) — Generated suite/example
 - [`echo_client.cpp`](cpp/echo_client.cpp) — Echo: all four call shapes
@@ -20,6 +21,7 @@ Browser legs run via the `test-wasm*` and `test-*-wasm-browser` make targets (Ch
 - [`echo_tracing.cpp`](cpp/native/echo_tracing.cpp) — Tracing: traceparent propagation, span observers, nested calls
 - [`pb.hpp`](cpp/pb.hpp) — Generated suite/example
 - [`structdc_wasm.cpp`](cpp/structdc_wasm.cpp) — Generated suite/example
+- [`WorkerTransport.cs`](csharp/WorkerTransport.cs) — Browser worker transport
 - [`echo_client.dart`](dart/echo_client.dart) — Echo: all four call shapes
 - [`echo_server.dart`](dart/echo_server.dart) — Echo: all four call shapes
 - [`echo_tracing.dart`](dart/echo_tracing.dart) — Tracing: traceparent propagation, span observers, nested calls
@@ -28,6 +30,8 @@ Browser legs run via the `test-wasm*` and `test-*-wasm-browser` make targets (Ch
 - [`main.go`](go/cmd/echo_stream_server_wasm/main.go) — Generated suite/example
 - [`main.go`](go/cmd/echo_wasm/main.go) — Generated suite/example
 - [`echo_wasm_dc.go`](go/echo_wasm_dc.go) — Echo: all four call shapes
+- [`EchoWorker.java`](java/EchoWorker.java) — Echo: all four call shapes
+- [`WorkerQueue.java`](java/WorkerQueue.java) — Browser worker transport
 - [`EchoMessages.kt`](kotlin/EchoMessages.kt) — Echo: all four call shapes
 - [`EchoWasmGrpcDc.kt`](kotlin/EchoWasmGrpcDc.kt) — Echo: all four call shapes
 - [`Pb.kt`](kotlin/Pb.kt) — Generated suite/example
@@ -58,6 +62,9 @@ Browser legs run via the `test-wasm*` and `test-*-wasm-browser` make targets (Ch
 - [`embed_modules.py`](lua/embed_modules.py) — Generated suite/example
 - [`host.c`](lua/host.c) — Generated suite/example
 - [`sjlj_rt.c`](lua/sjlj_rt.c) — Generated suite/example
+- [`echo.php`](php/echo.php) — Echo: all four call shapes
+- [`echo.py`](python/echo.py) — Echo: all four call shapes
+- [`echo.rb`](ruby/echo.rb) — Echo: all four call shapes
 - [`Cargo.toml`](rust/Cargo.toml) — Generated suite/example
 - [`lib.rs`](rust/src/lib.rs) — Generated suite/example
 - [`EchoScalaJsGrpcDc.scala`](scalajs/EchoScalaJsGrpcDc.scala) — Echo: all four call shapes

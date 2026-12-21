@@ -1,0 +1,10 @@
+{
+  "version":1,
+  "transport":"connect",
+  "methods":[
+    {"path":"/echo.Echo/Unary","kind":"unary","input":"echo.EchoRequest","output":"echo.EchoResponse"},
+    {"path":"/echo.Echo/ServerStream","kind":"server-streaming","input":"echo.EchoRequest","output":"echo.EchoResponse"},
+    {"path":"/echo.Echo/ClientStream","kind":"client-streaming","input":"echo.EchoRequest","output":"echo.EchoResponse"},
+    {"path":"/echo.Echo/Bidi","kind":"bidi","input":"echo.EchoRequest","output":"echo.EchoResponse"}
+  ]
+}

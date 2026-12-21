@@ -2,6 +2,7 @@
 <meta charset="utf-8">
 <title>grpc-dc native WASM Rust server test</title>
 <script type="module">
+import { echoChannel } from "./connect-endpoint.mjs";
 import init, { echo_server, echo_server_tracing, echo_tracing_spans } from "/browser-test/wasm_rust_gen/grpc_dc_wasm_rust.js";
 
 // The calls originate in the Rust grpc_dc runtime compiled to
@@ -11,7 +12,7 @@ import init, { echo_server, echo_server_tracing, echo_tracing_spans } from "/bro
 // Signaling mirrors wasm_page.html.
 const pc = new RTCPeerConnection();
 window.__pc = pc;
-const dc = pc.createDataChannel("grpc");
+const dc = await echoChannel(pc, false);
 window.__dc = dc;
 
 window.__acceptAnswer = async (sdp) => {

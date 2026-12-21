@@ -153,6 +153,12 @@ func metrics(w io.Writer, s Snapshot) {
 			fmt.Fprintf(w, "grpc_dc_retransmits_total %d\n", t.Retransmits)
 		}
 	}
+	if m := s.Mesh; m != nil {
+		fmt.Fprintf(w, "grpc_dc_mesh_state{state=%q} 1\ngrpc_dc_mesh_peers %d\n", m.State, m.Peers)
+		fmt.Fprintf(w, "grpc_dc_mesh_udp_verified %d\ngrpc_dc_mesh_tcp_verified %d\n", m.UDP, m.TCP)
+		fmt.Fprintf(w, "grpc_dc_mesh_misses %d\ngrpc_dc_mesh_recoveries_total %d\n", m.Missed, m.Recoveries)
+		fmt.Fprintf(w, "grpc_dc_mesh_relay %d\ngrpc_dc_mesh_allocation %d\n", m.Relay, m.Allocation)
+	}
 	if r := s.Relay; r != nil {
 		fmt.Fprintf(w, "grpc_dc_relay_state{state=%q} 1\n", r.State)
 		if r.Limit > 0 {

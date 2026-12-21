@@ -101,6 +101,13 @@ impl std::fmt::Debug for StreamWriter {
 }
 
 impl StreamWriter {
+    pub(crate) fn shutdown(&self) {
+        match self {
+            Self::Plain(stream) => { let _ = stream.lock().unwrap().shutdown(Shutdown::Both); }
+            Self::Tls(half) => half.lock().unwrap().shutdown(),
+        }
+    }
+
     /// Write one TURN message; ChannelData frames are padded to
     /// a 4-byte boundary (RFC 5766 section 4).
     pub fn write_frame(&self, frame: &[u8], channel_data: bool) -> io::Result<()> {
@@ -157,7 +164,7 @@ impl TurnClient {
     }
 
     /// Pop one stream message, waiting until the deadline.
-    fn wait_inbox(&self, deadline: Instant) -> Option<Vec<u8>> {
+    pub(crate) fn wait_inbox(&self, deadline: Instant) -> Option<Vec<u8>> {
         let inbox = self.inbox.as_ref()?;
         let (lock, cvar) = &**inbox;
         let mut queue = lock.lock().unwrap();
@@ -279,7 +286,14 @@ fn spawn_stream_reader(mut reader: Box<dyn Read + Send>, inbox: StreamInbox) {
                 queue.push_back(msg);
                 cvar.notify_all();
             }
-            Err(_) => return,
+            Err(_) => {
+                // A valid STUN or ChannelData frame always has a header.
+                // Wake waiters on EOF instead of waiting for lease expiry.
+                let (lock, cvar) = &*inbox;
+                lock.lock().unwrap().push_back(Vec::new());
+                cvar.notify_all();
+                return;
+            }
         }
     });
 }
@@ -298,6 +312,7 @@ fn connect_stream(
     let shutdown = stream.try_clone()?;
     match cfg.transport {
         TurnTransport::Tcp => {
+            stream.set_write_timeout(Some(timeout))?;
             let writer = StreamWriter::Plain(Arc::new(Mutex::new(stream.try_clone()?)));
             Ok((writer, Box::new(stream), shutdown))
         }
@@ -326,7 +341,7 @@ fn connect_stream(
                 e
             })?;
             shutdown.set_read_timeout(None)?;
-            shutdown.set_write_timeout(None)?;
+            // Retain the write timeout so stalled peers cannot block lease recovery.
             Ok((
                 StreamWriter::Tls(Arc::new(Mutex::new(write_half))),
                 Box::new(read_half),
@@ -355,6 +370,7 @@ pub fn turn_request(
         let mut leftovers: Vec<Vec<u8>> = Vec::new();
         let result = loop {
             match client.wait_inbox(deadline) {
+                Some(raw) if raw.is_empty() => break Err(bad("turn: stream closed")),
                 Some(raw) => {
                     if let Some(resp) = Message::decode(&raw) {
                         if resp.transaction_id == msg.transaction_id {
@@ -607,7 +623,7 @@ pub fn send_permission(socket: &UdpSocket, client: &TurnClient, peer: &SocketAdd
 
 /// One write to the TURN server: via the stream connection for
 /// TCP/TLS allocations, else as a UDP datagram on the socket.
-fn send_to_server(
+pub(crate) fn send_to_server(
     socket: &dyn crate::peer::DatagramIo,
     client: &TurnClient,
     frame: &[u8],

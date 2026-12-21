@@ -79,6 +79,9 @@ impl Echo for EchoService {
         req: pb::EchoRequest,
         _ctx: CallCtx,
     ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
+        if req.message == "fail" {
+            return Err(Status::invalid_argument("asked to fail"));
+        }
         let responses = (0..req.count.max(0))
             .map(move |i| Ok(pb::EchoResponse { message: req.message.clone(), index: i, ..Default::default() }));
         Ok(Box::pin(futures_util::stream::iter(responses)))
@@ -101,6 +104,9 @@ impl Echo for EchoService {
         let stream =
             futures_util::stream::unfold((reqs, 0i32), |(mut reqs, mut index)| async move {
                 match reqs.next().await {
+                    Some(Ok(req)) if req.message == "fail" => {
+                        Some((Err(Status::invalid_argument("asked to fail")), (reqs, index)))
+                    }
                     Some(Ok(req)) => {
                         let resp = pb::EchoResponse { message: req.message, index, ..Default::default() };
                         index += 1;

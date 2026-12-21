@@ -14,6 +14,9 @@ final class StdioTransport: Transport {
     private let writerFd: Int32
     private let readerFd: Int32
     private let lock = NSLock()
+    private let inputClosed = DispatchSemaphore(value: 0)
+
+    func waitForInputClose() { inputClosed.wait() }
 
     init(writerFd: Int32, readerFd: Int32) {
         self.writerFd = writerFd
@@ -61,7 +64,11 @@ final class StdioTransport: Transport {
             let n = out.withUnsafeMutableBytes { ptr -> Int in
                 Glibc.read(readerFd, ptr.baseAddress! + read, count - read)
             }
-            if n <= 0 { throw EndOfStreamError() }
+            if n < 0 && errno == EINTR { continue }
+            if n <= 0 {
+                inputClosed.signal()
+                throw EndOfStreamError()
+            }
             read += n
         }
     }

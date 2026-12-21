@@ -170,6 +170,40 @@ static void *stream_break_server_main(void *arg) {
     return NULL;
 }
 
+/* A client may interleave calls before the first HALF_CLOSE. The
+   synchronous server dispatches them serially without losing frames. */
+static void test_interleaved_requests(grpcdc_channel *channel) {
+    grpcdc_stream *streams[2];
+    for (int i = 0; i < 2; i++) {
+        grpcdc_status st = grpcdc_channel_open(channel, "/echo.Echo/Unary",
+            NULL, 0, 0, NULL, 0, 2000, &streams[i]);
+        check(grpcdc_status_is_ok(st), "overlapping headers");
+    }
+    for (int i = 1; i >= 0; i--) {
+        EchoRequest req;
+        EchoRequest_init(&req);
+        req.message = i ? "second" : "first";
+        EchoPbBytes bytes = EchoRequest_marshal(&req);
+        grpcdc_status st = grpcdc_stream_send(streams[i], bytes.data, bytes.len);
+        free(bytes.data);
+        check(grpcdc_status_is_ok(st), "overlapping data");
+        check(grpcdc_status_is_ok(grpcdc_stream_close_send(streams[i])), "overlapping close");
+    }
+    for (int i = 0; i < 2; i++) {
+        grpcdc_status st;
+        grpcdc_bytes out;
+        check(grpcdc_stream_recv(streams[i], &out, &st) == 1, "overlapping response");
+        EchoResponse resp;
+        EchoResponse_init(&resp);
+        EchoResponse_unmarshal(&resp, out.data, out.len);
+        check(strcmp(resp.message, i ? "echo: second" : "echo: first") == 0, "response order");
+        free(resp.message);
+        grpcdc_bytes_free(&out);
+        check(grpcdc_stream_recv(streams[i], &out, &st) == 0, "overlapping status");
+        grpcdc_stream_free(streams[i]);
+    }
+}
+
 static void test_echo(void) {
     grpcdc_memory_pair *pair = grpcdc_memory_pair_new();
     grpcdc_transport a, b;
@@ -181,6 +215,7 @@ static void test_echo(void) {
 
     grpcdc_channel channel;
     grpcdc_channel_init(&channel, &a);
+    test_interleaved_requests(&channel);
     EchoClient client;
     client.channel = &channel;
 

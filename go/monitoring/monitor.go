@@ -46,7 +46,14 @@ type NAT struct {
 	Inconsistent                  bool
 }
 
+// Mesh reports counts only. Never retain addresses, invitations or keys.
+type Mesh struct {
+	State                                                  string
+	Peers, UDP, TCP, Missed, Recoveries, Relay, Allocation uint64
+}
+
 type Snapshot struct {
+	Mesh                                                              *Mesh
 	Relay                                                             *Relay
 	RTTUnknown, RetransmitsUnknown                                    bool
 	ICE                                                               string
@@ -196,6 +203,10 @@ func (m *Monitor) Snapshot() Snapshot {
 	if out.Relay != nil {
 		r := *out.Relay
 		out.Relay = &r
+	}
+	if out.Mesh != nil {
+		data := *out.Mesh
+		out.Mesh = &data
 	}
 	if out.NAT != nil {
 		n := *out.NAT

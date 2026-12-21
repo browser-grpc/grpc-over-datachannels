@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RPC workspace</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f0f5f6;color:#162f3c;font:16px/1.55 system-ui,sans-serif}
+main{max-width:880px;margin:5vh auto;padding:1.2rem}
+header{border-top:4px solid #007969;padding-top:1.3rem}h1{font-size:clamp(26px,5vw,44px);letter-spacing:-.04em;margin:.3rem 0}
+#kind{font-weight:650;letter-spacing:.07em;text-transform:uppercase;color:#006759;font-size:.8rem}
+section{background:white;border:1px solid #c7d8d9;border-radius:14px;padding:1.3rem;margin:1rem 0}
+button,select,input,textarea{border-radius:7px;border:1px solid #aac1c5;background:#fff;color:inherit;font:inherit;padding:.6rem}
+label{display:block;font-weight:600;margin:.6rem 0}summary,a{color:#006759;cursor:pointer;font-weight:600}
+input,select,textarea{display:block;width:100%;margin-top:.3rem}button{cursor:pointer;font-weight:650;margin:.35rem 0}
+.primary{color:#fff;background:#006759;border-color:#006759}button:disabled{opacity:.5;cursor:default}
+#status{padding:.45rem 0;font-weight:600}pre,textarea{font:14px/1.55 ui-monospace,monospace;overflow-wrap:anywhere;white-space:pre-wrap}
+pre{min-height:6rem;border-radius:10px;padding:1rem;color:#c5f5eb;background:#152e3e;max-height:55vh;overflow:auto}
+small{display:block;overflow-wrap:anywhere} [hidden]{display:none!important}
+#directPane canvas,#directPane video{max-width:100%}
+#directPane code{overflow-wrap:anywhere}
+#directPane input[type=checkbox]{width:auto;display:inline}
+#directPane pre:empty{display:none}
+#directPane pre{min-height:0}
+</style>
+<main>
+<header><div id="kind">RPC workspace</div><h1 id="title">Starting…</h1><div id="info"></div></header>
+<p id="other" hidden>Open the <a href="./?server" target="_blank" rel="noopener">server tab</a> first and select Start server.</p>
+<section id="directSection" hidden>
+<label><input id="direct" type="checkbox" style="display:inline;width:auto"> Direct invitation</label>
+<div id="directPane" hidden></div>
+</section>
+<section>
+<div id="client" hidden>
+<label>Procedure<select id="method"></select></label>
+<small id="types"></small>
+<label id="urlRow" hidden>Service URL<input id="url" type="url" placeholder="https://api.example.org"></label>
+<label id="tokenRow" hidden>Access token<input type="password" autocomplete="off" spellcheck="false" id="token"></label>
+<label>Request JSON<textarea id="body" spellcheck="false" rows="6"></textarea></label>
+<details><summary>Call options</summary>
+<label id="assistRow" hidden><input id="assist" type="checkbox" style="display:inline;width:auto"> Share signed mesh contacts with this service. Only use with trusted endpoints. Contacts stay in this tab until reload.</label>
+<label>Timeout in milliseconds<input id="timeout" type="number" min="1" max="300000"></label>
+<label>Metadata JSON<textarea id="metadata" rows="2" autocomplete="off" spellcheck="false">{}</textarea></label></details>
+</div>
+<label id="iceRow" hidden>ICE servers JSON<textarea id="ice" rows="2" autocomplete="off" spellcheck="false">[]</textarea></label>
+<div id="status" role="status">Loading application…</div>
+<button id="start" class="primary" disabled>Send request</button> <button id="stop" disabled>Cancel</button>
+</section>
+<h2 id="log">Responses</h2>
+<pre id="output" aria-live="polite">Ready for a call.</pre>
+</main><script type="module" src="/project/browser.mjs"></script></html>

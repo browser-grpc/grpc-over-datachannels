@@ -15,7 +15,8 @@
 
 import { Channel } from "./channel.js";
 
-function waitRendezvousChannelOpen(dc, timeoutMs) {
+function waitRendezvousChannelOpen(dc, timeoutMs, signal) {
+  signal?.throwIfAborted();
   if (dc.readyState === "open") return Promise.resolve();
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -24,9 +25,12 @@ function waitRendezvousChannelOpen(dc, timeoutMs) {
     }, timeoutMs);
     function cleanup() {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       dc.removeEventListener?.("open", onOpen);
       dc.removeEventListener?.("error", onError);
     }
+    function onAbort() { cleanup(); reject(signal.reason); }
+    signal?.addEventListener("abort", onAbort, { once: true });
     function onOpen() {
       cleanup();
       resolve();
@@ -254,7 +258,7 @@ export async function fetchRendezvousDescriptor(url, options = {}) {
  * Waits for the "grpc" DataChannel to open, matching
  * httpSignalingChannel's ready-to-use contract.
  *
- * options: { iceServers, iceTransportPolicy, timeoutMs, label,
+ * options: { iceServers, iceTransportPolicy, timeoutMs, label, onCandidate, signal,
  *   token, getToken }
  * iceTransportPolicy "relay" (with TURN iceServers) is the
  * symmetric-NAT shape: the browser nominates its relay
@@ -291,10 +295,17 @@ export async function rendezvousChannel(descriptor, options = {}) {
   return report(channel, "relay", reason);
 }
 
-async function dialRendezvous(descriptor, options) {
+// Return a bare ordered DataChannel for callers installing their own
+// framing (for example the Connect mux). The caller owns peer.close().
+export async function openRendezvousTransport(descriptor, options = {}) {
+  options.signal?.throwIfAborted();
   const pc = new RTCPeerConnection({
     iceServers: options.iceServers,
     iceTransportPolicy: options.iceTransportPolicy,
+  });
+  // The optional return invitation uses the actual dialing ICE socket.
+  if (options.onCandidate) pc.addEventListener("icecandidate", ({ candidate }) => {
+    if (candidate) options.onCandidate(candidate);
   });
   const dc = pc.createDataChannel(options.label ?? "grpc");
   try {
@@ -304,11 +315,16 @@ async function dialRendezvous(descriptor, options) {
     });
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    await waitRendezvousChannelOpen(dc, options.timeoutMs ?? 15000);
+    await waitRendezvousChannelOpen(dc, options.timeoutMs ?? 15000, options.signal);
+    return { peer: pc, dataChannel: dc };
   } catch (e) {
     pc.close();
     throw e;
   }
+}
+
+async function dialRendezvous(descriptor, options) {
+  const { peer: pc, dataChannel: dc } = await openRendezvousTransport(descriptor, options);
   const base = new Channel(dc);
   base.peerConnection = pc;
   base.dataChannel = dc;

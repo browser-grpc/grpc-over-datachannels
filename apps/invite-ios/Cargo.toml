@@ -1,0 +1,15 @@
+[package]
+name = "invite-ios"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+base64 = "0.22"
+dc-webrtc = { path = "../../webrtc/rust" }
+grpc-dc = { path = "../../rust", features = ["webrtc"] }
+futures-util = "0.3"
+tokio = { version = "1", features = ["rt", "time"] }

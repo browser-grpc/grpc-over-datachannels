@@ -22,6 +22,10 @@ def main():
     # Read from FileIO so it cannot hold stdin's buffered lock during shutdown.
     # StdioTransport already loops to assemble partial reads.
     transport = StdioTransport(sys.stdout.buffer, sys.stdin.buffer.raw)
+    exercise(transport)
+
+
+def exercise(transport):
     client = echo_grpc_dc.EchoClient(grpcdc.Channel(transport))
 
     unary = client.Unary(req("hello"))

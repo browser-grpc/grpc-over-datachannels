@@ -1,10 +1,14 @@
 import { Channel } from "./assets/runtime/js/channel.js";
+import { connectDuplexChannel } from "./assets/runtime/js/connectmux.js";
 import { Server } from "./assets/runtime/js/server.js";
 import { EchoClient, createEchoService } from "./gen/echo_grpc_dc.js";
 import { EchoRequest, EchoResponse } from "./gen/echo_pb.js";
 
 const $ = id => document.getElementById(id);
 const room = new URLSearchParams(location.hash.slice(1)).get("peer");
+if (room && new URLSearchParams(location.hash.slice(1)).get("transport") === "connect") {
+  $("protocol").value = "connect";
+}
 const me = room ? "red" : "blue";
 const other = room ? "blue" : "red";
 const maxFile = 256 * 1024;
@@ -43,6 +47,7 @@ function end(message) {
   $("state").textContent = message;
   $("stop").disabled = true;
   $("connect").disabled = false;
+  $("protocol").disabled = Boolean(room);
   $("ice").textContent = "Closed";
   $("path").textContent = $("rate").textContent = "Offline";
 }
@@ -89,6 +94,7 @@ function handlers(s) {
 function transport(dc) {
   let due = 0;
   return new Proxy(dc, {
+    set(target, key, value) { target[key] = value; return true; },
     get(target, key) {
       if (key === "send") return bytes => {
         if (Math.random() * 100 < Number($("loss").value)) { log("Dropped outbound frame"); return; }
@@ -131,10 +137,17 @@ function attach(s, dc) {
   dc.onopen = () => {
     if (current !== s) return;
     clearTimeout(s.timeout);
-    const channel = new Channel(transport(dc), { parity: room ? "even" : "odd" });
-    const server = new Server();
-    server.addService(createEchoService(handlers(s)));
-    server.serve(channel.endpoint);
+    const service = createEchoService(handlers(s));
+    let channel;
+    if (s.protocol === "connect") {
+      channel = connectDuplexChannel(transport(dc), service, { creator: !room });
+    } else {
+      channel = new Channel(transport(dc), { parity: room ? "even" : "odd" });
+      const server = new Server();
+      server.addService(service);
+      server.serve(channel.endpoint);
+    }
+    log("Transport · " + s.protocol);
     s.client = new EchoClient(channel);
     $("state").textContent = "Connected";
     enable(true);
@@ -147,7 +160,8 @@ async function start() {
   const id = room || crypto.randomUUID();
   const bus = new BroadcastChannel("grpc-dc." + id);
   const pc = new RTCPeerConnection({ iceServers: [] });
-  const s = current = { bus, pc };
+  const s = current = { bus, pc, protocol: $("protocol").value };
+  $("protocol").disabled = true;
   $("state").textContent = "Connecting…";
   $("stop").disabled = false;
   $("connect").disabled = true;
@@ -169,7 +183,7 @@ async function start() {
         else await pc.addIceCandidate(data.ice);
         return;
       }
-      if (data.ready) attach(s, pc.createDataChannel("grpc-dc"));
+      if (data.ready) attach(s, pc.createDataChannel(s.protocol));
       else {
         await pc.setRemoteDescription(data);
         for (const ice of pending.splice(0)) await pc.addIceCandidate(ice);
@@ -180,7 +194,7 @@ async function start() {
     } catch (e) { if (current === s) end("Signaling failed. " + e.message); }
   };
   if (room) bus.postMessage({ ready: true });
-  else window.open("lab.html#peer=" + id, "_blank", "noopener");
+  else window.open("lab.html#peer=" + id + "&transport=" + s.protocol, "_blank", "noopener");
 }
 
 async function call(fn) {
@@ -206,6 +220,17 @@ $("position").oninput = () => {
 $("sample").onclick = () => call(async client => {
   for await (const sample of await client.serverStream(request({}), { timeout: 8000 })) {
     log("Sample " + (sample.index + 1) + " · " + sample.message);
+  }
+});
+$("bidi").onclick = () => call(async client => {
+  async function* requests() {
+    for (const text of ["one", "two", "three"]) {
+      yield new EchoRequest({ message: text });
+      await pause(100);
+    }
+  }
+  for await (const reply of await client.bidi(requests(), {timeout: 5000})) {
+    log("Bidi · " + reply.message);
   }
 });
 $("upload").onclick = () => call(async client => {

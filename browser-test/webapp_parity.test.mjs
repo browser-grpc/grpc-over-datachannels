@@ -96,12 +96,20 @@ const LANG_CONFIG = {
 };
 const LANGS = (process.env.GRPC_DC_PARITY_LANGS ?? Object.keys(LANG_CONFIG).join(",")).split(",");
 
+// Reuse the same independent native reference across browser engines.
+const nativeCache = new Map();
+const referenceRoot = await mkdtemp(join(tmpdir(), "grpcdc-ref-"));
 async function nativeReference(includeDir, fileArgs, paramsByLang = {}) {
   const refs = {};
   for (const lang of LANGS) {
     const plugin = LANG_CONFIG[lang].plugin;
-    const outDir = await mkdtemp(join(tmpdir(), `grpcdc-ref-${lang}-`));
     const param = paramsByLang[lang];
+    const key = JSON.stringify([includeDir, fileArgs, plugin, param]);
+    if (nativeCache.has(key)) {
+      refs[lang] = nativeCache.get(key);
+      continue;
+    }
+    const outDir = await mkdtemp(join(referenceRoot, lang + "-"));
     await run(
       "protoc",
       [
@@ -112,6 +120,7 @@ async function nativeReference(includeDir, fileArgs, paramsByLang = {}) {
       ],
       { cwd: ROOT },
     );
+    nativeCache.set(key, outDir);
     refs[lang] = outDir;
   }
   return refs;
@@ -186,9 +195,18 @@ async function runCase(name, engine) {
 
     // Case 1: preloaded echo.proto, all languages, produced by
     // the actual Racket protoc plugins running in a Wasm runtime.
+    assert.equal(await page.inputValue("#generate-transport"), "");
+    await page.selectOption("#generate-transport", "connect");
     let entries = await downloadZip(page);
+    await page.selectOption("#generate-transport", "");
     await assertRacketVia(page, name);
-    let refs = await nativeReference(join(ROOT, "proto"), ["echo.proto"]);
+    const routes = Object.fromEntries(LANGS.map(lang => [lang, "transport=connect"]));
+    let refs = await nativeReference(join(ROOT, "proto"), ["echo.proto"], routes);
+    for (const lang of LANGS) {
+      const expected = await readFile(join(refs[lang], "echo.connect.json"));
+      const actual = entries.get("gen/" + lang + "/echo.connect.json");
+      assert.ok(actual?.equals(expected), name + " " + lang + " Connect binding differs");
+    }
     for (const lang of LANGS) {
       const stub = LANG_CONFIG[lang].stub("echo");
       const expected = await readFile(join(refs[lang], stub));
@@ -319,7 +337,14 @@ async function runCase(name, engine) {
     await page.goto(`${baseUrl}/webapp/index.html?gen=js`);
     await page.waitForFunction(() => window.__webappReady, null, { timeout: 60000 });
     await page.waitForSelector("#status.ok", { timeout: 60000 });
+    await page.selectOption("#generate-transport", "all");
     entries = await downloadZip(page);
+    await page.selectOption("#generate-transport", "");
+    for (const lang of LANGS) {
+      const binding = JSON.parse(entries.get("gen/" + lang + "/echo.connect.json"));
+      assert.equal(binding.transport, "all");
+      assert.equal(binding.methods.length, 4);
+    }
     assert.equal(await page.evaluate(() => window.__generatedVia), "built-in generators");
     refs = await nativeReference(join(ROOT, "proto"), ["echo.proto"]);
     for (const lang of LANGS) {
@@ -454,13 +479,17 @@ async function runCase(name, engine) {
 }
 
 const which = process.argv[2] ?? "all";
-if (which === "chromium" || which === "all") await runCase("chromium", chromium);
-if (which === "firefox" || which === "all") await runCase("firefox", firefox);
-// WebKit note: the in-browser Racket runtime mounts an OPFS home
-// and WPE WebKit fails that mount (worker posts ready, then an
-// OPFS UnknownError). app.js detects the failed boot and falls
-// back to the built-in generators, so WebKit runs pass via that
-// fallback with every stub still byte-compared below.
-if (which === "webkit" || (which === "all" && process.env.GRPC_DC_WEBKIT)) await runCase("webkit", webkit);
-console.log("webapp parity test passed");
-server.close();
+try {
+  if (which === "chromium" || which === "all") await runCase("chromium", chromium);
+  if (which === "firefox" || which === "all") await runCase("firefox", firefox);
+  // WebKit note: the in-browser Racket runtime mounts an OPFS home
+  // and WPE WebKit fails that mount (worker posts ready, then an
+  // OPFS UnknownError). app.js detects the failed boot and falls
+  // back to the built-in generators, so WebKit runs pass via that
+  // fallback with every stub still byte-compared below.
+  if (which === "webkit" || (which === "all" && process.env.GRPC_DC_WEBKIT)) await runCase("webkit", webkit);
+  console.log("webapp parity test passed");
+} finally {
+  server.close();
+  await rm(referenceRoot, {recursive: true, force: true});
+}

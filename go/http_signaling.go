@@ -38,6 +38,9 @@ const maxSignalingBody = 1 << 20
 
 // HttpSignalingOptions configures HttpSignalingHandler.
 type HttpSignalingOptions struct {
+	// ConnectTransport opts into the "connect" label. Wrap the channel
+	// with a Connect mux adapter before the RPC server reads any frames.
+	ConnectTransport func(*DcTransport) Transport
 	// Path is the signaling path; empty selects /grpc-dc/signal.
 	Path string
 	// PeerOptions configures each WebRTC peer created per POST.
@@ -212,8 +215,14 @@ func (c *httpSignalingCore) handler() http.HandlerFunc {
 				return
 			}
 			endpoint.SetOnChannel(func(channel *dcwebrtc.DataChannel) {
-				if channel.Label == "grpc" || channel.Label == "" {
-					srv.ServeTransport(NewDcTransport(channel))
+				connect := channel.Label == "connect" && options.ConnectTransport != nil
+				if channel.Label == "grpc" || channel.Label == "" || connect {
+					dc := NewDcTransport(channel)
+					var transport Transport = dc
+					if connect {
+						transport = options.ConnectTransport(dc)
+					}
+					srv.ServeTransport(transport)
 					// One signaling POST owns one peer: when its
 					// grpc channel closes, tear the peer down
 					// with it instead of leaking it per request.

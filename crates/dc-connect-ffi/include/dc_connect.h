@@ -25,6 +25,18 @@
 extern "C" {
 #endif
 
+/* Immutable typed transport adapter, constructed from *.connect.json.
+ * client=1 for a client, 0 for a server. Returns NULL for invalid bindings.
+ * Encode outgoing grpc-dc frames (encode=1), decode incoming Connect mux
+ * frames (encode=0). One message per call. Non-overlapping buffers.
+ * -3 indicates invalid framing, unsupported features or unbound methods.
+ * A -2 result can be retried with a larger buffer. */
+typedef struct dc_connect_adapter dc_connect_adapter_t;
+dc_connect_adapter_t *dc_connect_adapter_new(const uint8_t *json, size_t len, uint8_t client);
+void dc_connect_adapter_free(dc_connect_adapter_t *handle);
+int64_t dc_connect_adapter_frame(const dc_connect_adapter_t *handle, uint8_t encode,
+                                 const uint8_t *frame, size_t len, uint8_t *out, size_t cap);
+
 typedef struct dc_connect_mux dc_connect_mux_t;
 
 dc_connect_mux_t *dc_connect_mux_new(uint8_t client_side);

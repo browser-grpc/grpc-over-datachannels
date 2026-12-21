@@ -7,6 +7,19 @@
     "test": "node monitoring.test.mjs && node --expose-gc monitoring_webrtc.test.mjs && node test.mjs && node rendezvous.test.mjs all && node rendezvous_stacks.test.mjs all && node rendezvous_example.test.mjs all && node rendezvous_longlived.test.mjs all && node sidecar_rendezvous.test.mjs all && node rendezvous_mux.test.mjs all && node rendezvous_turn.test.mjs all && node rendezvous_turn_coturn.test.mjs all && node rendezvous_stun.test.mjs all && node rendezvous_auth.test.mjs all && node rendezvous_auth_stacks.test.mjs all && node rendezvous_ipv6.test.mjs all && node signaling.test.mjs all && node signaling_example.test.mjs all && node sidecar_signaling.test.mjs all && node bdd.test.mjs all && node go_server.test.mjs && node browser_server.test.mjs && node dtls_server.test.mjs all && node turn.test.mjs all && node direct_turn.test.mjs all && node trickle.test.mjs all && node close.test.mjs all && node restart.test.mjs all && node eventbus.test.mjs all && node tracing.test.mjs all"
   },
   "devDependencies": {
-    "playwright": "^1.64.1"
+    "@bufbuild/protobuf": "2.17.0",
+    "@connectrpc/connect": "2.4.1",
+    "@connectrpc/connect-node": "2.4.1",
+    "@connectrpc/connect-web": "2.4.1",
+    "@noble/hashes": "1.3.2",
+    "@php-wasm/web-8-4": "3.1.71",
+    "@ruby/3.4-wasm-wasi": "2.10.1",
+    "esbuild": "0.27.4",
+    "jsqr": "1.4.0",
+    "playwright": "^1.64.1",
+    "pngjs": "5.0.0",
+    "pyodide": "0.29.3",
+    "qrcode": "1.5.4",
+    "ws": "8.23.3"
   }
 }

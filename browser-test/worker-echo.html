@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Generated Echo in a browser worker</title>
+<script type="module">
+import { echoChannel } from "./connect-endpoint.mjs";
+import { runWorker } from "./worker-mailbox.mjs";
+const params = new URLSearchParams(location.search);
+const lang = params.get("lang");
+if (!["python", "ruby", "php", "csharp", "java"].includes(lang)) throw Error("unknown worker language");
+const role = params.get("role") || "client";
+const pc = new RTCPeerConnection();
+const dc = await echoChannel(pc, role === "client");
+window.__acceptAnswer = sdp => pc.setRemoteDescription({type:"answer", sdp});
+window.__runWasm = window.__runServer = () => runWorker(dc, "./worker-" + lang + ".mjs", role);
+await pc.setLocalDescription();
+if (pc.iceGatheringState !== "complete") {
+  await new Promise(resolve => pc.onicegatheringstatechange = () => {
+    if (pc.iceGatheringState === "complete") resolve();
+  });
+}
+window.__offer = pc.localDescription.sdp;
+</script>

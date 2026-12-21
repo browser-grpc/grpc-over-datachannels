@@ -3,3 +3,5 @@ go 1.26.0
 use ./go
 
 use ./webrtc/go
+
+use ./apps/connect-edge

@@ -157,6 +157,7 @@ pub struct Peer {
     dtls_role: Role,
     config: PeerConfig,
     gathered: bool,
+    ice_timeout: Duration,
     turn: Option<crate::turn::TurnClient>,
     /// Dedicated TURN transport socket for muxed peers: an
     /// allocation pins a concrete 5-tuple, so the TURN leg
@@ -302,6 +303,7 @@ impl Peer {
             dtls_role: Role::Server,
             config,
             gathered: false,
+            ice_timeout: Duration::from_secs(15),
             turn: None,
             turn_socket: None,
             on_local_candidate: None,
@@ -321,11 +323,26 @@ impl Peer {
 
     /// Query one STUN server ("host:port") for a server-reflexive
     /// candidate (RFC 8445 section 5.1.2). The request rides the
-    /// peer's own socket so the mapping is the one ICE checks will
-    /// use. Returns Ok(true) when a candidate was added; unreachable
-    /// servers are reported as errors by this explicit form (the
-    /// PeerConfig-driven gathering ignores them).
+    /// peer's own socket. Returns true for a new address, false on
+    /// timeout or a duplicate. A NAT can still vary mappings by destination.
     pub fn gather_srflx(&mut self, server: &str, timeout: Duration) -> io::Result<bool> {
+        let Some(mapped) = self.probe_srflx(server, timeout)? else {
+            return Ok(false);
+        };
+        if self.agent.local_candidates.iter().any(|c| c.addr == mapped) {
+            return Ok(false); // already have this address (flat network)
+        }
+        let base = self.agent.local_candidates[0].clone();
+        let foundation = format!("{}", self.agent.local_candidates.len() + 1);
+        let cand = crate::ice::Candidate::srflx(mapped, &base, &foundation);
+        self.agent.local_candidates.push(cand.clone());
+        self.emit_local_candidate(&cand);
+        Ok(true)
+    }
+
+    /// Observe the mapping without adding a candidate. Distinguish a
+    /// duplicate response from a timeout when comparing STUN servers.
+    pub fn probe_srflx(&mut self, server: &str, timeout: Duration) -> io::Result<Option<SocketAddr>> {
         use std::net::ToSocketAddrs;
         // Prefer an address in the socket's family: public STUN
         // names often resolve IPv6 first, and an IPv6 answer is
@@ -346,14 +363,19 @@ impl Peer {
         let request = crate::stun::Message::new(crate::proto_gen::stun_msg::BINDING_REQUEST);
         let tid = request.transaction_id;
         self.socket.begin_probe();
-        self.socket.send_to(&request.encode(None), server_addr)?;
+        if let Err(e) = self.socket.send_to(&request.encode(None), server_addr)
+            .and_then(|_| self.socket.set_read_timeout(Some(Duration::from_millis(50))))
+        {
+            self.socket.end_probe();
+            return Err(e);
+        }
         let deadline = std::time::Instant::now() + timeout;
-        self.socket.set_read_timeout(Some(Duration::from_millis(50)))?;
         let mut buf = vec![0u8; 2048];
         let mut mapped = None;
         while std::time::Instant::now() < deadline {
             match self.socket.recv_from(&mut buf) {
-                Ok((n, _src)) => {
+                Ok((_, src)) if src != server_addr => continue,
+                Ok((n, _)) => {
                     if let Some(msg) = crate::stun::Message::decode(&buf[..n]) {
                         if msg.msg_type == crate::proto_gen::stun_msg::BINDING_SUCCESS
                             && msg.transaction_id == tid
@@ -375,19 +397,7 @@ impl Peer {
         }
         let _ = self.socket.set_read_timeout(None);
         self.socket.end_probe();
-        let mapped = match mapped {
-            Some(m) => m,
-            None => return Ok(false),
-        };
-        if self.agent.local_candidates.iter().any(|c| c.addr == mapped) {
-            return Ok(false); // already have this address (flat network)
-        }
-        let base = self.agent.local_candidates[0].clone();
-        let foundation = format!("{}", self.agent.local_candidates.len() + 1);
-        let cand = crate::ice::Candidate::srflx(mapped, &base, &foundation);
-        self.agent.local_candidates.push(cand.clone());
-        self.emit_local_candidate(&cand);
-        Ok(true)
+        Ok(mapped)
     }
 
     /// Run the TURN Allocate handshake against one server and add
@@ -611,6 +621,12 @@ impl Peer {
         self.remote = Some(remote);
     }
 
+    /// Override the initial ICE wait for out-of-band signaling (for example SMS).
+    /// Ordinary calls and ICE restarts keep their original 15 second timeout.
+    pub fn set_ice_timeout(&mut self, timeout: Duration) {
+        self.ice_timeout = timeout;
+    }
+
     /// Run ICE connectivity checks, then the DTLS handshake over the
     /// nominated pair, and spawn the datachannel endpoint.
     pub fn connect(self) -> io::Result<DcEndpoint> {
@@ -703,6 +719,7 @@ impl Peer {
         let (dtls_tx, dtls_rx) = channel::<Vec<u8>>();
         let agent = Arc::new(Mutex::new(agent));
         let (selected, trickled_addrs) = run_ice(
+            self.ice_timeout,
             &*socket,
             &agent,
             &dtls_tx,
@@ -1177,6 +1194,7 @@ fn parse_trickle_line(line: &str) -> Option<Candidate> {
 /// TURN channels for them and keep their permissions refreshed.
 #[allow(clippy::too_many_arguments)]
 fn run_ice(
+    timeout: Duration,
     socket: &dyn DatagramIo,
     agent: &Arc<Mutex<IceAgent>>,
     dtls_stash: &Sender<Vec<u8>>,
@@ -1193,7 +1211,7 @@ fn run_ice(
     if let Some(ts) = &turn_socket {
         let _ = ts.set_read_timeout(Some(Duration::from_millis(1)));
     }
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| bad("invalid ICE timeout"))?;
     let mut last_check = Instant::now() - Duration::from_millis(100);
     let mut last_resolve = Instant::now();
     let mut trickled_addrs: Vec<SocketAddr> = Vec::new();

@@ -389,6 +389,9 @@ impl DtlsIo for TurnDtlsIo {
                 self.stream_queue.push_back(msg);
             }
             while let Some(msg) = self.stream_queue.pop_front() {
+                if msg.is_empty() {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "TURN stream closed"));
+                }
                 match crate::turn::unwrap_incoming(Some(&self.client), &msg, self.client.server) {
                     Some((data, peer)) if peer == self.remote => return Ok(Some(data)),
                     _ => continue,

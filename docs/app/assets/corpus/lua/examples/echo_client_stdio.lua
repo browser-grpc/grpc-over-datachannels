@@ -1,6 +1,24 @@
 local scriptDir = arg[0]:match("^(.*)/lua/examples/[^/]+$") or "."
 package.path = scriptDir .. "/lua/?.lua;" .. package.path
 
+-- The default Lua clock only ticks once per second during blocking
+-- reads. Prefer a high-resolution clock for the 50 ms deadline probe.
+if host_now == nil then
+  local hasSocket, socket = pcall(require, "socket")
+  if hasSocket and type(socket.gettime) == "function" then
+    host_now = socket.gettime
+  else
+    local function uptime()
+      local file = io.open("/proc/uptime", "r")
+      if not file then return nil end
+      local seconds = file:read("*n")
+      file:close()
+      return seconds
+    end
+    if uptime() then host_now = uptime end
+  end
+end
+
 local channelModule = require("grpcdc.channel")
 local statusModule = require("grpcdc.status")
 local wire = require("grpcdc.wire")

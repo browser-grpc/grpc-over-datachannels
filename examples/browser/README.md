@@ -1,27 +1,23 @@
-# Browser examples: Echo in every Wasm language
+# Browser Echo in 16 languages
 
-Each language below runs its generated gRPC client in your
-browser (Wasm facade over the JS wire runtime) against the
-generated Echo server on the Node WebRTC stack.
+Choose a protocol, browser role and language. In client mode the page uses
+WebSocket signaling to reach the Node Echo service. In server mode a
+JavaScript client on the same page calls the selected language's service.
+The two browser peers exchange SDP locally and send messages over a real
+WebRTC DataChannel. Both protocols exercise unary, server
+streaming, client streaming and bidirectional streaming.
 
-Run them all with Docker (signaling included):
+In the public checkout, the compiled clients ship under `browser-test/`.
+Install the local Python, Ruby and PHP Wasm engines and start the demo.
+
+    npm ci --prefix browser-test --ignore-scripts
+    node examples/browser/server.mjs
+
+Visit <http://localhost:8080/>. Worker examples need a secure origin
+and cross-origin isolation. This server sets the required COOP and COEP
+headers. On another device use HTTPS.
+
+The public Docker Compose profile includes signaling and installs the
+browser dependencies in the container.
 
     docker compose --profile browser-examples up
-    # open http://localhost:8080/ and pick a language
-
-Or locally without Docker (first build the Wasm client
-bundles once — they are build outputs, not source):
-
-    make artifacts   # private tree; in the public tree the
-                     # bundles ship prebuilt under browser-test/
-    node examples/browser/server.mjs
-    # open http://localhost:8080/
-
-On a phone or second machine, use the tunnel profile:
-
-    docker compose --profile tunnel-browser up
-    # open the printed https://*.trycloudflare.com URL
-
-The pages are the same harnesses the Playwright BDD suites
-drive; the server exchanges SDP over WebSocket, then the gRPC
-calls run peer-to-peer over the `grpc` DataChannel.

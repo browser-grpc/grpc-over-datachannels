@@ -26,6 +26,7 @@ import {
   memoryDataChannelPair,
 } from "../index.js";
 import {
+  createConnectMuxChannel,
   createConnectMuxTransport,
   serveGeneratedService,
 } from "../src/connectmux.js";
@@ -201,4 +202,63 @@ test("reversed: gzip-compressed requests to generated server", async () => {
     got.push(r.index);
   }
   assert.deepEqual(got, [0, 1]);
+});
+
+test("generated Connect calls propagate deadlines, wake canceled readers and discard late replies", {timeout: 3000}, async () => {
+  const [a, b] = framePair();
+  const seen = [];
+  const responses = [];
+  const send = b.send;
+  b.send = bytes => { responses.push(bytes); send(bytes); };
+  serveGeneratedService(b, createEchoService({
+    ...handlers(),
+    async unary(req, ctx) {
+      if (req.message === "slow") {
+        seen.push(ctx);
+        await new Promise(resolve => ctx.signal.addEventListener("abort", resolve, {once: true}));
+      }
+      return new EchoResponse({message: req.message});
+    },
+  }));
+  const client = new EchoClient(createConnectMuxChannel(a));
+  const req = new EchoRequest({message: "slow"});
+  const abort = new AbortController();
+  abort.abort();
+  await assert.rejects(client.unary(req, {signal: abort.signal}), {code: 1});
+  assert.equal(seen.length, 0);
+  await assert.rejects(client.unary(req, {timeout: 30}), {code: 4});
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(seen[0].metadata["connect-timeout-ms"], "30");
+  assert.ok(seen[0].signal.aborted);
+  const before = responses.length;
+  const active = new AbortController();
+  const pending = client.unary(req, {signal: active.signal});
+  await new Promise(resolve => setTimeout(resolve, 10));
+  active.abort();
+  await assert.rejects(pending, {code: 1});
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(seen[1].signal.aborted);
+  assert.equal(responses.length, before);
+  assert.equal((await client.unary(new EchoRequest({message: "alive"}))).message, "alive");
+});
+
+test("breaking response iteration cancels the server after request half-close", {timeout: 3000}, async () => {
+  const [a, b] = framePair();
+  let stopped;
+  const done = new Promise(resolve => stopped = resolve);
+  serveGeneratedService(b, createEchoService({
+    ...handlers(),
+    async *serverStream(req, ctx) {
+      const abort = new Promise(resolve => ctx.signal.addEventListener("abort", resolve, {once: true}));
+      yield new EchoResponse({message: req.message});
+      await abort;
+      stopped();
+    },
+  }));
+  const client = new EchoClient(createConnectMuxChannel(a));
+  for await (const response of await client.serverStream(new EchoRequest({message: "one"}))) {
+    assert.equal(response.message, "one");
+    break;
+  }
+  await done;
 });

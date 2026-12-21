@@ -42,7 +42,9 @@ else
       exit 1
     fi
     stage="booting emulator"
-    emulator -avd "$device" -port 5584 -no-window -no-audio -no-snapshot -no-boot-anim \
+    extra=(-no-snapshot)
+    if [[ ${9:-} == signed-out ]]; then extra+=(-read-only); fi
+    emulator -avd "$device" "${extra[@]}" -port 5584 -no-window -no-audio -no-boot-anim \
       -no-metrics -gpu swiftshader -memory 2048 -cores 2 </dev/null >&2 &
     pid=$!
     for ((i=0; i<120; i++)); do
@@ -51,6 +53,10 @@ else
       sleep 1
     done
     [[ $i -lt 120 ]] || { echo "Android boot timed out" >&2; exit 1; }
+    if [[ ${9:-} == signed-out ]]; then
+      stage="checking signed-out Android test profile"
+      adb -s "$serial" shell -n dumpsys account | grep -E '^[[:space:]]*Accounts: 0[[:space:]]*$' >/dev/null
+    fi
   else
     serial=$(adb devices | awk '/^emulator-[0-9]+[[:space:]]+device$/ {print $1}')
     [[ $serial =~ ^emulator-[0-9]+$ ]] || { echo "Boot one emulator or set MOBILE_AVD" >&2; exit 1; }

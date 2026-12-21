@@ -2,6 +2,7 @@
 <meta charset="utf-8">
 <title>grpc-dc Scala.js client test</title>
 <script type="module">
+import { echoChannel } from "./connect-endpoint.mjs";
 import { Channel, createGrpcDcBridge, setTracer } from "/js/index.js";
 
 // Matrix tracing (?trace=1): record JS-runtime spans (the wire
@@ -25,7 +26,7 @@ import { runScalaJsEcho } from "/browser-test/scalajs_gen/echo_scalajs_client.mj
 // wasm_facade_page.html.
 const pc = new RTCPeerConnection();
 window.__pc = pc;
-const dc = pc.createDataChannel("grpc");
+const dc = await echoChannel(pc, true);
 window.__dc = dc;
 
 window.__acceptAnswer = async (sdp) => {

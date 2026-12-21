@@ -240,12 +240,28 @@ function saveEditor() {
 }
 
 function scheduleCompile() {
+  lastSetBytes = null;
+  appBuilder?.load(null);
   clearTimeout(compileTimer);
   compileTimer = setTimeout(compile, 300);
 }
 
+let rpcTool, appBuilder;
+$("rpc-tool").addEventListener("toggle", async () => {
+  if (!$("rpc-tool").open || rpcTool) return;
+  try {
+    rpcTool = await import("./rpc.mjs");
+    rpcTool.loadSchema(lastSetBytes);
+  } catch (error) {
+    $("rpc-status").textContent = "Could not load RPC tools. " + error.message;
+  }
+});
+
 function compile() {
   saveEditor();
+  lastSetBytes = null;
+  appBuilder?.load(null);
+  rpcTool?.loadSchema(null);
   if (!window.__grpcdcCompile || files.size === 0) return;
   const names = [...files.keys()];
   const payload = JSON.stringify({ files: Object.fromEntries(files), entries: names });
@@ -272,6 +288,8 @@ function compile() {
   lastSetBytes = Uint8Array.from(atob(out.set), (c) => c.charCodeAt(0));
   const models = describeFiles(lastSetBytes, names);
   lastModels = models;
+  appBuilder?.load(lastSetBytes);
+  rpcTool?.loadSchema(lastSetBytes);
   const lines = [];
   for (const f of models) {
     lines.push(f.name + (f.package ? "  (package " + f.package + ")" : ""));
@@ -287,6 +305,7 @@ function compile() {
 }
 
 $("upload").addEventListener("change", async (event) => {
+  saveEditor();
   for (const file of event.target.files) {
     files.set(file.name, await file.text());
     if (active === null) active = file.name;
@@ -301,6 +320,7 @@ $("upload").addEventListener("change", async (event) => {
 $("new-file").addEventListener("click", () => {
   const name = $("new-name").value.trim();
   if (!name || files.has(name)) return;
+  saveEditor();
   files.set(name, 'syntax = "proto3";\n\n');
   active = name;
   editor.value = files.get(name);
@@ -447,7 +467,7 @@ function zipReadme(langs) {
     "",
     "The JavaScript runtime also carries the Connect transport",
     "(runtime/js/connectmux.js + connectdc.js: a connect-es client",
-    "over a DataChannel — via connect-gateway to an existing Connect",
+    "over a DataChannel via connect-edge to an existing Connect",
     "backend, or serveGeneratedService for handlers living in the",
     "page) and the real-peer helpers (rendezvous.js, signaling.js:",
     "rendezvousChannel / httpSignalingChannel return a Channel over",
@@ -472,7 +492,12 @@ function zipReadme(langs) {
 function langParams() {
   const params = new Map();
   for (const input of $("langs").querySelectorAll("input[data-param]")) {
-    if (input.value.trim()) params.set(input.dataset.param, input.value.trim());
+    const transport = $("generate-transport").value;
+    const values = input.value.trim().split(",").filter(Boolean);
+    if (transport && !values.some(p => p.trim().startsWith("transport="))) {
+      values.push("transport=" + transport);
+    }
+    if (values.length) params.set(input.dataset.param, values.join(","));
   }
   for (const select of $("langs").querySelectorAll("select[data-trace]")) {
     if (select.value === "hooks") {
@@ -658,9 +683,8 @@ function runnerWriteInput(state, text) {
 // Browse -> Open in Generator), for starter-kit examples.
 let starterSchemaId = null;
 
-async function buildBundle(langs) {
+async function buildBundle(langs, params = langParams()) {
   saveEditor();
-  const params = langParams();
   const enc = new TextEncoder();
   const entries = [];
   const generated = [];
@@ -793,7 +817,7 @@ $("pair-download").onclick = async () => {
 $("lab-download").onclick = async () => {
   try {
     const paths = ["lab.html", "lab.mjs", "style.css", "gen/echo_pb.js", "gen/echo_grpc_dc.js",
-      "assets/runtime/wire_gen.js", ...["channel", "server", "structdc", "codec", "endpoint", "dynamic"]
+      "assets/runtime/wire_gen.js", ...["channel", "server", "structdc", "codec", "endpoint", "dynamic", "connectmux"]
         .map(name => "assets/runtime/js/" + name + ".js")];
     const files = await Promise.all(paths.map(async p => [p, await (await asset(p)).text()]));
     const common = await (await asset("assets/pairs/common.json")).json();
@@ -1387,11 +1411,19 @@ async function ensureBrowse() {
   await renderBrowse();
 }
 
+const generatorTitle=document.title;
 function showView(view) {
-  const gen = view === "generator";
+  const app=view==="app";
+  document.title=app?"RPC application builder · grpc-dc":generatorTitle;
+  const gen = view !== "browse";
+  document.body.classList.toggle("building",app);
+  $("app-builder").hidden=!app;
+  $("app-recipes").hidden=!app;
+  $("nav-app").classList.toggle("active",app);
+  if (app) openBuilder();
   $("generator-view").hidden = !gen;
   $("browse-view").hidden = gen;
-  $("nav-generator").classList.toggle("active", gen);
+  $("nav-generator").classList.toggle("active", gen && !app);
   $("nav-browse").classList.toggle("active", !gen);
   if (!gen) {
     history.replaceState(null, "", browseHash());
@@ -1399,6 +1431,23 @@ function showView(view) {
   }
 }
 
+async function openBuilder() {
+  if (appBuilder) return;
+  try {
+    const {mountBuilder}=await import("./app-builder.mjs");
+    appBuilder ??= mountBuilder({
+      schema:()=>lastSetBytes, languages:ACTIVE_LANGS,download:downloadZip,
+      async build(langs) {
+        for (const name of files.keys()) {
+          if (!/^[a-zA-Z0-9_./-]+[.]proto$/.test(name) || name.split("/").some(p=>!p || p==="." || p===".."))
+            throw Error("Use relative .proto paths with letters, numbers, _, - or .");
+        }
+        return buildBundle(langs,new Map(langs.map(id=>[id,"transport=all"])));
+      },
+    });
+  } catch (err) { $("app-status").textContent=err.message; }
+}
+$("nav-app").onclick=()=>showView("app");
 $("nav-generator").addEventListener("click", () => showView("generator"));
 $("nav-browse").addEventListener("click", () => showView("browse"));
 
@@ -1610,12 +1659,22 @@ async function driveOpen() {
   }
 }
 
-$("drive-connect").addEventListener("click", () => driveConnect().catch((e) => driveStatus(e.message, "err")));
-$("drive-save").addEventListener("click", driveSave);
-$("drive-open").addEventListener("click", driveOpen);
-driveInit();
-if (!GOOGLE_OAUTH_CLIENT_ID) {
-  driveStatus("Drive not configured for this deployment (no OAuth client ID) — schemas still work locally.", "");
+if (new URLSearchParams(location.search).get("app") === "1") {
+  $("drive-tools").hidden=true;
+  showView("app");
+} else if (new URLSearchParams(location.search).get("rpc") === "1") {
+  $("drive-tools").hidden = true;
+  $("rpc-standalone").textContent = "RPC view · Ads and Drive are off. Use a trusted service and short-lived credentials.";
+  $("rpc-tool").open = true;
+  $("rpc-tool").scrollIntoView();
+} else {
+  $("drive-connect").addEventListener("click", () => driveConnect().catch((e) => driveStatus(e.message, "err")));
+  $("drive-save").addEventListener("click", driveSave);
+  $("drive-open").addEventListener("click", driveOpen);
+  driveInit();
+  if (!GOOGLE_OAUTH_CLIENT_ID) {
+    driveStatus("Drive not configured for this deployment (no OAuth client ID) — schemas still work locally.", "");
+  }
 }
 
 // --- boot --------------------------------------------------------

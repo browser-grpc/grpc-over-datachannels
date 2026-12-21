@@ -28,6 +28,9 @@ abstract class Transport
     /** True once the transport is known closed/EOF (recv can never succeed). */
     public bool $gone = false;
 
+    /** Single active server handler for workers without Fiber stack switching. */
+    public bool $inlineDispatch = false;
+
     abstract public function send(string $data): void;
 
     abstract public function recvMessage(): ?string;
@@ -439,6 +442,13 @@ class Endpoint
             }
             return; // malformed frame: drop, keep the channel up
         }
+        if (isset($this->pendingCalls[$streamId])) {
+            $this->pendingBytes += strlen($data);
+            if ($this->pendingBytes > 16777216) {
+                $this->cancelStream($streamId, new StatusError(Wire::CODE_RESOURCE_EXHAUSTED, "worker backlog full"));
+                return;
+            }
+        }
         switch ($frameType) {
             case Wire::FRAME_HEADERS:
                 $this->onHeaders($streamId, $payload);
@@ -476,6 +486,10 @@ class Endpoint
             $this->closeStream($streamId);
         }
     }
+
+    private bool $dispatchingInline = false;
+    private array $pendingCalls = [];
+    private int $pendingBytes = 0;
 
     private function onHeaders(int $streamId, string $payload): void
     {
@@ -532,7 +546,7 @@ class Endpoint
         // for its request stream suspends (see pumpWhile) and
         // the scheduler resumes it when data lands, so
         // concurrent streams interleave.
-        $fiber = new \Fiber(function () use ($ctx, $headers, $input, $sink, $streamId) {
+        $dispatch = function () use ($ctx, $headers, $input, $sink, $streamId) {
             $ok = false;
             try {
                 $result = ($this->dispatcher)($ctx, $headers, $input, $sink);
@@ -552,7 +566,32 @@ class Endpoint
             } catch (\Throwable $ignored) {
             }
             $this->closeStream($streamId);
-        });
+        };
+        if ($this->transport->inlineDispatch) {
+            if ($this->dispatchingInline) {
+                if (count($this->pendingCalls) < 256) {
+                    $this->pendingCalls[$streamId] = $dispatch;
+                } else {
+                    $this->cancelStream($streamId, new StatusError(Wire::CODE_RESOURCE_EXHAUSTED, "worker busy"));
+                }
+                return;
+            }
+            $this->dispatchingInline = true;
+            try {
+                $dispatch();
+                while ($this->pendingCalls) {
+                    $id = array_key_first($this->pendingCalls);
+                    $next = $this->pendingCalls[$id];
+                    unset($this->pendingCalls[$id]);
+                    if ($this->streamInput($id) !== null) $next();
+                }
+            } finally {
+                $this->pendingBytes = 0;
+                $this->dispatchingInline = false;
+            }
+            return;
+        }
+        $fiber = new \Fiber($dispatch);
         $this->dispatchFibers[$streamId] = ["fiber" => $fiber, "input" => $input];
         $fiber->start();
         if ($fiber->isTerminated()) {

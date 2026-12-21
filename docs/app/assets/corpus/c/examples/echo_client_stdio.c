@@ -7,17 +7,26 @@
 #include <unistd.h>
 
 #include "echo_grpc_dc.h"
+#ifdef __wasm__
+#include "transport.h"
+#else
 #include "stdio_transport.h"
+#endif
 
 static int fail(const char *what, grpcdc_status st) {
     fprintf(stderr, "%s status: %d %s\n", what, st.code, st.message);
     return 1;
 }
 
+#ifdef __wasm__
+int run_echo_client(void) {
+    grpcdc_transport transport = grpcdc_wasm_transport();
+#else
 int main(void) {
     stdio_transport stdio;
     stdio_transport_init(&stdio, STDIN_FILENO, STDOUT_FILENO);
     grpcdc_transport transport = stdio_transport_iface(&stdio);
+#endif
     grpcdc_channel channel;
     grpcdc_channel_init(&channel, &transport);
     EchoClient client;
@@ -47,6 +56,7 @@ int main(void) {
         char tmp[128];
         snprintf(tmp, sizeof(tmp), "%s%s#%d", first ? "" : ",", tick.message,
                  tick.index);
+        if (strlen(tmp) >= sizeof(ticks) - strlen(ticks)) return 1;
         strcat(ticks, tmp);
         first = 0;
     }
@@ -81,6 +91,7 @@ int main(void) {
         int r = EchoBidiClient_recv(&bidi, &one, &rst);
         if (r == 0) break;
         if (r < 0) return fail("bidi recv", rst);
+        if (strlen(one.message) + !first >= sizeof(echoed) - strlen(echoed)) return 1;
         if (!first) strcat(echoed, ",");
         strcat(echoed, one.message);
         first = 0;

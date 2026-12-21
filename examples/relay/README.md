@@ -8,10 +8,18 @@ DTLS certificate.
 
 The built-in service implements a paired IPv4 UDP subset of TURN. Its relay
 addresses are virtual. Only opposite roles in the same service can exchange
-data, and both allocations must live on the same instance. It needs a
-reachable IPv4 address and one public UDP port. Networks that block outbound
-UDP need another transport. For general TURN destinations, multiple relay
-IPs or TCP/TLS, use a separate TURN deployment and the existing client APIs.
+data, and both allocations must live on the same instance. Standalone
+`dc-relay serve` needs a reachable IPv4 address and one public UDP port.
+For general TURN destinations use a separate TURN deployment and the
+existing client APIs.
+
+The optional [mesh controller](../mesh/README.md) can front the paired
+service with TCP/TLS and UDP on one port. Allocations still relay UDP.
+This mode requires the Node controller and a `dc-relay` build with `pipe`.
+For networks that block outbound UDP, see the
+[transport options](../mesh/README.md#transports-and-admission).
+The [dedicated paired listener](../../scripts/network-ci.md#dedicated-paired-relay)
+can also serve UDP and TLS without a mesh directory.
 
 ## Run a local relay
 
@@ -41,7 +49,9 @@ to reconnect. The dialer reads its file for each relay attempt.
 The defaults are 256 allocations, four allocations per credential, a 600 s
 lease and 4194304 payload bytes/s per allocation counting both directions.
 Configure `GRPC_DC_RELAY_LIMIT`, `GRPC_DC_RELAY_LIFETIME` (2 to 3600 seconds)
-and `GRPC_DC_RELAY_BYTES_PER_SECOND` on the relay. The server drops excess
+and `GRPC_DC_RELAY_BYTES_PER_SECOND` on the relay. Set
+`GRPC_DC_RELAY_PER_CREDENTIAL` to change the allocation limit per credential
+and `GRPC_DC_RELAY_SCOPES=echo,chat` to restrict services. The server drops excess
 payload and rejects excess allocations. These limits only cover allocated
 traffic. Apply network rate limiting at public ingress.
 

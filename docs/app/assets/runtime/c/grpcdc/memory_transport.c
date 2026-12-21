@@ -77,9 +77,18 @@ static int mem_recv_until(void *ctx, uint8_t **out, size_t *len,
     mem_endpoint *ep = (mem_endpoint *)ctx;
     pthread_mutex_lock(&ep->inbox->mutex);
     while (ep->inbox->count == 0 && !ep->inbox->closed) {
+        /* The transport deadline is monotonic. A default POSIX condition
+           variable expects an absolute time on CLOCK_REALTIME. */
+        int64_t remaining = abs_deadline_ms - grpcdc_now_ms();
+        if (remaining <= 0) break;
         struct timespec ts;
-        ts.tv_sec = (time_t)(abs_deadline_ms / 1000);
-        ts.tv_nsec = (long)((abs_deadline_ms % 1000) * 1000000);
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_sec += (time_t)(remaining / 1000);
+        ts.tv_nsec += (long)(remaining % 1000) * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec++;
+            ts.tv_nsec -= 1000000000L;
+        }
         if (pthread_cond_timedwait(&ep->inbox->cond, &ep->inbox->mutex,
                                    &ts) != 0)
             break;

@@ -11,7 +11,7 @@ Open http://localhost:8080/ and run the first RPC. Follow the two-tab link and s
 
 ## Kubernetes
 
-Build the image above. Import `grpc-dc-playground:v0.57.0` into a local cluster or push the image to a registry you control and replace the image in kubernetes.yaml with its full immutable reference. Check the selected context and namespace first.
+Build the image above. Import `grpc-dc-playground:v0.58.0` into a local cluster or push the image to a registry you control and replace the image in kubernetes.yaml with its full immutable reference. Check the selected context and namespace first.
 
 ~~~sh
 kubectl apply -f examples/deploy/kubernetes.yaml

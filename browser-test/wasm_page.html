@@ -3,6 +3,7 @@
 <title>grpc-dc WASM client test</title>
 <script src="/browser-test/wasm_exec.js"></script>
 <script type="module">
+import { echoChannel } from "./connect-endpoint.mjs";
 import { Channel, createGrpcDcBridge, setTracer } from "/js/index.js";
 
 // Matrix tracing (?trace=1): record JS-runtime spans (the wire
@@ -22,7 +23,7 @@ if (new URLSearchParams(location.search).has("trace")) {
 // implementation owns the wire. Signaling mirrors grpc_page.html.
 const pc = new RTCPeerConnection();
 window.__pc = pc;
-const dc = pc.createDataChannel("grpc");
+const dc = await echoChannel(pc, true);
 window.__dc = dc;
 
 window.__acceptAnswer = async (sdp) => {

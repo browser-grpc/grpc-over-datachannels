@@ -141,27 +141,28 @@ On a Mac with a booted iPhone simulator, run the benchmark on the Mac and open i
 
 ### Run the mobile matrix over SSH
 
-After installing dependencies and running `npm run build` in this directory, run the following from the repository root. The benchmark stays on the development machine. The Mac needs Bash, Xcode simulators, and an Android SDK with platform tools, the emulator and a Chrome-capable virtual device. Finish Chrome’s first launch once in a dedicated test profile. No Google account is required.
+After installing dependencies and running `npm run build` in this directory, run the following from the repository root. The benchmark stays on the development machine. The Mac needs Bash and Xcode simulators. Optional Android tests on a separate host need an Android SDK with platform tools, the emulator and a Chrome-capable virtual device. Finish Chrome’s first launch once in a dedicated test profile. No Google account is required.
 
 ```sh
-# Use the booted iPhones and a single running Android emulator on this Mac.
+# Use the booted iPhones on this Mac.
 node examples/trust/mobile.mjs
 
-# Start selected iPhone versions and a named Android virtual device over SSH.
-MOBILE_SSH_HOST=my-mac MOBILE_IOS_VERSIONS=18.4,18.5 MOBILE_AVD=grpc-dc-api35 \
+# Start the selected iPhone versions over SSH.
+MOBILE_SSH_HOST=my-mac MOBILE_IOS_VERSIONS=18.4,18.5 \
   node examples/trust/mobile.mjs > mobile-results.jsonl
 ```
 
 - Use a trusted SSH alias with key authentication and loopback forwarding. Set `MOBILE_SSH_CONFIG` for a separate local SSH config. The Mac needs no checkout or Node installation.
+- Set `MOBILE_SIMCTL` to the absolute path of an installed simulator tool on the Mac to bypass Xcode component installation during discovery and browser launch.
 - Set `MOBILE_SDK` and `MOBILE_AVD_HOME` to absolute paths **on the browser host** for a custom Android installation. The named device must be stopped and emulator port 5584 free. Without a name the runner requires exactly one online emulator. It ignores physical Android devices.
 - By default the runner uses one booted iPhone per runtime. Pin `MOBILE_IOS_VERSIONS` for repeatable coverage after reboot. The runner opens a tab in each selected simulator, removes its own Android port mapping and shuts down just the devices it started.
-- Use `MOBILE_TARGETS=ios` or `MOBILE_TARGETS=android` for a subset. Both platforms are required by default. Missing targets, timeouts, incomplete samples and failed checks return a nonzero exit status.
+- The default is `MOBILE_TARGETS=ios`. On a separate Android test host, opt in with `MOBILE_TARGETS=android` or `MOBILE_TARGETS=ios,android`. Missing targets, timeouts, incomplete samples and failed checks return a nonzero exit status.
 
 Each browser creates, reopens and deletes a disposable encrypted IndexedDB credential, echoes a protobuf comment over a local WebRTC data channel and checks for WebAuthn APIs. It then generates proofs for the loopback verifier. Each JSON line includes the first sample, median of subsequent proof times and individual verified samples. With `SAMPLES=1` the warm median is null. This checks API availability only for WebAuthn. It leaves passkey creation, biometric approval and provider sync to separate device tests.
 
 ### Test two browsers together
 
-Install dependencies in both example directories as described above. Use the same SSH and device variables as for the matrix. Select one iPhone runtime with `MOBILE_IOS_VERSIONS`. If several are selected this test uses the last one in the runner’s sorted list.
+Install dependencies in both example directories as described above. Use the same SSH and device variables as for the matrix. Select two iPhone runtimes with `MOBILE_IOS_VERSIONS=18.4,18.5`. The pair uses the last two selected runtimes by default. Explicit `MOBILE_TARGETS=ios,android` selects one iPhone and one Android device.
 
 ```sh
 node examples/trust/mobile-pair.mjs

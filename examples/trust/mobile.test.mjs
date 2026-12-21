@@ -98,3 +98,57 @@ test("Chrome retries a missed navigation once and never reloads an active test",
     assert.equal(host.stdin.read()?.toString()??"",event?"":"reopen\n");
   }
 });
+
+test("SSH discovery and launch share the selected simulator tool",t=>{
+  const dir=mkdtempSync(join(tmpdir(),"mobile-ssh-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const calls=join(dir,"calls");
+  const tool=join(dir,"Mac's tools");
+  writeFileSync(tool,`#!/bin/bash
+echo "$*" >> "$calls"
+if [[ $1 == list ]]; then
+  echo '${JSON.stringify({devices:{"com.apple.CoreSimulator.SimRuntime.iOS-18-5":[phone]}})}'
+fi
+`,{mode:0o700});
+  // Execute the same remote shell command locally, including its quoting.
+  writeFileSync(join(dir,"ssh"),'#!/bin/bash\nexec bash -c "${!#}"\n',{mode:0o700});
+  execFileSync(process.execPath,["--input-type=module","-e",`
+    import {discover,open} from "./mobile.mjs";
+    import {once} from "node:events";
+    const host=open(discover("ios")[0],"http://localhost:12345/probe");
+    host.stdin.end();
+    const [status]=await once(host,"close");
+    if(status!==0) process.exit(1);
+  `],{cwd:new URL(".",import.meta.url),timeout:5000,env:{...process.env,calls,
+    MOBILE_SIMCTL:tool,MOBILE_SSH_HOST:"test-mac",MOBILE_IOS_VERSIONS:"18.5",PATH:dir+":"+process.env.PATH}});
+  assert.equal(readFileSync(calls,"utf8"),"list devices available -j\nopenurl one http://localhost:12345/probe#mobile\n");
+});
+
+test("the signed-out test uses a disposable AVD and refuses an existing account",t=>{
+  const dir=mkdtempSync(join(tmpdir(),"mobile-avd-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const calls=join(dir,"calls");
+  writeFileSync(join(dir,"emulator"),'#!/bin/bash\necho "$*" >> "$calls"\nexec sleep .3\n',{mode:0o700});
+  writeFileSync(join(dir,"adb"),`#!/bin/bash
+echo "$*" >> "$calls"
+case "$*" in
+  devices) echo "emulator-5596 device" ;;
+  *getprop*) echo 1 ;;
+  *"dumpsys account"*) echo "  Accounts: $count" ;;
+esac
+`,{mode:0o700});
+  for(const count of [0,1]) {
+    writeFileSync(calls,"");
+    const result=spawnSync("bash",["mobile-host.sh","android","test-avd",
+      "http://localhost:12345/test/#mobile","12345",dir,"","","","signed-out"],{
+      cwd:new URL(".",import.meta.url),env:{...process.env,PATH:dir+":"+process.env.PATH,calls,count},
+      input:"",timeout:5000
+    });
+    assert.equal(result.status,count,result.stderr.toString());
+    const log=readFileSync(calls,"utf8");
+    assert.match(log,/-avd test-avd .*?-read-only/);
+    assert.match(log,/-s emulator-5584 shell -n dumpsys account/);
+    assert.doesNotMatch(log,/-s emulator-5596/);
+    assert.equal(log.includes("am start"),!count);
+  }
+});

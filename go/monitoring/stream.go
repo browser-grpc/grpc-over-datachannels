@@ -51,6 +51,26 @@ func (m *Monitor) Consume(in io.Reader) error {
 			if len(f) != 2 || !m.SetICE(f[1]) {
 				return bad
 			}
+		case "mesh":
+			if len(f) != 9 {
+				return bad
+			}
+			switch f[1] {
+			case "discovering", "orphaned", "recovering", "online", "relayed":
+			default:
+				return bad
+			}
+			var v [7]uint64
+			for i, s := range f[2:] {
+				n, err := strconv.ParseUint(s, 10, 64)
+				if err != nil || ((i == 1 || i == 2 || i == 5 || i == 6) && n > 1) {
+					return bad
+				}
+				v[i] = n
+			}
+			m.mu.Lock()
+			m.stats.Mesh = &Mesh{f[1], v[0], v[1], v[2], v[3], v[4], v[5], v[6]}
+			m.mu.Unlock()
 		case "relay":
 			if len(f) != 8 {
 				return bad

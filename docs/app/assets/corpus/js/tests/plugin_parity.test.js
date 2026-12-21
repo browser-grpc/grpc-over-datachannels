@@ -8,10 +8,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, symlinkSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SHIM = join(ROOT, "webapp", "protoc-gen-grpc-dc.mjs");
@@ -150,5 +150,86 @@ test("node plugin shim rejects struct_codec=true instead of silently emitting pr
     assert.match(String(err.stderr), /struct_codec/, "error should name struct_codec");
   } finally {
     rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("JS proto3 optional fields distinguish absent from explicit defaults", async () => {
+  const work = mkdtempSync(join(tmpdir(), "grpc-dc-presence-"));
+  try {
+    writeFileSync(join(work, "package.json"), '{"type":"module"}');
+    writeFileSync(join(work, "presence.proto"), `syntax = "proto3";
+      message Presence {
+        optional int64 timeout_ms = 1;
+        optional bool enabled = 2;
+        optional string name = 3;
+        optional bytes data = 4;
+        optional fixed32 count = 5;
+        optional double ratio = 6;
+        uint32 implicit = 7;
+      }`);
+    const plugin = "protoc-gen-grpc-dc-js";
+    const link = join(work, plugin);
+    symlinkSync(SHIM, link);
+    for (const [target, binary] of [["racket", join(ROOT, "bin", plugin)], ["web", link]]) {
+      mkdirSync(join(work, target));
+      execFileSync("protoc", [
+        `--plugin=${plugin}=${binary}`, `--grpc-dc-js_out=${target}`, "-I.", "presence.proto",
+      ], {cwd: work});
+      const { Presence } = await import(pathToFileURL(join(work, target, "presence_pb.js")));
+      const empty = Presence.decode(new Uint8Array());
+      assert.deepEqual(Presence.encode(empty), new Uint8Array());
+      assert.equal(empty.timeoutMs, undefined);
+      assert.equal(empty.implicit, 0);
+      const defaults = new Presence({
+        timeoutMs: 0n, enabled: false, name: "", data: new Uint8Array(), count: 0, ratio: 0,
+      });
+      const wire = Uint8Array.of(8,0, 16,0, 26,0, 34,0, 45,0,0,0,0, 49,0,0,0,0,0,0,0,0);
+      assert.deepEqual(Presence.encode(defaults), wire);
+      assert.deepEqual(Presence.decode(wire), defaults);
+    }
+    assert.deepEqual(tree(join(work, "racket")), tree(join(work, "web")));
+  } finally {
+    rmSync(work, {recursive: true, force: true});
+  }
+});
+
+test("Connect method bindings agree across every plugin and the browser generator", () => {
+  const work = mkdtempSync(join(tmpdir(), "grpc-dc-connect-bindings-"));
+  try {
+    let expected;
+    for (const lang of LANGS) {
+      const plugin = "protoc-gen-grpc-dc-" + lang;
+      const link = join(work, plugin);
+      symlinkSync(SHIM, link);
+      for (const [target, path] of [["racket", join(ROOT, "bin", plugin)], ["web", link]]) {
+        const out = join(work, target, lang);
+        mkdirSync(out, { recursive: true });
+        execFileSync("protoc", [
+          `--plugin=${plugin}=${path}`, `--grpc-dc-${lang}_out=transport=all:${out}`,
+          "-I", "proto", "proto/echo.proto",
+        ], { cwd: ROOT });
+        const binding = readFileSync(join(out, "echo.connect.json"), "utf8");
+        expected ??= binding;
+        assert.equal(binding, expected, lang + "/" + target);
+        assert.ok(tree(out).size > 1, "service stubs must still be emitted");
+      }
+    }
+    const { version, transport, methods } = JSON.parse(expected);
+    assert.equal(version, 1);
+    assert.equal(transport, "all");
+    assert.deepEqual(methods.map(m => m.kind), ["unary", "server-streaming", "client-streaming", "bidi"]);
+    assert.deepEqual(methods[0], {
+      path: "/echo.Echo/Unary", kind: "unary", input: "echo.EchoRequest", output: "echo.EchoResponse",
+    });
+    for (const plugin of [join(work, "protoc-gen-grpc-dc-js"), join(ROOT, "bin", "protoc-gen-grpc-dc-js")]) {
+      for (const option of ["transport=bogus", "transport=connect,struct_codec=true", "transport=connect,auth_config=json"]) {
+        assert.throws(() => execFileSync("protoc", [
+          `--plugin=protoc-gen-grpc-dc-js=${plugin}`, `--grpc-dc-js_out=${option}:${work}`,
+          "-I", "proto", "proto/echo.proto",
+        ], {cwd: ROOT, stdio: "pipe"}), /expected transport|Connect requires/);
+      }
+    }
+  } finally {
+    rmSync(work, {recursive: true, force: true});
   }
 });

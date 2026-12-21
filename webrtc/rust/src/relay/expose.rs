@@ -42,15 +42,24 @@ impl Exposure {
         password: &str,
         target: SocketAddr,
     ) -> io::Result<Self> {
+        let cfg = TurnServerConfig::new(&server.to_string(), user, password);
+        Self::with_config(&cfg, target)
+    }
+    pub fn with_config(cfg: &TurnServerConfig, target: SocketAddr) -> io::Result<Self> {
+        let server: SocketAddr = cfg
+            .address
+            .parse()
+            .map_err(|_| invalid("expected IPv4 relay address"))?;
         if !server.is_ipv4() || !target.ip().is_loopback() || target.port() == 0 {
             return Err(invalid("need IPv4 TURN and a loopback service"));
         }
         let start = Instant::now();
         let socket = UdpSocket::bind("0.0.0.0:0")?;
-        socket.connect(server)?;
+        if cfg.transport == turn::TurnTransport::Udp {
+            socket.connect(server)?;
+        }
         let timeout = Duration::from_secs(2);
-        let cfg = TurnServerConfig::new(&server.to_string(), user, password);
-        let client = turn::allocate_turn(&socket, &cfg, timeout)?;
+        let client = turn::allocate_turn(&socket, cfg, timeout)?;
         let public = client
             .relayed
             .ok_or_else(|| invalid("missing relay address"))?;
@@ -91,6 +100,9 @@ impl Exposure {
         self.public
     }
     fn incoming(&mut self, raw: &[u8]) -> io::Result<()> {
+        if raw.is_empty() && self.client.stream.is_some() {
+            return Err(invalid("TURN stream closed"));
+        }
         let Some(msg) = Message::decode(raw) else {
             return Ok(());
         };
@@ -162,7 +174,12 @@ impl Exposure {
                 turn::build_refresh(&self.client),
                 turn::build_create_permission(&self.client, &[self.public]).unwrap(),
             ] {
-                self.socket.send(&msg.encode(Some(&self.client.key)))?;
+                turn::send_to_server(
+                    &self.socket,
+                    &self.client,
+                    &msg.encode(Some(&self.client.key)),
+                    false,
+                )?;
                 self.pending.push(Pending {
                     msg,
                     sent: now,
@@ -175,21 +192,38 @@ impl Exposure {
                 if p.retries >= 3 {
                     return Err(invalid("TURN renewal timed out"));
                 }
-                self.socket.send(&p.msg.encode(Some(&self.client.key)))?;
+                turn::send_to_server(
+                    &self.socket,
+                    &self.client,
+                    &p.msg.encode(Some(&self.client.key)),
+                    false,
+                )?;
                 p.retries += 1;
                 p.sent = now;
             }
         }
         let mut buf = [0u8; 8192];
-        match self.socket.recv(&mut buf) {
-            Ok(n) if n < buf.len() => self.incoming(&buf[..n])?,
-            Ok(_) => {}
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) => {}
-            Err(e) => return Err(e),
+        if self.client.stream.is_some() {
+            if let Some(raw) = self
+                .client
+                .wait_inbox(Instant::now() + Duration::from_millis(3))
+            {
+                self.incoming(&raw)?;
+                for frame in self.client.drain_inbox() {
+                    self.incoming(&frame)?;
+                }
+            }
+        } else {
+            match self.socket.recv(&mut buf) {
+                Ok(n) if n < buf.len() => self.incoming(&buf[..n])?,
+                Ok(_) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => return Err(e),
+            }
         }
         self.flows
             .retain(|_, f| f.seen.elapsed() < Duration::from_secs(90));
@@ -207,7 +241,7 @@ impl Exposure {
                     xor_mapped_address(peer, &msg.transaction_id),
                 ));
                 msg.attrs.push((a::DATA, buf[..n].to_vec()));
-                self.socket.send(&msg.encode(None))?;
+                turn::send_to_server(&self.socket, &self.client, &msg.encode(None), false)?;
                 f.seen = Instant::now();
                 self.bytes += n as u64;
             }
@@ -220,6 +254,14 @@ impl Drop for Exposure {
         let mut req = turn::build_refresh(&self.client);
         req.attrs.retain(|(ty, _)| *ty != a::LIFETIME);
         req.attrs.push((a::LIFETIME, vec![0; 4]));
-        let _ = self.socket.send(&req.encode(Some(&self.client.key)));
+        let _ = turn::send_to_server(
+            &self.socket,
+            &self.client,
+            &req.encode(Some(&self.client.key)),
+            false,
+        );
+        if let Some(stream) = &self.client.stream {
+            stream.shutdown();
+        }
     }
 }

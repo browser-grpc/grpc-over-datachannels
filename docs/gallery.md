@@ -15,12 +15,21 @@ stdio client->server runs captured at export time.
 #include <unistd.h>
 
 #include "echo_service_impl.h"
+#ifdef __wasm__
+#include "transport.h"
+#else
 #include "stdio_transport.h"
+#endif
 
+#ifdef __wasm__
+int run_echo_server(void) {
+    grpcdc_transport transport = grpcdc_wasm_transport();
+#else
 int main(void) {
     stdio_transport stdio;
     stdio_transport_init(&stdio, STDIN_FILENO, STDOUT_FILENO);
     grpcdc_transport transport = stdio_transport_iface(&stdio);
+#endif
     grpcdc_server *server = grpcdc_server_new();
     EchoServer_register(server, &echo_server_impl);
     grpcdc_status st = grpcdc_server_serve(server, &transport);
@@ -608,6 +617,9 @@ impl Echo for EchoService {
         req: pb::EchoRequest,
         _ctx: CallCtx,
     ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
+        if req.message == "fail" {
+            return Err(Status::invalid_argument("asked to fail"));
+        }
         let responses = (0..req.count.max(0))
             .map(move |i| Ok(pb::EchoResponse { message: req.message.clone(), index: i, ..Default::default() }));
         Ok(Box::pin(futures_util::stream::iter(responses)))
@@ -630,6 +642,9 @@ impl Echo for EchoService {
         let stream =
             futures_util::stream::unfold((reqs, 0i32), |(mut reqs, mut index)| async move {
                 match reqs.next().await {
+                    Some(Ok(req)) if req.message == "fail" => {
+                        Some((Err(Status::invalid_argument("asked to fail")), (reqs, index)))
+                    }
                     Some(Ok(req)) => {
                         let resp = pb::EchoResponse { message: req.message, index, ..Default::default() };
                         index += 1;

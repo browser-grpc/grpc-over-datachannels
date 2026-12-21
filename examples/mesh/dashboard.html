@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>grpc-dc · Mesh</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.5 system-ui;background:#f2f6f7;color:#153747;margin:0}
+main{width:min(940px,95%);margin:2rem auto}section,header{background:white;border-radius:13px;padding:1.25rem;margin:1rem 0}
+header{background:#123949;color:white;border-top:5px solid #45c1a5}h1,h2,p{margin:.4rem 0}h2{font-size:1.2rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px}strong{display:block;font-size:1.15rem}
+code,li,p{overflow-wrap:anywhere}input,textarea,button{border:1px solid #829da7;border-radius:7px;padding:.56rem;font:inherit;margin:.4rem 0}
+button{cursor:pointer;color:white;background:#006657}button:disabled{opacity:.45}input,textarea{width:100%}img{max-width:100%}
+small{display:block;color:#446572}#message{font-weight:600;color:#85331c}label{font-size:.94rem}#summary{margin-top:1rem}textarea{font:13px monospace}
+body{margin:0}main{max-width:1080px;margin:1.5rem auto}header,section{box-shadow:0 3px 12px #1633420a}
+#summary strong{font-size:1.4rem}#identity{color:#c9eeea}#summary>div{font-size:.85rem}
+#graph{width:100%;background:#f3f8f9;border-radius:.7rem}#graph g{cursor:pointer}
+#graph g:hover rect,#graph g:focus rect{stroke:#043f48;stroke-width:2}
+#topology{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:1.2rem;align-items:center}
+aside{padding:.85rem;background:#f0f6f6;border-radius:.6rem;min-width:0}
+#history{padding:0;list-style:none;max-height:16rem;overflow:auto}#history li{padding:.5rem;border-bottom:1px solid #e1ecee}
+time{font: .84rem monospace;color:#426579;margin-right:1em}
+#filter{width:min(100%,360px)}#contacts{max-height:17rem;overflow:auto;padding-left:1.3em}
+button:focus-visible,input:focus-visible{outline:3px solid #e8ae51}#contacts button{background:#f2f6f7;color:#00594f}
+#graph text{font:14px system-ui;font-weight:600}#detail{white-space:pre-line}
+@media(max-width:700px){#topology{display:block}main{margin:.4rem auto}section,header{padding:.9rem}
+#topology aside{margin:.6rem 0}#summary{grid-template-columns:1fr 1fr}}
+</style>
+<main>
+<header><div>grpc-dc / Mesh</div><h1 id="title">Connecting…</h1><code id="identity"></code><div class="grid" id="summary"></div></header>
+<section><h2>Reachability</h2><p id="routes"></p><p id="policy"></p><button id="retry">Recheck now</button>
+<details><summary>Heartbeat and recovery</summary>
+<form id="settings"><div class="grid">
+<label>UDP seconds<input type="number" id="heartbeat" min="1" required></label>
+<label>TCP seconds<input type="number" id="tcpHeartbeat" min="1" required></label>
+<label>Verify seconds<input type="number" id="verify" min="1" required></label>
+<label>Misses before retry<input type="number" id="threshold" min="1" required></label>
+<label>Record TTL seconds<input type="number" id="ttl" min="5" required></label></div>
+<button>Apply and recheck</button><small>Changes last until restart. Configure sharing and privacy at launch.</small></form></details></section>
+<section><h2>Mesh topology</h2>
+<label>Find a contact <input id="filter" type="search" placeholder="Key or address"></label>
+<div id="topology"><svg id="graph" viewBox="0 0 520 200" aria-label="Local contacts and routes"></svg>
+<aside><strong id="selected">This node</strong><p id="detail"></p><small id="counters"></small></aside></div>
+<small id="legend"></small>
+<details><summary>Known peers</summary><ul id="contacts"></ul></details></section>
+<section><h2>Recovery history</h2><ol id="history"></ol></section>
+<section id="suggestions" hidden><h2>Suggested by peers</h2>
+<p>Check each public key with its owner before trusting it. These addresses have not been contacted.</p>
+<ul id="referrals"></ul></section>
+<section id="sharing" hidden><h2>Exchange contacts</h2>
+<p>Share only with trusted participants. The code includes your network address and a public key. Verify the key separately before joining.</p>
+<button id="show">Show invitation</button> <button id="hide">Hide</button>
+<div id="invite" hidden><p id="expiry"></p><img id="qr" alt="Mesh invitation"><textarea id="code" rows="3" readonly></textarea></div>
+<label>Scan an invitation image<input type="file" id="scan" accept="image/*" capture="environment"></label>
+<label>Or paste a code<textarea id="input" rows="3" spellcheck="false" autocomplete="off"></textarea></label>
+<button id="inspect">Review contact</button> <button id="join" disabled>Trust and join</button><p id="review"></p></section>
+<p role="status" id="message"></p>
+</main><script type="module" src="/dashboard.mjs"></script></html>

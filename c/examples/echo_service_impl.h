@@ -11,6 +11,9 @@
 #include <time.h>
 
 #include "echo_grpc_dc.h"
+#ifdef __wasm__
+#include "transport.h"
+#endif
 
 static char *echo_strdup(const char *s) {
     size_t n = strlen(s);
@@ -26,10 +29,14 @@ static grpcdc_status echo_unary_impl(void *ctx, const grpcdc_kv *md,
     if (strcmp(req->message, "fail") == 0)
         return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT, "asked to fail");
     if (req->delay_ms > 0) {
+#ifdef __wasm__
+        js_sleep(req->delay_ms);
+#else
         struct timespec ts;
         ts.tv_sec = req->delay_ms / 1000;
         ts.tv_nsec = (long)(req->delay_ms % 1000) * 1000000L;
         nanosleep(&ts, NULL);
+#endif
     }
     const char *marker = "";
     const char *trailer_marker = "";

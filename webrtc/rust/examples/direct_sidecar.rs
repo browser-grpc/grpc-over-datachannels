@@ -433,7 +433,7 @@ fn dial(addr: &str, legacy: Option<&TurnServerConfig>, mode: Mode) -> io::Result
         .rsplit_once("/certhash/")
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing certhash"))?;
     let alternate = dc_webrtc::direct::direct_multiaddr(relay::endpoint()?, pin);
-    let cfg = TurnServerConfig::new(&server.to_string(), &user, &pass);
+    let cfg = relay::client_config(server, &user, &pass)?;
     let endpoint = direct_dial_turn_multiaddr(&alternate, cert, &cfg)?;
     if std::env::var_os("GRPC_DC_MONITOR_URL").is_some() {
         println!("relay 0 0 0 0 0 {} {reason}", start.elapsed().as_micros());

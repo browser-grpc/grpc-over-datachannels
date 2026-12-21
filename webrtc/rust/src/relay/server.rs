@@ -55,10 +55,13 @@ impl Allocation {
 
 /// Drive poll() from one thread. Only the bound TURN socket needs ingress.
 pub struct Relay {
-    socket: UdpSocket,
+    socket: Option<UdpSocket>,
+    output: Option<fn(SocketAddr, &[u8]) -> io::Result<usize>>,
     public: SocketAddr,
     secret: Vec<u8>,
     limits: Limits,
+    per_credential: usize,
+    scopes: Vec<String>,
     clients: HashMap<SocketAddr, Allocation>,
     routes: HashMap<u16, SocketAddr>,
     usage: Usage,
@@ -68,6 +71,27 @@ pub struct Relay {
 }
 impl Relay {
     pub fn bind(addr: SocketAddr, secret: Vec<u8>, limits: Limits) -> io::Result<Self> {
+        let mut relay = Self::core(addr, secret, limits)?;
+        let socket = UdpSocket::bind(addr)?;
+        socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+        relay.public = socket.local_addr()?;
+        relay.socket = Some(socket);
+        Ok(relay)
+    }
+
+    // The mesh host owns the Internet sockets. Keep allocation policy, quotas,
+    // authentication and forwarding identical to the standalone UDP listener.
+    pub fn framed(
+        addr: SocketAddr,
+        secret: Vec<u8>,
+        limits: Limits,
+        send: fn(SocketAddr, &[u8]) -> io::Result<usize>,
+    ) -> io::Result<Self> {
+        let mut relay = Self::core(addr, secret, limits)?;
+        relay.output = Some(send);
+        Ok(relay)
+    }
+    fn core(addr: SocketAddr, secret: Vec<u8>, limits: Limits) -> io::Result<Self> {
         if !addr.is_ipv4()
             || addr.ip().is_unspecified()
             || secret.len() < 32
@@ -79,14 +103,14 @@ impl Relay {
                 "need a specific IPv4, strong secret and valid relay limits",
             ));
         }
-        let socket = UdpSocket::bind(addr)?;
-        socket.set_read_timeout(Some(Duration::from_millis(100)))?;
-        let public = socket.local_addr()?;
         Ok(Self {
-            socket,
-            public,
+            socket: None,
+            output: None,
+            public: addr,
             secret,
             limits,
+            per_credential: 4,
+            scopes: Vec::new(),
             clients: HashMap::new(),
             routes: HashMap::new(),
             usage: Usage::default(),
@@ -94,6 +118,23 @@ impl Relay {
             last_sweep: 0,
             port: 49151,
         })
+    }
+    /// Configure before serving. An empty list permits all issuer scopes.
+    pub fn admission(&mut self, scopes: Vec<String>, per_credential: usize) -> io::Result<()> {
+        if !self.clients.is_empty()
+            || scopes.len() > 128
+            || scopes.iter().any(|s| !valid_scope(s))
+            || !(1..=16000).contains(&per_credential)
+        {
+            return Err(invalid("invalid relay admission policy"));
+        }
+        self.scopes = scopes;
+        self.per_credential = per_credential;
+        Ok(())
+    }
+    pub fn current_usage(&mut self) -> Usage {
+        self.sweep();
+        self.usage()
     }
     pub fn address(&self) -> SocketAddr {
         self.public
@@ -109,9 +150,31 @@ impl Relay {
             self.routes.remove(&old.port);
         }
     }
-    pub fn poll(&mut self) -> io::Result<()> {
-        let mut buf = [0u8; 8192];
-        let packet = self.socket.recv_from(&mut buf);
+    fn send(&self, data: &[u8], dst: SocketAddr) -> io::Result<usize> {
+        if let Some(output) = self.output {
+            return output(dst, data);
+        }
+        self.socket.as_ref().unwrap().send_to(data, dst)
+    }
+
+    // IPv4-mapped addresses distinguish TCP connections from UDP flows
+    // with identical remote address and port. Empty frames retire TCP state.
+    pub fn receive(&mut self, src: SocketAddr, data: &[u8]) -> io::Result<()> {
+        if self.output.is_none() || data.len() >= 8192 {
+            return Err(invalid("invalid framed TURN input"));
+        }
+        let t = self.sweep();
+        if data.is_empty() {
+            if src.is_ipv6() {
+                self.remove(src);
+            }
+        } else {
+            self.handle(src, data, t);
+        }
+        Ok(())
+    }
+
+    fn sweep(&mut self) -> u64 {
         let t = now();
         if t != self.last_sweep {
             self.last_sweep = t;
@@ -125,6 +188,17 @@ impl Relay {
                 true
             });
         }
+        t
+    }
+
+    pub fn poll(&mut self) -> io::Result<()> {
+        let mut buf = [0u8; 8192];
+        let packet = self
+            .socket
+            .as_ref()
+            .ok_or_else(|| invalid("framed relay"))?
+            .recv_from(&mut buf);
+        let t = self.sweep();
         match packet {
             Ok((len, src)) if len < buf.len() => self.handle(src, &buf[..len], t),
             Ok(_) => {}
@@ -165,7 +239,7 @@ impl Relay {
             }
         }
         resp.attrs = attrs;
-        let _ = self.socket.send_to(&resp.encode(key), src);
+        let _ = self.send(&resp.encode(key), src);
     }
     fn handle(&mut self, src: SocketAddr, raw: &[u8], t: u64) {
         if matches!(raw.first(), Some(0x40..=0x4f)) {
@@ -278,9 +352,15 @@ impl Relay {
                 if q.attr(a::REQUESTED_TRANSPORT).and_then(|x| x.first()) != Some(&17) {
                     return error(442);
                 }
+                if !self.scopes.is_empty() && !self.scopes.iter().any(|s| s == scope) {
+                    self.reply(src, &q, Some(&key), 403, vec![]);
+                    self.usage.denied += 1;
+                    return;
+                }
                 if !self.clients.contains_key(&src) {
                     if self.clients.len() >= self.limits.allocations
-                        || self.clients.values().filter(|c| c.user == user).count() >= 4
+                        || self.clients.values().filter(|c| c.user == user).count()
+                            >= self.per_credential
                     {
                         self.reply(src, &q, Some(&key), 486, vec![]);
                         self.usage.denied += 1;
@@ -317,7 +397,10 @@ impl Relay {
                 ));
                 attrs.push((
                     a::XOR_MAPPED_ADDRESS,
-                    xor_mapped_address(&src, &q.transaction_id),
+                    xor_mapped_address(
+                        &SocketAddr::new(src.ip().to_canonical(), src.port()),
+                        &q.transaction_id,
+                    ),
                 ));
                 attrs.push((a::LIFETIME, ((c.until - t) as u32).to_be_bytes().to_vec()));
             }
@@ -410,7 +493,7 @@ impl Relay {
             msg.attrs.push((a::DATA, data.to_vec()));
             msg.encode(None)
         };
-        if self.socket.send_to(&packet, remote).is_ok() {
+        if self.send(&packet, remote).is_ok() {
             for k in [src, remote] {
                 self.clients.get_mut(&k).unwrap().bytes += size;
             }

@@ -28,6 +28,7 @@ public class Endpoint
     /// <summary>Receiving queue of one stream; closed after a terminal event.</summary>
     public sealed class StreamInput
     {
+        internal Endpoint Worker;
         private readonly BlockingCollection<object> _events = new();
         private static readonly object Closed = new();
 
@@ -38,6 +39,7 @@ public class Endpoint
         /// <summary>Next event, or null once the stream is closed.</summary>
         public StreamEvent Get()
         {
+            if (Worker != null) while (_events.Count == 0) Worker.Pump(-1);
             object item = _events.Take();
             return item == Closed ? null : (StreamEvent)item;
         }
@@ -48,6 +50,17 @@ public class Endpoint
         /// </summary>
         public StreamEvent Get(TimeSpan timeout)
         {
+            if (Worker != null)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (_events.Count == 0)
+                {
+                    var ms = (timeout - clock.Elapsed).TotalMilliseconds;
+                    if (ms <= 0) throw new TimeoutException();
+                    Worker.Pump((int)Math.Min(int.MaxValue, Math.Ceiling(ms)));
+                }
+                return Get();
+            }
             if (!_events.TryTake(out object item, timeout))
             {
                 throw new TimeoutException();
@@ -217,6 +230,7 @@ public class Endpoint
             }
             _started = true;
         }
+        if (_transport is IWorkerTransport) return;
         var thread = new Thread(ReadLoop) { IsBackground = true, Name = "grpcdc-endpoint" };
         thread.Start();
     }
@@ -239,7 +253,7 @@ public class Endpoint
             id = _nextId;
             _nextId += 2;
         }
-        var input = new StreamInput();
+        var input = NewInput();
         _streams[id] = input;
         return (id, input);
     }
@@ -293,6 +307,26 @@ public class Endpoint
         _streams.Clear();
     }
 
+    private StreamInput NewInput() => new StreamInput { Worker = _transport is IWorkerTransport ? this : null };
+    private readonly Queue<(uint Id, Action Dispatch)> _pending = new();
+    private bool _handling;
+    private int _pendingBytes;
+
+    private void Pump(int timeoutMillis)
+    {
+        byte[] frame;
+        try { frame = ((IWorkerTransport)_transport).Recv(timeoutMillis); }
+        catch (Exception) { Close(); throw; }
+        if (frame != null) OnBytes(frame);
+    }
+
+    /// <summary>Run a blocking worker loop after registering services.</summary>
+    public void RunWorker()
+    {
+        if (!(_transport is IWorkerTransport)) throw new InvalidOperationException("worker transport required");
+        while (!_closed) Pump(-1);
+    }
+
     private void ReadLoop()
     {
         while (true)
@@ -330,6 +364,15 @@ public class Endpoint
         int frameType = frame.Type;
         uint streamId = frame.StreamId;
         byte[] payload = frame.Payload;
+        if (_handling && _pending.Any(item => item.Id == streamId))
+        {
+            if (data.Length > 16 * 1024 * 1024 - _pendingBytes)
+            {
+                ResetStream(streamId, new StatusException(Wire.CodeResourceExhausted, "worker backlog full"));
+                return;
+            }
+            _pendingBytes += data.Length;
+        }
         switch (frameType)
         {
             case Wire.FrameHeaders: OnHeaders(streamId, payload); break;
@@ -398,10 +441,10 @@ public class Endpoint
             catch (Exception) { /* best effort */ }
             return;
         }
-        var streamInput = new StreamInput();
+        var streamInput = NewInput();
         _streams[streamId] = streamInput;
         var sink = new ResponseSink(this, streamId);
-        var thread = new Thread(() =>
+        void DispatchCall()
         {
             try
             {
@@ -426,8 +469,29 @@ public class Endpoint
             {
                 CloseStream(streamId);
             }
-        })
-        { IsBackground = true, Name = "grpcdc-call" };
+        }
+        if (_transport is IWorkerTransport)
+        {
+            if (_handling)
+            {
+                if (_pending.Count < 256) _pending.Enqueue((streamId, DispatchCall));
+                else ResetStream(streamId, new StatusException(Wire.CodeResourceExhausted, "worker busy"));
+                return;
+            }
+            _handling = true;
+            try
+            {
+                DispatchCall();
+                while (_pending.Count > 0)
+                {
+                    var next = _pending.Dequeue();
+                    if (Stream(next.Id) != null) next.Dispatch();
+                }
+            }
+            finally { _pendingBytes = 0; _handling = false; }
+            return;
+        }
+        var thread = new Thread(DispatchCall) { IsBackground = true, Name = "grpcdc-call" };
         thread.Start();
     }
 }

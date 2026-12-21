@@ -53,6 +53,8 @@ func (ch *Channel) Endpoint() *Endpoint { return ch.ep }
 
 // ClientStream receives response messages of one call.
 type ClientStream struct {
+	sendMu     sync.Mutex
+	sentEnd    bool
 	ep         *Endpoint
 	id         uint32
 	in         *streamInput
@@ -308,24 +310,56 @@ func (stream *ClientStream) sendFrame(frame []byte) error {
 	return stream.ep.SendFrame(frame)
 }
 
+// OpenStream starts an incremental RPC. Send and CloseSend may run
+// concurrently with Recv. Always receive the terminal status or Cancel.
+func (ch *Channel) OpenStream(ctx context.Context, path string, metadata map[string]string) (*ClientStream, error) {
+	return ch.open(ctx, path, metadata)
+}
+
 func (ch *Channel) sendMessage(stream *ClientStream, msg Marshaler) error {
-	payload, merr := marshalForCodec(stream.structCodec, msg)
-	if merr != nil {
-		return merr
-	}
-	frame, err := EncodeFrame(FrameData, stream.id, payload)
+	return stream.Send(msg)
+}
+
+// Send writes one request without buffering the rest of a stream.
+func (s *ClientStream) Send(msg Marshaler) error {
+	payload, err := marshalForCodec(s.structCodec, msg)
 	if err != nil {
 		return err
 	}
-	return stream.sendFrame(frame)
+	return s.writeRequest(FrameData, payload)
 }
 
 func (ch *Channel) halfClose(stream *ClientStream) error {
-	frame, err := EncodeFrame(FrameHalfClose, stream.id, nil)
+	return stream.CloseSend()
+}
+
+// CloseSend finishes the request side. Responses remain readable.
+func (s *ClientStream) CloseSend() error {
+	return s.writeRequest(FrameHalfClose, nil)
+}
+
+func (s *ClientStream) writeRequest(kind FrameType, payload []byte) error {
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if s.sentEnd {
+		return io.ErrClosedPipe
+	}
+	select {
+	case <-s.done:
+		if err := callContextError(s.ctx); err != nil {
+			return err
+		}
+		return io.ErrClosedPipe
+	default:
+	}
+	frame, err := EncodeFrame(kind, s.id, payload)
 	if err != nil {
 		return err
 	}
-	return stream.sendFrame(frame)
+	if kind == FrameHalfClose {
+		s.sentEnd = true
+	}
+	return s.sendFrame(frame)
 }
 
 // Unary runs a unary call, decoding the single response into resp.

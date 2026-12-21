@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
-const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+// ROOT is interpolated into Bash build commands, including in extracted apps.
+const ROOT = "'" + fileURLToPath(new URL("../..", import.meta.url)).replaceAll("'", `'"'"'`) + "'";
 const SWIFTC = process.env.SWIFTC || "swiftc";
 const KOTLINC = process.env.KOTLINC || "kotlinc";
 const DART = process.env.DART || "dart";
@@ -48,7 +49,7 @@ export const LANGS = {
     server: ["swift/build/echo_server_stdio"],
   },
   kotlin: {
-    build: `${KOTLINC} -include-runtime kotlin/grpcdc/*.kt kotlin/examples/Pb.kt kotlin/examples/EchoMessages.kt kotlin/examples/EchoRequestStruct.kt kotlin/examples/EchoResponseStruct.kt kotlin/examples/EchoGrpcDc.kt kotlin/examples/EchoServiceImpl.kt kotlin/examples/StdioTransport.kt kotlin/examples/EchoServerStdio/Main.kt -d kotlin/build/echo_server_stdio.jar && ${KOTLINC} -include-runtime kotlin/grpcdc/*.kt kotlin/examples/Pb.kt kotlin/examples/EchoMessages.kt kotlin/examples/EchoRequestStruct.kt kotlin/examples/EchoResponseStruct.kt kotlin/examples/EchoGrpcDc.kt kotlin/examples/EchoServiceImpl.kt kotlin/examples/StdioTransport.kt kotlin/examples/EchoClientStdio/Main.kt -d kotlin/build/echo_client_stdio.jar`,
+    build: `mkdir -p kotlin/build && ${KOTLINC} -include-runtime kotlin/grpcdc/*.kt kotlin/examples/Pb.kt kotlin/examples/EchoMessages.kt kotlin/examples/EchoRequestStruct.kt kotlin/examples/EchoResponseStruct.kt kotlin/examples/EchoGrpcDc.kt kotlin/examples/EchoServiceImpl.kt kotlin/examples/StdioTransport.kt kotlin/examples/EchoServerStdio/Main.kt -d kotlin/build/echo_server_stdio.jar && ${KOTLINC} -include-runtime kotlin/grpcdc/*.kt kotlin/examples/Pb.kt kotlin/examples/EchoMessages.kt kotlin/examples/EchoRequestStruct.kt kotlin/examples/EchoResponseStruct.kt kotlin/examples/EchoGrpcDc.kt kotlin/examples/EchoServiceImpl.kt kotlin/examples/StdioTransport.kt kotlin/examples/EchoClientStdio/Main.kt -d kotlin/build/echo_client_stdio.jar`,
     client: ["java", "-jar", "kotlin/build/echo_client_stdio.jar"],
     server: ["java", "-jar", "kotlin/build/echo_server_stdio.jar"],
   },

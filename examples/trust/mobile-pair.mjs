@@ -15,8 +15,12 @@ import {post} from "./protocol.mjs";
 import {Comment} from "./trust_pb.js";
 
 const platform=process.env.MOBILE_CREDENTIALS==="platform";
-if(platform && process.env.MOBILE_AVD) throw Error("For a platform run, start a visible emulator and unset MOBILE_AVD");
-const targets=[discover("ios").at(-1),discover("android")[0]];
+if(platform && process.env.MOBILE_TARGETS==="ios,android" && process.env.MOBILE_AVD) throw Error("For a platform run, start a visible emulator and unset MOBILE_AVD");
+const phones=discover("ios");
+const targets=process.env.MOBILE_TARGETS==="ios,android"
+  ? [phones.at(-1),discover("android")[0]]
+  : phones.slice(-2);
+if(targets.length!==2) throw Error("Select two iPhone simulator runtimes for the paired test");
 const clients=targets.map(()=>({path:"/"+randomBytes(24).toString("hex")+"/",next:Promise.withResolvers()}));
 const bundle=await build({entryPoints:[fileURLToPath(new URL("./pair-probe.mjs",import.meta.url))],
   format:"esm",bundle:true,write:false,minify:true,target:"es2022"});

@@ -65,7 +65,8 @@ class StreamEvent:
 class StreamInput:
     """Receiving queue of one stream; closed after a terminal event."""
 
-    def __init__(self):
+    def __init__(self, pump=None):
+        self._pump = pump
         self.events = queue.Queue()
 
     def put(self, event):
@@ -80,6 +81,14 @@ class StreamInput:
         With a timeout (seconds), returns the TIMEOUT sentinel
         instead of an event when the wait expires.
         """
+        if self._pump is not None:
+            deadline = None if timeout is None else _monotonic() + timeout
+            while self.events.empty():
+                wait = None if deadline is None else deadline - _monotonic()
+                if wait is not None and wait <= 0:
+                    return TIMEOUT
+                if not self._pump(wait) and self.events.empty():
+                    return TIMEOUT
         try:
             event = self.events.get(timeout=timeout)
         except queue.Empty:
@@ -198,6 +207,10 @@ class Endpoint:
         self._streams_lock = threading.Lock()
         self._closed = False
         self._started = False
+        # Single-threaded workers supply a synchronous, deadline-aware
+        # receive hook. Native transports keep their reader threads.
+        self._recv_inline = getattr(transport, "recv_inline", None)
+        self._pending_calls = []
 
     def start(self):
         """Start the read loop (idempotent). Called after any
@@ -206,7 +219,36 @@ class Endpoint:
         if self._started:
             return
         self._started = True
-        threading.Thread(target=self._read_loop, daemon=True).start()
+        if self._recv_inline is None:
+            threading.Thread(target=self._read_loop, daemon=True).start()
+
+    def _pump(self, timeout):
+        try:
+            data = self._recv_inline(timeout)
+        except TimeoutError:
+            return False
+        except Exception:
+            self.close()
+            return False
+        self._on_bytes(data)
+        return True
+
+    def run_inline(self):
+        """Serve a worker transport on its owner thread until EOF.
+
+        recv_inline(timeout_seconds) returns one frame, raises TimeoutError
+        on expiry, or raises EOFError on close. A handler waiting for input
+        keeps routing other streams without recursive handler invocation.
+        """
+        if self._recv_inline is None:
+            raise TypeError("transport has no recv_inline method")
+        while not self._closed:
+            if self._pending_calls:
+                stream_id, call = self._pending_calls.pop(0)
+                if self._stream(stream_id) is not None:
+                    call()
+            else:
+                self._pump(None)
 
     def set_dispatcher(self, dispatcher):
         self.dispatcher = dispatcher
@@ -223,7 +265,7 @@ class Endpoint:
         with self._send_lock:
             stream_id = self._next_id
             self._next_id += 2
-        stream_input = StreamInput()
+        stream_input = StreamInput(self._pump if self._recv_inline is not None else None)
         with self._streams_lock:
             self._streams[stream_id] = stream_input
         return stream_id, stream_input
@@ -365,7 +407,7 @@ class Endpoint:
             except Exception:
                 pass
             return
-        stream_input = StreamInput()
+        stream_input = StreamInput(self._pump if self._recv_inline is not None else None)
         with self._streams_lock:
             self._streams[stream_id] = stream_input
         sink = ResponseSink(self, stream_id)
@@ -393,4 +435,9 @@ class Endpoint:
             finally:
                 self.close_stream(stream_id)
 
-        threading.Thread(target=run_call, daemon=True).start()
+        if self._recv_inline is None:
+            threading.Thread(target=run_call, daemon=True).start()
+        elif len(self._pending_calls) < 256:
+            self._pending_calls.append((stream_id, run_call))
+        else:
+            self._reset_stream(stream_id, StatusError(CODE_RESOURCE_EXHAUSTED, "worker busy"))

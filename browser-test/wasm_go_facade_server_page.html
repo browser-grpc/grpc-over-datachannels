@@ -3,6 +3,7 @@
 <title>grpc-dc WASM Go facade server test</title>
 <script src="/browser-test/wasm_exec.js"></script>
 <script type="module">
+import { echoChannel } from "./connect-endpoint.mjs";
 import { Channel, createGrpcDcServerBridge } from "/js/index.js";
 
 // Server role for the Go/WASM facade: the page installs the JS
@@ -12,7 +13,7 @@ import { Channel, createGrpcDcServerBridge } from "/js/index.js";
 // Server owns the wire. Signaling mirrors wasm_page.html.
 const pc = new RTCPeerConnection();
 window.__pc = pc;
-const dc = pc.createDataChannel("grpc");
+const dc = await echoChannel(pc, false);
 window.__dc = dc;
 
 window.__acceptAnswer = async (sdp) => {

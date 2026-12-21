@@ -135,3 +135,32 @@ fn denied_permission_releases_allocation() {
     assert!(dc_webrtc::relay::Exposure::open(addr, "user", "password", addr).is_err());
     worker.join().unwrap();
 }
+
+#[test]
+fn service_admission_and_credential_quota() {
+    let mut relay = Relay::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        SECRET.to_vec(),
+        Limits::default(),
+    )
+    .unwrap();
+    assert!(relay.admission(vec!["".into()], 1).is_err());
+    assert!(relay.admission(vec![], 0).is_err());
+    relay.admission(vec!["echo".into()], 1).unwrap();
+    let addr = relay.address();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let job = thread::spawn(move || {
+        while rx.try_recv().is_err() {
+            relay.poll().unwrap()
+        }
+        relay.current_usage()
+    });
+    let user = issue(SECRET, "echo", true, 60).unwrap();
+    let _first = allocate(addr, user.clone()).unwrap();
+    let duplicate = allocate(addr, user);
+    let denied = allocate(addr, issue(SECRET, "other", false, 60).unwrap());
+    tx.send(()).unwrap();
+    let stats = job.join().unwrap();
+    assert!(duplicate.is_err() && denied.is_err());
+    assert_eq!((stats.allocations, stats.denied), (1, 2));
+}

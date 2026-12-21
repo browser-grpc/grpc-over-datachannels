@@ -8,11 +8,5 @@ let server = Server()
 let impl = EchoServiceImpl()
 EchoGrpcDc.RegisterEchoServer(server, impl)
 server.ServeTransport(transport)
-// Exit when the driver closes our stdin (EOF), like the other
-// languages' stdio harnesses.
-while true {
-    Thread.sleep(forTimeInterval: 0.05)
-    if feof(stdin) != 0 || ferror(stdin) != 0 {
-        exit(0)
-    }
-}
+// The transport reads a file descriptor directly. C stdio never sees EOF.
+transport.waitForInputClose()

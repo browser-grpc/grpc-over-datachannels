@@ -106,14 +106,17 @@ struct RecordConn {
 #[cfg(feature = "std")]
 impl RecordConn {
     fn write_record(&mut self, content_type: u8, payload: &[u8]) -> io::Result<()> {
-        let body = match &mut self.write_cipher {
-            Some(cipher) => cipher.encrypt(content_type, payload),
-            None => payload.to_vec(),
-        };
-        let mut header = [content_type, VERSION[0], VERSION[1], 0, 0];
-        header[3..5].copy_from_slice(&(body.len() as u16).to_be_bytes());
-        self.stream.write_all(&header)?;
-        self.stream.write_all(&body)
+        // Mixed TCP/TLS listeners inspect the initial ClientHello. Avoid
+        // scheduling a standalone five-byte header with TCP_NODELAY.
+        let mut record = Vec::with_capacity(5 + payload.len() + 24);
+        record.extend_from_slice(&[content_type, VERSION[0], VERSION[1], 0, 0]);
+        match &mut self.write_cipher {
+            Some(cipher) => record.extend_from_slice(&cipher.encrypt(content_type, payload)),
+            None => record.extend_from_slice(payload),
+        }
+        let length = (record.len() - 5) as u16;
+        record[3..5].copy_from_slice(&length.to_be_bytes());
+        self.stream.write_all(&record)
     }
 
     fn read_record(&mut self) -> io::Result<(u8, Vec<u8>)> {
@@ -1023,6 +1026,10 @@ pub struct TlsWriteHalf {
 
 #[cfg(feature = "std")]
 impl TlsWriteHalf {
+    pub(crate) fn shutdown(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+
     pub fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
         for chunk in data.chunks(16_384) {
             let body = self.cipher.encrypt(23, chunk);

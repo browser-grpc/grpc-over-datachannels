@@ -14,35 +14,38 @@ def req(message, count = 0)
   EchoPb::EchoRequest.new(message: message, count: count)
 end
 
-transport = StdioTransport.new($stdout, $stdin)
-client = EchoGrpcDc::EchoClient.new(Grpcdc::Channel.new(transport))
+def exercise(transport)
+  client = EchoGrpcDc::EchoClient.new(Grpcdc::Channel.new(transport))
 
-unary = client.Unary(req("hello"))
-warn "unary=#{unary.message}"
+  unary = client.Unary(req("hello"))
+  warn "unary=#{unary.message}"
 
-ticks = client.ServerStream(req("tick", 3)).map { |r| "#{r.message}##{r.index}" }
-warn "server_stream=#{ticks.join(',')}"
+  ticks = client.ServerStream(req("tick", 3)).map { |r| "#{r.message}##{r.index}" }
+  warn "server_stream=#{ticks.join(',')}"
 
-joined = client.ClientStream([req("a"), req("b"), req("c")])
-warn "client_stream=#{joined.message}"
+  joined = client.ClientStream([req("a"), req("b"), req("c")])
+  warn "client_stream=#{joined.message}"
 
-echoed = client.Bidi([req("x"), req("y")]).map(&:message)
-warn "bidi=#{echoed.join(',')}"
+  echoed = client.Bidi([req("x"), req("y")]).map(&:message)
+  warn "bidi=#{echoed.join(',')}"
 
-md = client.Unary(req("hello", 0), { "x-echo" => "meta" })
-warn "metadata=#{md.message}"
+  md = client.Unary(req("hello", 0), { "x-echo" => "meta" })
+  warn "metadata=#{md.message}"
 
-begin
-  client.Unary(EchoPb::EchoRequest.new(message: "slow", count: 0, delay_ms: 400), nil, timeout: 0.05)
-  warn "deadline=no error"
-rescue Grpcdc::StatusError => e
-  warn "deadline=#{e.code}"
+  begin
+    client.Unary(EchoPb::EchoRequest.new(message: "slow", count: 0, delay_ms: 400), nil, timeout: 0.05)
+    warn "deadline=no error"
+  rescue Grpcdc::StatusError => e
+    warn "deadline=#{e.code}"
+  end
+
+  begin
+    client.Unary(req("fail"))
+    warn "error_case=no error"
+    exit(1)
+  rescue Grpcdc::StatusError => e
+    warn "error_case=#{e}"
+  end
 end
 
-begin
-  client.Unary(req("fail"))
-  warn "error_case=no error"
-  exit(1)
-rescue Grpcdc::StatusError => e
-  warn "error_case=#{e}"
-end
+exercise(StdioTransport.new($stdout, $stdin)) if $PROGRAM_NAME == __FILE__

@@ -21,6 +21,13 @@ public interface ITransport
 #endif
 }
 
+/// <summary>Worker transport with no background threads. Recv returns
+/// null on timeout, throws on EOF. Only one handler runs at a time.</summary>
+public interface IWorkerTransport : ITransport
+{
+    byte[] Recv(int timeoutMillis);
+}
+
 /// <summary>Implemented by generated protobuf message types.</summary>
 public interface IMarshaler
 {

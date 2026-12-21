@@ -61,3 +61,35 @@ test("wasm mux conversation parity", { skip }, () => {
 
   assert.equal(codeString(3), "invalid_argument");
 });
+
+test("generated endpoint frames interoperate with the independent JS mux", { skip }, async () => {
+  const { MuxClient } = await import("../src/connectmux.js");
+  const { decodeFrame, encodeFrame, headersFrame, statusFrame, FrameType } = await import("../src/codec.js");
+  const path = "/example.Test/Check";
+  const binding = JSON.stringify({version: 1, transport: "all", methods: [{path, kind: "unary"}]});
+  const server = new wasm.ConnectAdapter(binding, false);
+  const frames = [];
+  let deliver;
+  const client = new MuxClient({ send: b => frames.push(b), onMessage: fn => deliver = fn });
+  try {
+    const stream = client.open(path, "unary", [["hello", "world"]]);
+    client.sendData(stream, Uint8Array.of(0, 42));
+    client.halfClose(stream);
+    const decoded = frames.map(f => decodeFrame(server.decode(f)));
+    assert.deepEqual(decoded.map(f => f.type), [FrameType.HEADERS, FrameType.DATA, FrameType.HALF_CLOSE]);
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(decoded[0].payload)), { path, metadata: {hello: "world"} });
+    assert.deepEqual(decoded[1].payload, Uint8Array.of(0, 42));
+    deliver(server.encode(headersFrame(stream, null, { greeting: "ok" })));
+    deliver(server.encode(encodeFrame(FrameType.DATA, stream, decoded[1].payload)));
+    deliver(server.encode(statusFrame(FrameType.TRAILERS, stream, {code: 0, message: ""}, {done: "yes"})));
+    const events = [];
+    for await (const ev of client.events(stream)) events.push(ev);
+    assert.deepEqual(events.map(e => e.kind), ["headers", "data", "end"]);
+    assert.deepEqual(events[0].headers.greeting, ["ok"]);
+    assert.deepEqual(events[1].payload, Uint8Array.of(0, 42));
+    assert.deepEqual(events[2].end.metadata.done, ["yes"]);
+    assert.throws(() => server.decode(new Uint8Array(7)));
+  } finally {
+    server.free();
+  }
+});

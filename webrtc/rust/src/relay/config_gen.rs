@@ -19,6 +19,25 @@ pub fn mode() -> io::Result<Mode> {
     }
 }
 
+/// Shared listener and dialer policy. Never silently downgrade a TLS route.
+pub fn client_config(server: SocketAddr, user: &str, password: &str) -> io::Result<crate::turn::TurnServerConfig> {
+    use crate::turn::{TurnServerConfig, TurnTransport};
+    let mut cfg = TurnServerConfig::new(&server.to_string(), user, password);
+    cfg.transport = match env::var("GRPC_DC_RELAY_TRANSPORT").as_deref() {
+        Err(env::VarError::NotPresent) | Ok("udp") => TurnTransport::Udp,
+        Ok("tcp") => TurnTransport::Tcp,
+        Ok("tls") => {
+            cfg.server_name = env::var("GRPC_DC_RELAY_TLS_NAME").ok();
+            if let Some(path) = env::var_os("GRPC_DC_RELAY_CA") {
+                cfg.root_certs_pem = Some(std::fs::read(path)?);
+            }
+            TurnTransport::Tls
+        }
+        _ => return Err(invalid("expected udp, tls or tcp for GRPC_DC_RELAY_TRANSPORT")),
+    };
+    Ok(cfg)
+}
+
 pub fn endpoint() -> io::Result<SocketAddr> {
     env::var("GRPC_DC_RELAY_ENDPOINT")
         .ok()

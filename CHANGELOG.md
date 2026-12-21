@@ -3,12 +3,55 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
-## Unreleased
+## v0.58.0 — 2026-12-21
 
-## v0.57.0 — 2026-12-17
+ConnectRPC is optional. Existing gRPC-DC applications can keep their
+current transport. See the [ConnectRPC guide](CONNECT.md) for generated
+clients and servers, HTTP and WebSocket streaming, and the WebRTC gateway.
+
+**Direct connections.** A QR code or text invitation can replace a
+signaling server when the receiving endpoint is reachable. On both iOS
+Simulator versions tested, Safari used different UDP ports for discovery
+and RPC traffic. A signed return code can therefore advertise an unusable
+port. The dual-stack client retries IPv4 if IPv6 fails. The tests verified
+that fallback on a LAN, and simulated NAT recovery. They do not establish
+universal connectivity across home and carrier NATs. TURN remains opt-in.
+
+- Add optional QR and text invitations to generated browser-to-Node apps.
+  Both gRPC-DC and Connect mux support direct UDP, timed return codes,
+  reconnect and native stdio services. No TURN service is required.
+- Accept a single signed mesh seed PNG and test loss of the seed.
+  Local CI checks Safari in iOS Simulator 18.4 and 18.5, including
+  20 fresh connections per runtime, reconnection, authentication and traces.
+
+- Add optional ConnectRPC generation, the upstream conformance runner,
+  browser and native compatibility checks, and the WebRTC gateway.
+- Build browser and Node applications from protobuf schemas in the browser.
+  Download standalone examples or add bindings for other runtimes.
+- Add experimental [mesh recovery](examples/mesh/README.md) with signed
+  invitations, endpoint checks, paired TURN over TCP/TLS and authenticated
+  client-assisted discovery. The controller is disabled by default.
+  Optional settings enable incremental sync for up to 2048 peers, relay
+  selection and quotas, TURN/TLS fallback and Direct client reconnection.
+  Inspect recovery history in the dashboard and exercise the mesh with
+  local mobile, home network and isolated carrier NAT tests.
+
+- Update the Rust Vault example to `jsonwebtoken` 10.4.0 and drop the
+  unused `tracing-subscriber` dependency from the Rust trust example.
+  Test that native verifiers reject malformed and future `nbf` claims.
+- Use Windows tar to extract tutorial downloads and provide a loopback
+  TURN fallback for the peer lab browser tests on hosted runners.
+
+## v0.57.0 — 2026-12-17 (published to GitHub/npm/PyPI/GHCR/NuGet/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR/Packagist)
 
 **Native upgrade required.** Rebuild C and C++ clients, servers and bindings
 together. Review the Rust and Go source changes below before upgrading.
+
+**Rust examples.** Use the [updated passwordless and trust examples](https://github.com/browser-grpc/grpc-over-datachannels/tree/9a917d441f2ff0a04f5606a110f4f9648bd3375e/examples).
+The v0.57.0 archive predates the dependency updates described above.
+
+**Java packages.** Version 0.57.0 is available from GitHub Maven.
+The namespace reached its monthly publishing limit on Maven Central.
 
 ### Tracing and package fixes
 

@@ -13,41 +13,42 @@ function req(string $message, int $count = 0): \EchoPb\EchoRequest
     return new \EchoPb\EchoRequest($message, $count);
 }
 
-$transport = new StdioTransport(STDOUT, STDIN);
+$transport ??= new StdioTransport(STDOUT, STDIN);
+$output ??= STDERR;
 $client = new \EchoGrpcDc\EchoClient(new \Grpcdc\Channel($transport));
 
 $unary = $client->Unary(req("hello"));
-fwrite(STDERR, "unary=" . $unary->message . "\n");
+fwrite($output, "unary=" . $unary->message . "\n");
 
 $ticks = [];
 foreach ($client->ServerStream(req("tick", 3))->iterate() as $r) {
     $ticks[] = $r->message . "#" . $r->index;
 }
-fwrite(STDERR, "server_stream=" . implode(",", $ticks) . "\n");
+fwrite($output, "server_stream=" . implode(",", $ticks) . "\n");
 
 $joined = $client->ClientStream([req("a"), req("b"), req("c")]);
-fwrite(STDERR, "client_stream=" . $joined->message . "\n");
+fwrite($output, "client_stream=" . $joined->message . "\n");
 
 $echoed = [];
 foreach ($client->Bidi([req("x"), req("y")])->iterate() as $r) {
     $echoed[] = $r->message;
 }
-fwrite(STDERR, "bidi=" . implode(",", $echoed) . "\n");
+fwrite($output, "bidi=" . implode(",", $echoed) . "\n");
 
 $md = $client->Unary(req("hello", 0), ["x-echo" => "meta"]);
-fwrite(STDERR, "metadata=" . $md->message . "\n");
+fwrite($output, "metadata=" . $md->message . "\n");
 
 try {
     $client->Unary(new \EchoPb\EchoRequest("slow", 0, 400), null, 0.05);
-    fwrite(STDERR, "deadline=no error\n");
+    fwrite($output, "deadline=no error\n");
 } catch (\Grpcdc\StatusError $e) {
-    fwrite(STDERR, "deadline=" . $e->statusCode . "\n");
+    fwrite($output, "deadline=" . $e->statusCode . "\n");
 }
 
 try {
     $client->Unary(req("fail"));
-    fwrite(STDERR, "error_case=no error\n");
+    fwrite($output, "error_case=no error\n");
     exit(1);
 } catch (\Grpcdc\StatusError $e) {
-    fwrite(STDERR, "error_case=" . (string)$e . "\n");
+    fwrite($output, "error_case=" . (string)$e . "\n");
 }

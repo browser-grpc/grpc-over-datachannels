@@ -10,6 +10,10 @@
 </header>
 <section class="connection" aria-label="Peer connection">
   <div><strong id="role">Client</strong> · <span id="state" role="status">Ready to connect</span></div>
+  <label>Transport <select id="protocol">
+    <option value="grpc-dc">grpc-dc</option>
+    <option value="connect">Connect mux</option>
+  </select></label>
   <button id="connect">Open peer tab</button>
   <button id="stop" disabled>Disconnect</button>
 </section>
@@ -24,6 +28,7 @@
   <button type="button" id="upload">Send file</button>
   <hr>
   <button type="button" id="sample">Stream telemetry</button>
+  <button type="button" id="bidi">Run bidirectional stream</button>
   <p>Watch five live samples of the peer’s DataChannel buffer.</p>
 </form>
 <h3>Two-player board</h3>

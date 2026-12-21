@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect compatibility · grpc-dc</title>
+<style>
+body { font: 1rem/1.5 system-ui; color: #153348; margin: 4vh auto; max-width: 72rem; padding: 0 1rem }
+h1 { line-height: 1.15 }
+label, input { display: inline-block; margin: .5rem .5rem .5rem 0 }
+details { border-top: 1px solid #adc5d2; padding: .75rem 0 }
+summary { cursor: pointer; font-weight: 600 }
+div { overflow: auto }
+table { border-spacing: 3px; font-size: .87rem }
+th, td { padding: .2rem .5rem; text-align: center; white-space: nowrap }
+th { background: #edf3f6 }
+th:first-child { position: sticky; left: 0; text-align: left }
+.pass { background: #d8f5ec; color: #005946 }
+.fail, .duplicate, .missing { color: #832504; background: #ffe8df }
+h2 { font-size: 1.1rem; padding: .6rem 1rem }
+</style>
+<h1>Connect compatibility</h1>
+<!-- interactive -->
+<a href="./">Back to the generator</a>
+<p>Select the extracted report folder. The browser checks the JSON files locally. Use the browser scope for the public repository’s smaller CI matrix.</p>
+<label>Scope <select id="scope"><option value="all">Full source</option><option value="browser">Browser</option></select></label>
+<label>Report folder <input type="file" id="folder" webkitdirectory multiple></label>
+<main aria-live="polite"></main>
+<script type="module">
+import {report} from "./compatibility.mjs";
+const folder = document.querySelector("#folder"), scope = document.querySelector("#scope");
+const output = document.querySelector("main");
+async function show() {
+  output.textContent = "";
+  const files = new Map();
+  try {
+    for (const file of folder.files) {
+      if (!file.name.endsWith(".json")) continue;
+      const path = file.webkitRelativePath.split("/").slice(1).join("/");
+      files.set(path, JSON.parse(await file.text()));
+    }
+    output.innerHTML = report(files, scope.value === "browser").html;
+  } catch {
+    output.textContent = "Invalid report. Select the folder containing the matrix JSON files.";
+  }
+}
+folder.onchange = scope.onchange = show;
+</script>

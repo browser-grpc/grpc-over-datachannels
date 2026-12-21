@@ -2,6 +2,7 @@
 <meta charset="utf-8">
 <title>grpc-dc WASM native C++ server test</title>
 <script type="module">
+import { echoChannel } from "./connect-endpoint.mjs";
 import { DcChunkReassembler, splitDcMessage } from "/js/index.js";
 // Native-runtime test: the real generated Zig client +
 // grpcdc runtime run in a Web Worker (WASM), driving the
@@ -10,7 +11,7 @@ import { DcChunkReassembler, splitDcMessage } from "/js/index.js";
 // sends COOP/COEP headers).
 const pc = new RTCPeerConnection();
 window.__pc = pc;
-const dc = pc.createDataChannel("grpc");
+const dc = await echoChannel(pc, false);
 dc.binaryType = "arraybuffer";
 window.__dc = dc;
 
@@ -67,7 +68,9 @@ window.__runServer = async () => {
     });
     worker.onerror = (err) => reject(err);
   });
-  worker.postMessage({ sab, wasmUrl: "/browser-test/echo_cpp_native_server.wasm", mode: window.__cppServerMode || "server" });
+  const c = new URLSearchParams(location.search).get("lang") === "c";
+  worker.postMessage({ sab, wasmUrl: c ? "./echo_c_server.wasm" : "./echo_cpp_native_server.wasm",
+    mode: window.__cppServerMode || "server" });
   window.__worker = worker;
   await ready;
 };

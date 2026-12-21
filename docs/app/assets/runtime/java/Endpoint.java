@@ -27,6 +27,7 @@ public class Endpoint {
 
     /** Receiving queue of one stream; closed after a terminal event. */
     public static final class StreamInput {
+        private Endpoint worker;
         private static final Object CLOSED = new Object();
         private final LinkedBlockingQueue<Object> events = new LinkedBlockingQueue<>();
 
@@ -40,6 +41,7 @@ public class Endpoint {
 
         /** Next event, or null once the stream is closed. */
         public StreamEvent get() throws InterruptedException {
+            if (worker != null) while (events.isEmpty()) worker.pump(-1);
             Object event = events.take();
             return event == CLOSED ? null : (StreamEvent) event;
         }
@@ -51,6 +53,15 @@ public class Endpoint {
          */
         public StreamEvent get(long nanos)
                 throws InterruptedException, java.util.concurrent.TimeoutException {
+            if (worker != null) {
+                long start = System.nanoTime();
+                while (events.isEmpty()) {
+                    long left = nanos - (System.nanoTime() - start);
+                    if (left <= 0) throw new java.util.concurrent.TimeoutException();
+                    worker.pump((int) Math.min(Integer.MAX_VALUE, 1 + (left - 1) / 1000000));
+                }
+                return get();
+            }
             Object event = events.poll(nanos, java.util.concurrent.TimeUnit.NANOSECONDS);
             if (event == null) {
                 throw new java.util.concurrent.TimeoutException();
@@ -197,6 +208,7 @@ public class Endpoint {
             return;
         }
         started = true;
+        if (transport instanceof Transport.Worker) return;
         Thread thread = new Thread(this::readLoop, "grpcdc-endpoint");
         thread.setDaemon(true);
         thread.start();
@@ -220,7 +232,7 @@ public class Endpoint {
             id = nextId;
             nextId += 2;
         }
-        StreamInput input = new StreamInput();
+        StreamInput input = newInput();
         streams.put(id, input);
         return new OpenedStream(id, input);
     }
@@ -274,6 +286,33 @@ public class Endpoint {
         streams.clear();
     }
 
+    private final Map<Long, Runnable> pending = new java.util.LinkedHashMap<>();
+    private boolean handling;
+    private int pendingBytes;
+
+    private StreamInput newInput() {
+        StreamInput input = new StreamInput();
+        if (transport instanceof Transport.Worker) input.worker = this;
+        return input;
+    }
+
+    private void pump(int millis) {
+        byte[] data;
+        try {
+            data = ((Transport.Worker) transport).recv(millis);
+        } catch (Exception e) {
+            close();
+            throw new StatusException(Wire.CODE_UNAVAILABLE, "worker closed");
+        }
+        if (data != null) onBytes(data);
+    }
+
+    /** Run a blocking worker loop after registering services. */
+    public void runWorker() {
+        if (!(transport instanceof Transport.Worker)) throw new IllegalStateException("worker transport required");
+        while (!closed) pump(-1);
+    }
+
     private void readLoop() {
         while (true) {
             byte[] data;
@@ -301,6 +340,13 @@ public class Endpoint {
         int frameType = frame.type;
         long streamId = frame.streamId;
         byte[] payload = frame.payload;
+        if (handling && pending.containsKey(streamId)) {
+            if (data.length > 16 * 1024 * 1024 - pendingBytes) {
+                resetStream(streamId, new StatusException(Wire.CODE_RESOURCE_EXHAUSTED, "worker backlog full"));
+                return;
+            }
+            pendingBytes += data.length;
+        }
         switch (frameType) {
             case Wire.FRAME_HEADERS -> onHeaders(streamId, payload);
             case Wire.FRAME_DATA -> pushEvent(streamId, new StreamEvent(EventKind.DATA, null, payload, null));
@@ -367,10 +413,10 @@ public class Endpoint {
             }
             return;
         }
-        StreamInput input = new StreamInput();
+        StreamInput input = newInput();
         streams.put(streamId, input);
         ResponseSink sink = new ResponseSink(this, streamId);
-        Thread thread = new Thread(() -> {
+        Runnable call = () -> {
             try {
                 // No eager HEADERS: initial metadata flushes lazily via
                 // the sink (first DATA, or below on a DATA-less success)
@@ -396,7 +442,28 @@ public class Endpoint {
             } finally {
                 closeStream(streamId);
             }
-        }, "grpcdc-call");
+        };
+        if (transport instanceof Transport.Worker) {
+            if (handling) {
+                if (pending.size() < 256) pending.put(streamId, call);
+                else resetStream(streamId, new StatusException(Wire.CODE_RESOURCE_EXHAUSTED, "worker busy"));
+                return;
+            }
+            handling = true;
+            try {
+                call.run();
+                while (!pending.isEmpty()) {
+                    long id = pending.keySet().iterator().next();
+                    Runnable next = pending.remove(id);
+                    if (stream(id) != null) next.run();
+                }
+            } finally {
+                pendingBytes = 0;
+                handling = false;
+            }
+            return;
+        }
+        Thread thread = new Thread(call, "grpcdc-call");
         thread.setDaemon(true);
         thread.start();
     }

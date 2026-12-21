@@ -43,7 +43,8 @@ services:
   browser-examples:
     image: node:24-bookworm-slim
     working_dir: /src
-    command: node examples/browser/server.mjs
+    command: sh -c 'npm ci --prefix browser-test --ignore-scripts --no-audit --no-fund && node examples/browser/server.mjs'
+    tmpfs: [/src/browser-test/node_modules]
     environment: ["PORT=8080"]
     volumes: ["./:/src:ro"]
     ports: ["8080:8080"]

@@ -41,7 +41,8 @@ module Grpcdc
   class StreamInput
     CLOSED = Object.new
 
-    def initialize
+    def initialize(pump = nil)
+      @pump = pump
       @events = Queue.new
     end
 
@@ -58,6 +59,14 @@ module Grpcdc
     # Next event, or nil once the stream is closed. With a
     # timeout (seconds), returns TIMEOUT when the wait expires.
     def get(timeout = nil)
+      if @pump
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout if timeout
+        while @events.empty?
+          wait = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC) if deadline
+          return TIMEOUT if wait && wait <= 0
+          return TIMEOUT if !@pump.call(wait) && @events.empty?
+        end
+      end
       return get_blocking if timeout.nil?
 
       # Portable timed wait: Queue#pop(timeout:) only exists on
@@ -205,6 +214,8 @@ module Grpcdc
       @streams_lock = Mutex.new
       @closed = false
       @started = false
+      @pump = method(:pump_once) if transport.respond_to?(:recv_inline)
+      @pending_calls = []
     end
 
     # Start the read loop (idempotent). Called after any
@@ -214,7 +225,31 @@ module Grpcdc
       return if @started
 
       @started = true
-      Thread.new { read_loop }
+      Thread.new { read_loop } unless @pump
+    end
+
+    # On a worker, recv_inline(seconds) returns bytes, nil on timeout,
+    # or raises EOFError on close. Keep dispatch off nested read stacks.
+    def run_inline
+      raise ArgumentError, "transport has no recv_inline method" unless @pump
+      until @closed
+        if @pending_calls.empty?
+          pump_once(nil)
+        else
+          id, handler = @pending_calls.shift
+          handler.call if stream(id)
+        end
+      end
+    end
+
+    def pump_once(timeout)
+      bytes = @transport.recv_inline(timeout)
+      return false if bytes.nil?
+      on_bytes(bytes)
+      true
+    rescue EOFError
+      close
+      false
     end
 
     def set_dispatcher(dispatcher)
@@ -231,7 +266,7 @@ module Grpcdc
         @next_id += 2
         id
       end
-      stream_input = StreamInput.new
+      stream_input = StreamInput.new(@pump)
       @streams_lock.synchronize { @streams[stream_id] = stream_input }
       [stream_id, stream_input]
     end
@@ -372,11 +407,11 @@ module Grpcdc
         end
         return
       end
-      stream_input = StreamInput.new
+      stream_input = StreamInput.new(@pump)
       @streams_lock.synchronize { @streams[stream_id] = stream_input }
       sink = ResponseSink.new(self, stream_id)
       dispatcher = @dispatcher
-      Thread.new do
+      handler = proc do
         begin
           # No eager HEADERS: initial metadata flushes lazily
           # via the sink (first DATA, or below on a DATA-less
@@ -402,6 +437,13 @@ module Grpcdc
         ensure
           close_stream(stream_id)
         end
+      end
+      if !@pump
+        Thread.new(&handler)
+      elsif @pending_calls.length < 256
+        @pending_calls << [stream_id, handler]
+      else
+        cancel_stream(stream_id, StatusError.new(CODE_RESOURCE_EXHAUSTED, "worker busy"))
       end
     end
   end

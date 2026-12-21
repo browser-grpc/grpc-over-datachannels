@@ -55,7 +55,7 @@ mod expose;
 pub use expose::Exposure;
 
 mod config_gen;
-pub use config_gen::{credentials, endpoint, mode, Mode};
+pub use config_gen::{client_config, credentials, endpoint, mode, Mode};
 
 /// Publish address changes on stdout (stderr under grpc-dc-monitor).
 pub fn supervise(target: std::net::SocketAddr) -> io::Result<()> {
@@ -73,7 +73,8 @@ pub fn supervise(target: std::net::SocketAddr) -> io::Result<()> {
     loop {
         let run = || -> io::Result<()> {
             let creds = credentials()?;
-            let mut e = Exposure::open(creds.0, &creds.1, &creds.2, target)?;
+            let cfg = client_config(creds.0, &creds.1, &creds.2)?;
+            let mut e = Exposure::with_config(&cfg, target)?;
             announce(format!("RELAY {}", e.address()));
             if monitor {
                 println!("ready 1")
@@ -103,6 +104,9 @@ pub fn supervise(target: std::net::SocketAddr) -> io::Result<()> {
         announce("WITHDRAW".into());
         if monitor {
             println!("ready 0\nrelay 0 1 0 0 0 0 recovering")
+        }
+        if std::env::var("GRPC_DC_RELAY_ONCE").as_deref() == Ok("1") {
+            return result;
         }
         if start.elapsed().as_secs() > 4 {
             delay = 1

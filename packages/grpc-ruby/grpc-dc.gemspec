@@ -1,6 +1,6 @@
 Gem::Specification.new do |spec|
   spec.name = "grpc-dc"
-  spec.version = "0.57.0"
+  spec.version = "0.58.0"
   spec.authors = ["John Davis"]
   spec.email = ["jdavis@pcprogramming.com"]
   spec.summary = "gRPC over WebRTC DataChannels, dependency-free generated Ruby runtime"

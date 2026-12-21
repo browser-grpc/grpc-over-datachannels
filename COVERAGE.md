@@ -10,7 +10,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 | [Dart](dart/TESTS.md) | [14](#dart-echo) | [4](#dart-behavior) | [1](#dart-deadline) | — | [1](#dart-tracing) | [7](#dart-interop) | [3](#dart-dynamic) | [6](#dart-struct) | [2](#dart-eventbus) | [4](#dart-kafka) | [1](#dart-http2) | [3](#dart-connect) | — | — | [1](#dart-webrtc) | [2](#dart-wire) |
 | [Go](go/TESTS.md) | [13](#go-echo) | [5](#go-behavior) | [1](#go-deadline) | [2](#go-cancel) | [1](#go-tracing) | [4](#go-interop) | [3](#go-dynamic) | [3](#go-struct) | [5](#go-eventbus) | [5](#go-kafka) | [2](#go-http2) | [3](#go-connect) | [1](#go-signaling) | [2](#go-rendezvous) | [3](#go-webrtc) | [3](#go-wire) |
 | [Java](java/TESTS.md) | [14](#java-echo) | [4](#java-behavior) | [1](#java-deadline) | — | [1](#java-tracing) | [40](#java-interop) | [3](#java-dynamic) | [3](#java-struct) | [2](#java-eventbus) | [4](#java-kafka) | [1](#java-http2) | [5](#java-connect) | — | — | [1](#java-webrtc) | [2](#java-wire) |
-| [JavaScript](js/TESTS.md) | [6](#js-echo) | [4](#js-behavior) | [1](#js-deadline) | — | [5](#js-tracing) | [17](#js-interop) | [3](#js-dynamic) | [1](#js-struct) | [2](#js-eventbus) | [6](#js-kafka) | [3](#js-http2) | [7](#js-connect) | [1](#js-signaling) | [1](#js-rendezvous) | [2](#js-webrtc) | [1](#js-wire) |
+| [JavaScript](js/TESTS.md) | [8](#js-echo) | [4](#js-behavior) | [1](#js-deadline) | — | [5](#js-tracing) | [18](#js-interop) | [3](#js-dynamic) | [1](#js-struct) | [2](#js-eventbus) | [6](#js-kafka) | [3](#js-http2) | [10](#js-connect) | [1](#js-signaling) | [1](#js-rendezvous) | [2](#js-webrtc) | [1](#js-wire) |
 | [Kotlin](kotlin/TESTS.md) | [11](#kotlin-echo) | [4](#kotlin-behavior) | [1](#kotlin-deadline) | — | [1](#kotlin-tracing) | [16](#kotlin-interop) | [3](#kotlin-dynamic) | [3](#kotlin-struct) | [2](#kotlin-eventbus) | [2](#kotlin-kafka) | [1](#kotlin-http2) | [3](#kotlin-connect) | — | — | [1](#kotlin-webrtc) | [2](#kotlin-wire) |
 | [Lua](lua/TESTS.md) | [9](#lua-echo) | [4](#lua-behavior) | [1](#lua-deadline) | — | [1](#lua-tracing) | [7](#lua-interop) | [3](#lua-dynamic) | [1](#lua-struct) | [3](#lua-eventbus) | [8](#lua-kafka) | — | [4](#lua-connect) | — | — | [1](#lua-webrtc) | [2](#lua-wire) |
 | [PHP](php/TESTS.md) | [9](#php-echo) | [4](#php-behavior) | [1](#php-deadline) | — | [1](#php-tracing) | [7](#php-interop) | [3](#php-dynamic) | [1](#php-struct) | [2](#php-eventbus) | [2](#php-kafka) | — | [3](#php-connect) | — | — | [1](#php-webrtc) | [2](#php-wire) |
@@ -598,7 +598,9 @@ Follow the counts to inspect matching files. Names come from the linked test and
 - [examples/dynamic_echo_server_stdio.mjs](js/examples/dynamic_echo_server_stdio.mjs)
 - [examples/echo_demo.js](js/examples/echo_demo.js)
 - [examples/echo_grpc_dc.js](js/examples/echo_grpc_dc.js)
+- [examples/echo_interop.js](js/examples/echo_interop.js)
 - [examples/echo_pb.js](js/examples/echo_pb.js)
+- [examples/echo_stdio.mjs](js/examples/echo_stdio.mjs)
 
 ### js-behavior
 
@@ -627,6 +629,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 - [test/interop_oracle.test.js](js/test/interop_oracle.test.js)
 - [test/interop_server_oracle.test.js](js/test/interop_server_oracle.test.js)
 - [test/interop_service.js](js/test/interop_service.js)
+- [examples/echo_interop.js](js/examples/echo_interop.js)
 - [examples/interop/empty_grpc_dc.js](js/examples/interop/empty_grpc_dc.js)
 - [examples/interop/empty_pb.js](js/examples/interop/empty_pb.js)
 - [examples/interop/messages_grpc_dc.js](js/examples/interop/messages_grpc_dc.js)
@@ -671,6 +674,9 @@ Follow the counts to inspect matching files. Names come from the linked test and
 
 ### js-connect
 
+- [test/connect-http-matrix.mjs](js/test/connect-http-matrix.mjs)
+- [test/connect-matrix.mjs](js/test/connect-matrix.mjs)
+- [test/connect-native.mjs](js/test/connect-native.mjs)
 - [test/connectbridge.test.js](js/test/connectbridge.test.js)
 - [test/connectdc.test.js](js/test/connectdc.test.js)
 - [test/connectmux.test.js](js/test/connectmux.test.js)

@@ -1,0 +1,44 @@
+name: DirectRPC
+targets:
+  DirectRPC:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources: [Invite.swift, Bridge.h]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.browsergrpc.DirectRPC
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Bridge.h
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        ARCHS: arm64
+        OTHER_LDFLAGS: "$(inherited) $(SRCROOT)/target/$(PLATFORM_NAME)/libinvite_ios.a"
+    info:
+      path: target/Device-Info.plist
+      properties:
+        CFBundleDisplayName: Direct RPC
+        NSCameraUsageDescription: Scan a private RPC invitation QR code.
+        NSLocalNetworkUsageDescription: Connect to the server in your invitation over UDP.
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [grpc-dc]
+    preBuildScripts:
+      - name: Build Rust transport
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          cd "$SRCROOT"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export CARGO_TARGET_DIR="$SRCROOT/target"
+          rust_target=aarch64-apple-ios
+          if [ "$PLATFORM_NAME" = iphonesimulator ]; then rust_target=aarch64-apple-ios-sim; fi
+          unset SDKROOT
+          cargo build --lib --locked --release --target "$rust_target"
+          mkdir -p "target/$PLATFORM_NAME"
+          cp "target/$rust_target/release/libinvite_ios.a" "target/$PLATFORM_NAME/"

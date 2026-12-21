@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="grpc-dc-version" content="0.57.0">
+<meta name="grpc-dc-version" content="0.58.0">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>gRPC in the Browser — WebRTC DataChannel protoc Generator | grpc-over-datachannels</title>
 <meta name="description" content="Generate gRPC clients and servers that run in the browser over WebRTC DataChannels. Paste a .proto schema and get dependency-free stubs for JavaScript, Go, Rust, Python and 12 more languages — the real protoc plugins, running entirely in this page. No grpc-web proxy, no server.">
@@ -25,6 +25,7 @@
   // after the page has fully loaded, so ad-network latency can
   // never delay (or break) the generator itself.
   window.addEventListener("load", function () {
+    if (["rpc","app"].some(key=>new URLSearchParams(location.search).get(key)==="1")) return;
     if (!/(^|\.)(github\.io|lunchgamer\.com)$/.test(location.hostname)) return;
     var s = document.createElement("script");
     s.async = true;
@@ -36,15 +37,17 @@
 <script src="assets/wasm_exec.js"></script>
 <body>
 <header>
-  <h1>gRPC over WebRTC DataChannels — stub generator</h1>
+  <h1><span class="stub-title">gRPC over WebRTC DataChannels — stub generator</span><span class="builder-title">RPC application builder</span></h1>
+  <p class="builder-intro">Edit a schema, choose both endpoints and download a working project. Generation runs in this tab.</p>
   <p>Upload or edit <code>.proto</code> schemas, pick languages, download a zip of
      generated gRPC-over-DataChannel stubs plus the dependency-free runtimes.
      The generated JavaScript client runs <strong>in the browser</strong> on the native
      <code>RTCDataChannel</code>; other languages run natively or in the browser as Wasm.
-     Everything — schema compilation included — runs in this page; no server sees your schemas,
-     and there is no grpc-web proxy anywhere in the path.</p>
+     Schema compilation and code generation run locally. Remote RPCs and optional
+     sharing features send data to the service you choose.</p>
   <nav class="view-nav">
     <button id="nav-generator" type="button" class="view-btn active">Generator</button>
+    <button id="nav-app" type="button" class="view-btn">Build an app</button>
     <button id="nav-browse" type="button" class="view-btn">Browse generated code</button>
   </nav>
 </header>
@@ -58,6 +61,7 @@
   <p id="lesson-goal"></p>
   <a href="lab.html">Open the two-tab WebRTC lab</a>
   <a href="auth-lab.html">Try signed calls and session revocation</a>
+  <a href="compatibility.html">Check a Connect compatibility report</a>
   <details id="sequence"><summary>Step through the call</summary>
     <div class="ladder">
       <strong>Client</strong><strong>Server</strong>
@@ -114,6 +118,21 @@
       <textarea id="editor" aria-label="Protobuf schema" spellcheck="false"></textarea>
     </div>
     <div id="status" class="status">loading compiler…</div>
+    <section id="app-recipes" hidden>
+      <h2>Example applications</h2>
+      <p class="hint">These standalone projects use their own schemas and installed tools. Edits above apply only to the custom app.</p>
+      <label>Project<select id="kit-project"></select></label>
+      <fieldset id="kit-native">
+        <label>Client<select id="kit-client"></select></label>
+        <label>Server<select id="kit-server"></select></label>
+        <label>Protocol<select id="kit-protocol"><option value="grpc-dc">gRPC-DC</option><option value="connect">Connect mux</option></select></label>
+      </fieldset>
+      <p id="kit-description"></p>
+      <pre id="kit-commands"></pre>
+      <button id="kit-download" disabled>Download example</button>
+      <span id="kit-feedback" role="status"></span>
+    </section>
+    <section id="drive-tools">
     <h2>Google Drive</h2>
     <p class="hint">Save and open <code>.proto</code> schemas in your own
        Google Drive (<code>drive.file</code> scope: this app only sees
@@ -125,11 +144,149 @@
       <span id="drive-status" class="status"></span>
     </div>
     <div id="drive-list" class="drive-list" hidden></div>
+    </section>
+  </section>
+  <section id="app-builder" hidden>
+    <fieldset id="app-form">
+      <div class="build-top">
+        <label>Starting point<select id="app-preset">
+          <option value="" disabled>Custom application</option>
+          <option value="web">Browser to native service</option>
+          <option value="pair">Two browser peers</option>
+          <option value="reverse">Native to browser service</option>
+          <option value="native">Native HTTP/2 gRPC</option>
+          <option value="http">Connect web application</option>
+          <option value="gateway">WebRTC to Connect gateway</option>
+          <option value="plugin">Native stdio plugin</option>
+          <option value="offline">In-memory sandbox</option>
+          <option value="external">Client for an existing service</option>
+          <option value="listener">Standalone server</option>
+        </select></label>
+        <label>Project name<input id="app-name" value="my-rpc-app" spellcheck="false"></label>
+      </div>
+      <div class="build-route">
+        <strong id="app-route"></strong>
+        <div id="app-summary"></div>
+      </div>
+      <div class="build-grid">
+        <label>Client<select id="app-client"><option value="browser">Browser</option><option value="node">Native Node.js</option><option value="external">Existing client</option></select></label>
+        <label>Server<select id="app-server"><option value="node">Native Node.js</option><option value="browser">Browser</option><option value="external">Existing server</option></select></label>
+        <label>Protocol<select id="app-transport"></select></label>
+        <label>Include<select id="app-service"></select></label>
+      </div>
+      <p id="app-hint"></p>
+      <details id="app-example">
+        <summary>Request and response examples</summary>
+        <label>Procedure<select id="app-method"></select></label><small id="app-types"></small>
+        <div class="build-grid">
+          <label><span id="app-request-label">Request</span><textarea id="app-request" spellcheck="false"></textarea></label>
+          <label id="app-response-row">Response template<textarea id="app-response" spellcheck="false"></textarea></label>
+        </div>
+        <label><input type="checkbox" id="app-mirror" checked> Copy matching scalar fields from requests</label>
+        <small>Examples go into the ZIP. Use sample data only. Editing a schema resets examples.</small>
+        <button id="app-test" type="button">Run local sample</button>
+        <small>Uses in-memory handlers without network access, forwarding or authentication.</small>
+      </details>
+      <details>
+        <summary>Access, tracing and connectivity</summary>
+        <div class="build-grid">
+          <label>Authentication<select id="app-auth"><option value="none">None</option><option value="token">Bearer token</option><option value="issuer" id="app-issuer">Passkey issuer · JWT</option></select></label>
+          <label>Timeout (ms)<input type="number" id="app-timeout" min="1" max="300000" required value="10000"></label>
+          <label><input type="checkbox" id="app-trace"> Trace each call</label>
+          <label><input type="checkbox" id="app-monitor" checked> Monitor activity</label>
+          <label><input type="checkbox" id="app-ice"> Configure ICE / TURN</label>
+          <label><input type="checkbox" id="app-forward"> Forward to Connect</label>
+        </div>
+        <small>Supply secrets at launch. Token verification and forwarding require a native server.</small>
+      </details>
+      <details>
+        <summary>Mesh discovery and recovery</summary>
+        <label><input id="app-direct" type="checkbox"> Direct UDP invitation by text or QR</label>
+        <small>For a browser client and native Node listener over gRPC-DC or Connect mux. Optional return codes use STUN. No relay or signaling service is used for this path.</small>
+        <fieldset id="app-direct-fields" class="build-grid" hidden>
+          <label>Return window (seconds)<input id="app-seconds" type="number" min="10" max="300" step="1" value="120"></label>
+          <label>Setup retries<input id="app-retries" type="number" min="0" max="4" step="1" value="2"></label>
+          <label><input id="app-keep" type="checkbox" checked> Reconnect until expiry</label>
+          <label><input id="app-mobile" type="checkbox" disabled> Open invitations in an iOS or Android client built for this schema</label>
+          <label><input id="app-handoff" type="checkbox" disabled> Use the four reference Echo handlers and offer the mobile app</label>
+        </fieldset>
+        <label><input id="app-mesh" type="checkbox"> Include the mesh controller on a native server</label>
+        <small>Starts on loopback. External addresses require explicit consent and TLS. Keep secrets out of the ZIP.</small>
+        <fieldset id="app-mesh-fields" hidden>
+          <div id="app-mesh-controls" class="build-grid"></div>
+          <small>RPC sharing publishes authenticated calls or signaling on the verified TLS port. Client assistance requires a WebRTC service with authentication. Any authorized RPC client allowed to sync can see shared addresses. Enable it only for a trusted group.</small>
+          <small>See examples/mesh/README.md for deployment settings. Install QR and optional proof dependencies in the extracted project.</small>
+        </fieldset>
+      </details>
+      <details>
+        <summary>Additional language bindings</summary>
+        <small>The runnable app uses JavaScript in the browser and Node.js on the host. Add generated stubs and runtimes for other implementations.</small>
+        <label><input type="checkbox" id="app-all"> Include all 23 generator targets</label>
+        <div id="app-languages" class="build-grid"></div>
+      </details>
+      <h3>After unzipping</h3><ol id="app-steps"></ol>
+      <button type="button" id="app-download" disabled>Download application ZIP</button>
+    </fieldset>
+    <pre id="app-status" role="status"></pre>
   </section>
   <section class="pane side-pane">
     <h2>Services</h2>
     <div id="tree" class="tree">(compile a schema to see its services)</div>
+    <details id="rpc-tool">
+      <summary>Call a method with this schema</summary>
+      <p>Run Echo in this tab or enter a trusted service URL. Remote calls send the request and metadata to that service.</p>
+      <p id="rpc-standalone">For private headers or TURN credentials,
+        <a href="?rpc=1" target="_blank" rel="noopener noreferrer">open a fresh console without ads or Drive</a>
+        and load your schema there.</p>
+      <form id="rpc-form" autocomplete="off">
+        <fieldset id="rpc-options">
+          <label>Transport
+            <select id="rpc-protocol">
+              <option value="local">Echo in this tab</option>
+              <option value="connect">Connect HTTP + WebSocket</option>
+              <option value="grpc-web">gRPC-Web</option>
+              <option value="connect-dc">Connect over WebRTC</option>
+              <option value="grpc-dc">gRPC over WebRTC</option>
+            </select>
+          </label>
+          <label id="rpc-url-row" hidden>Service base URL
+            <input type="url" id="rpc-url" placeholder="https://rpc.example.org" spellcheck="false">
+          </label>
+          <label id="rpc-ice-row" hidden>ICE servers as JSON
+            <textarea id="rpc-ice" rows="2" spellcheck="false">[]</textarea>
+          </label>
+          <label>Load a binary descriptor set <input type="file" id="rpc-import"></label>
+          <small id="rpc-source">Using the editor schema</small>
+          <label>Procedure <select id="rpc-method"></select></label>
+          <small id="rpc-type"></small>
+          <label>Request JSON <textarea id="rpc-body" rows="5" spellcheck="false"></textarea></label>
+          <details>
+            <summary>Metadata and timing</summary>
+            <label>Headers as JSON <textarea id="rpc-md" rows="3" spellcheck="false">{}</textarea></label>
+            <label>Timeout in milliseconds <input id="rpc-timeout" type="number" min="1" max="300000" value="10000"></label>
+            <label>Sequential calls <input id="rpc-count" type="number" min="1" max="100" value="1"></label>
+            <label><input id="rpc-trace" type="checkbox"> Send a new traceparent per call</label>
+          </details>
+        </fieldset>
+        <div class="toolbar">
+          <button id="rpc-run" type="submit" disabled>Send RPC</button>
+          <button id="rpc-stop" type="button" disabled>Cancel</button>
+          <button id="rpc-descriptor" type="button" disabled>Save descriptor set</button>
+        </div>
+      </form>
+      <div id="rpc-status" role="status"></div>
+      <pre id="rpc-output"></pre>
+      <button id="rpc-report" type="button" disabled>Save timings</button>
+    </details>
     <h2>Languages</h2>
+    <label>Transport
+      <select id="generate-transport">
+        <option value="">grpc-dc</option>
+        <option value="connect">Connect over DataChannels</option>
+        <option value="all">grpc-dc and Connect</option>
+      </select>
+    </label>
+    <p class="hint">Connect adds a <code>.connect.json</code> route file alongside each service’s typed stubs. Individual plugin parameters take precedence.</p>
     <div id="langs" class="langs"></div>
     <button id="generate" type="button" disabled>Generate zip</button>
     <button id="starter-kit" type="button" disabled>Download starter kit</button>

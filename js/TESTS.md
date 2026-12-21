@@ -17,6 +17,14 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`bdd_schemas.generated.js`](test/bdd_schemas.generated.js) — BDD scenario suite (generated)
 - [`bdd_schemas.test.js`](test/bdd_schemas.test.js) — BDD scenario suite (generated)
 - [`chunking.test.js`](test/chunking.test.js) — Generated suite/example
+- [`client.mjs`](test/conformance/client.mjs) — Official Connect conformance harness
+- [`exercise.mjs`](test/conformance/exercise.mjs) — Official Connect conformance harness
+- [`handlers.mjs`](test/conformance/handlers.mjs) — Official Connect conformance harness
+- [`runner.mjs`](test/conformance/runner.mjs) — Official Connect conformance harness
+- [`server.mjs`](test/conformance/server.mjs) — Official Connect conformance harness
+- [`connect-http-matrix.mjs`](test/connect-http-matrix.mjs) — Matrix harness
+- [`connect-matrix.mjs`](test/connect-matrix.mjs) — Matrix harness
+- [`connect-native.mjs`](test/connect-native.mjs) — Native Connect transport adapters
 - [`connectbridge.test.js`](test/connectbridge.test.js) — Generated suite/example
 - [`connectdc.test.js`](test/connectdc.test.js) — Generated suite/example
 - [`connectmux.test.js`](test/connectmux.test.js) — Generated suite/example
@@ -56,6 +64,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`segments.test.js`](test/segments.test.js) — Generated suite/example
 - [`signaling.test.js`](test/signaling.test.js) — Generated suite/example
 - [`struct_codec.test.js`](test/struct_codec.test.js) — Wire codec vectors
+- [`tcp-frame-channel.mjs`](test/tcp-frame-channel.mjs) — Framed Connect gateway transport
 - [`tracing.test.js`](test/tracing.test.js) — Tracing: traceparent propagation, span observers, nested calls
 - [`tracing_boundaries.test.js`](test/tracing_boundaries.test.js) — Tracing: traceparent propagation, span observers, nested calls
 - [`tracing_nested_demo.test.js`](test/tracing_nested_demo.test.js) — Tracing: traceparent propagation, span observers, nested calls
@@ -67,7 +76,9 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`dynamic_echo_server_stdio.mjs`](examples/dynamic_echo_server_stdio.mjs) — Echo: all four call shapes
 - [`echo_demo.js`](examples/echo_demo.js) — Echo: all four call shapes
 - [`echo_grpc_dc.js`](examples/echo_grpc_dc.js) — Echo: all four call shapes
+- [`echo_interop.js`](examples/echo_interop.js) — Cross-language interop
 - [`echo_pb.js`](examples/echo_pb.js) — Echo: all four call shapes
+- [`echo_stdio.mjs`](examples/echo_stdio.mjs) — Echo: all four call shapes
 - [`eventbus_demo.js`](examples/eventbus_demo.js) — Event bus end-to-end
 - [`empty_grpc_dc.js`](examples/interop/empty_grpc_dc.js) — Generated suite/example
 - [`empty_pb.js`](examples/interop/empty_pb.js) — Generated suite/example

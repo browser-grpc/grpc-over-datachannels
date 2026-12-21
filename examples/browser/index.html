@@ -1,35 +1,108 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>grpc-dc browser examples</title>
-<h1>Echo in every browser language</h1>
-<p>Each client is generated code running in your browser; the server is the generated Echo service on the Node WebRTC stack. Signaling is WebSocket; gRPC runs over the <code>grpc</code> DataChannel.</p>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Browser Echo · grpc-dc</title>
+<style>
+  body { font: 1rem/1.5 system-ui; max-width: 48rem; margin: 5vh auto; padding: 1rem; color: #182538 }
+  h1 { line-height: 1.15 }
+  select { font: inherit; padding: .45rem; border: 1px solid #9aafbe; border-radius: .4rem }
+  ul { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit,minmax(8em,1fr)); gap: .6rem }
+  a { display: block; border: 1px solid #a7becc; padding: .7rem; border-radius: .5rem; color: #135875; text-decoration: none }
+  a:hover, a:focus, a[aria-current] { background: #d7f2f1; border-color: #007776 }
+  pre { background: #112538; color: #e0fffa; padding: 1rem; border-radius: .6rem; white-space: pre-wrap; overflow-wrap: anywhere }
+</style>
+<h1>Browser Echo</h1>
+<p>Run all four RPC modes over WebRTC. A browser client calls Node. A browser server handles requests from a JavaScript client in this tab.</p>
+<label>Browser role <select id="role"><option value="client">Client</option><option value="server">Server</option></select></label>
+<label>DataChannel protocol <select id="transport"><option value="grpc">gRPC-DC</option><option value="connect">Connect mux</option></select></label>
 <ul id="langs"></ul>
-<pre id="out">pick a language…</pre>
+<pre id="out" aria-live="polite">Choose a language to start.</pre>
 <script type="module">
-const LANGS = [["Go", "wasm_page.html", "__runWasm"], ["Zig", "wasm_zig_page.html", "__runWasm"], ["C++", "wasm_facade_page.html?wasm=/browser-test/echo_cpp.wasm", "__runWasm"], ["Swift", "wasm_facade_page.html?wasm=/browser-test/echo_swift.wasm", "__runWasm"], ["Kotlin", "wasm_kotlin_page.html", "__runWasm"], ["Lua", "wasm_lua_page.html", "__runWasm"], ["Dart", "dart_wasm_page.html", "__runDart"], ["Rust", "wasm_rust_page.html", "__runWasm"], ["Scala.js", "wasm_scalajs_page.html", "__runWasm"]];
+import { Channel } from "/js/index.js";
+import { connectFrameChannel, createConnectMuxChannel } from "/js/src/connectmux.js";
+import { EchoClient } from "/js/examples/echo_grpc_dc.js";
+import { exercise } from "/js/examples/echo_interop.js";
+const role = document.getElementById("role");
+const LANGS = [["JavaScript", "connect-js-page.html", "__runWasm", "connect-js-page.html"], ["Go", "wasm_page.html", "__runWasm", "wasm_go_facade_server_page.html"], ["Zig", "wasm_zig_native_page.html", "__runWasm", "wasm_zig_native_server_page.html"], ["C", "wasm_cpp_native_page.html?lang=c", "__runWasm", "wasm_cpp_native_server_page.html?lang=c"], ["C++", "wasm_cpp_native_page.html", "__runWasm", "wasm_cpp_native_server_page.html"], ["Swift", "wasm_swift_native_page.html", "__runWasm", "wasm_swift_native_server_page.html"], ["Kotlin", "wasm_kotlin_native_page.html", "__runWasm", "wasm_kotlin_native_server_page.html"], ["Lua", "wasm_lua_page.html", "__runWasm", "wasm_lua_server_page.html"], ["Dart", "dart_wasm_page.html", "__runDart", "dart_wasm_server_page.html"], ["Rust", "wasm_rust_page.html", "__runWasm", "wasm_rust_server_page.html"], ["Scala.js", "wasm_scalajs_page.html", "__runWasm", "wasm_scalajs_facade_server_page.html"], ["Python", "worker-echo.html?lang=python", "__runWasm", "worker-echo.html?lang=python"], ["Ruby", "worker-echo.html?lang=ruby", "__runWasm", "worker-echo.html?lang=ruby"], ["PHP", "worker-echo.html?lang=php", "__runWasm", "worker-echo.html?lang=php"], ["Java", "worker-echo.html?lang=java", "__runWasm", "worker-echo.html?lang=java"], ["C#", "worker-echo.html?lang=csharp", "__runWasm", "worker-echo.html?lang=csharp"]];
 const out = document.getElementById("out");
 const list = document.getElementById("langs");
-for (const [name, page, run] of LANGS) {
+const transport = document.getElementById("transport");
+let busy = false;
+for (const [name, page, run, server] of LANGS) {
   const li = document.createElement("li");
   const a = document.createElement("a");
   a.href = "#"; a.textContent = name;
   a.onclick = async (ev) => {
     ev.preventDefault();
-    out.textContent = `running ${name}…`;
+    if (busy) return;
+    busy = role.disabled = transport.disabled = true;
+    list.querySelector("[aria-current]")?.removeAttribute("aria-current");
+    a.setAttribute("aria-current", "true");
+    out.textContent = `Running ${name}…`;
     const frame = document.createElement("iframe");
-    frame.style.display = "none";
-    frame.src = "/browser-test/" + page;
+    frame.hidden = true;
+    const serving = role.value === "server";
+    const src = new URL("/browser-test/" + (serving ? server : page), location.href);
+    src.searchParams.set("role", role.value);
+    src.searchParams.set("transport", transport.value);
+    frame.src = src;
     document.body.appendChild(frame);
     const win = frame.contentWindow;
-    await new Promise((r) => { const t = setInterval(() => { if (win.__offer) { clearInterval(t); r(); } }, 100); });
-    const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/`);
-    await new Promise((r) => { ws.onopen = r; });
-    ws.send(JSON.stringify({ kind: "offer", sdp: win.__offer }));
-    const answer = await new Promise((r) => { ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.kind === "answer") r(m.sdp); }; });
-    await win.__acceptAnswer(answer);
-    const result = await win[run]();
-    out.textContent = `${name}: ` + JSON.stringify(result);
-    frame.remove(); ws.close();
+    let ws, poll, timer, peer;
+    async function exerciseServer() {
+      peer = new RTCPeerConnection();
+      const incoming = new Promise(resolve => peer.ondatachannel = e => resolve(e.channel));
+      await peer.setRemoteDescription({type: "offer", sdp: win.__offer});
+      await peer.setLocalDescription();
+      if (peer.iceGatheringState !== "complete") {
+        await new Promise(resolve => peer.onicegatheringstatechange = () => {
+          if (peer.iceGatheringState === "complete") resolve();
+        });
+      }
+      await win.__acceptAnswer(peer.localDescription.sdp);
+      const [dc] = await Promise.all([incoming, win.__runServer()]);
+      const channel = transport.value === "connect"
+        ? createConnectMuxChannel(connectFrameChannel(dc)) : new Channel(dc);
+      const lines = [];
+      await exercise(new EchoClient(channel), line => lines.push(line));
+      return {lines};
+    }
+    async function exerciseClient() {
+      ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/`);
+      const answer = await new Promise((resolve, reject) => {
+        ws.onopen = () => ws.send(JSON.stringify({kind:"offer", sdp:win.__offer}));
+        ws.onmessage = e => resolve(JSON.parse(e.data).sdp);
+        ws.onerror = () => reject(Error("Signaling failed"));
+      });
+      await win.__acceptAnswer(answer);
+      return win[run]();
+    }
+    async function call() {
+      await new Promise((resolve, reject) => {
+        poll = setInterval(() => {
+          if (win.__offer) resolve();
+          if (win.__wasmError) reject(Error(win.__wasmError));
+        }, 50);
+      });
+      clearInterval(poll);
+      const result = await (serving ? exerciseServer() : exerciseClient());
+      out.textContent = `${name}: ${role.value} · ${transport.selectedOptions[0].text}\n` +
+        (result.lines?.join("\n") ?? JSON.stringify(result, null, 2));
+    }
+    try {
+      await Promise.race([call(), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error("Echo timed out")), 60000);
+      })]);
+    } catch (error) {
+      out.textContent = `${name} failed. ${error.message}`;
+    } finally {
+      clearTimeout(timer);
+      clearInterval(poll);
+      frame.remove();
+      ws?.close();
+      peer?.close();
+      busy = role.disabled = transport.disabled = false;
+    }
   };
   li.appendChild(a); list.appendChild(li);
 }

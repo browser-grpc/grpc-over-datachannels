@@ -4,7 +4,22 @@ using Grpcdc;
 // Interop harness: the C# echo client over stdio. Prints one line
 // per call shape to stderr (stdout carries frames) and exits non-zero
 // on any failure. Mirrors go/examples/echo_client_stdio.
+#if ECHO_WORKER
+var transport = new WorkerTransport();
+if (WorkerTransport.IsServer())
+{
+    var server = new Server();
+    EchoGrpcDc.RegisterEchoServer(server, new EchoServiceImpl { Delay = WorkerTransport.Sleep });
+    var endpoint = server.ServeTransport(transport);
+    WorkerTransport.Ready();
+    endpoint.RunWorker();
+    return;
+}
+var output = new StringWriter();
+Console.SetError(output);
+#else
 var transport = new StdioTransport(Console.OpenStandardOutput(), Console.OpenStandardInput());
+#endif
 var client = new EchoGrpcDc.EchoClient(new Channel(transport));
 
 EchoRequest Req(string message, int count) => new(message, count, 0);
@@ -74,3 +89,6 @@ catch (StatusException e)
 {
     Console.Error.WriteLine($"error_case={e}");
 }
+#if ECHO_WORKER
+WorkerTransport.Done(output.ToString());
+#endif

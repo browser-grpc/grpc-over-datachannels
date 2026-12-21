@@ -13,7 +13,6 @@ import gzip
 import json
 import queue
 import socket
-import ssl
 import struct
 import threading
 import urllib.parse
@@ -267,6 +266,8 @@ class Http2Transport:
         else:
             host, port = authority, (443 if use_tls else 80)
         self.authority = authority
+        if use_tls:
+            import ssl
         raw = socket.create_connection((host, port))
         if use_tls:
             ctx = ssl.create_default_context(cafile=cafile)

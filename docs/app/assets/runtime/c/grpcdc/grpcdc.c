@@ -914,7 +914,7 @@ grpcdc_status grpcdc_stream_close_send(grpcdc_stream *s) {
     return send_frame(s->channel, GRPCDC_FRAME_HALF_CLOSE, s->id, NULL, 0);
 }
 
-/* Only a validated, oversized DATA frame carries this decode error. */
+/* Reject a frame that exceeds the message or deferred-work limit. */
 static void reset_oversized(grpcdc_transport *transport, uint32_t id, grpcdc_status status) {
     grpcdc_bytes rst;
     if (grpcdc_status_is_ok(grpcdc_status_frame(GRPCDC_FRAME_RST, id, status, &rst))) {
@@ -1154,9 +1154,80 @@ struct grpcdc_server {
     size_t service_count;
 };
 
+/* The C API dispatches one blocking handler at a time. A peer may start
+   more calls before the first one returns, including during cancellation
+   polling. Retain their frames in arrival order until dispatch can resume. */
+typedef struct deferred_frame {
+    struct deferred_frame *next;
+    uint8_t *bytes;
+    size_t len;
+} deferred_frame;
+
+typedef struct {
+    deferred_frame *first, *last;
+    size_t count, bytes;
+    bool exhausted;
+} server_inbox;
+
+static void server_inbox_clear(server_inbox *inbox) {
+    while (inbox->first) {
+        deferred_frame *item = inbox->first;
+        inbox->first = item->next;
+        free(item->bytes);
+        free(item);
+    }
+}
+
+static int server_receive(server_inbox *inbox, grpcdc_transport *transport,
+                          bool filter, uint32_t id, bool poll,
+                          uint8_t **raw, size_t *len) {
+    if (inbox->exhausted) return -1;
+    deferred_frame *prev = NULL;
+    for (deferred_frame *item = inbox->first; item; item = item->next) {
+        if (!filter || get_u32(item->bytes, 1) == id) {
+            if (prev) prev->next = item->next;
+            else inbox->first = item->next;
+            if (inbox->last == item) inbox->last = prev;
+            inbox->count--;
+            inbox->bytes -= item->len;
+            *raw = item->bytes;
+            *len = item->len;
+            free(item);
+            return 0;
+        }
+        prev = item;
+    }
+    for (;;) {
+        int rc = poll ? transport->recv_until(transport->ctx, raw, len, grpcdc_now_ms())
+                      : transport->recv(transport->ctx, raw, len);
+        if (rc != 0) return rc;
+        if (!filter || *len < GRPCDC_HEADER_LEN || get_u32(*raw, 1) == id) return 0;
+        /* Stop serving on overflow. Never dispatch a partial request. */
+        deferred_frame *item = NULL;
+        if (inbox->count < 1024 && *len <= GRPCDC_MAX_DATA_PAYLOAD - inbox->bytes)
+            item = malloc(sizeof(*item));
+        if (!item) {
+            reset_oversized(transport, get_u32(*raw, 1),
+                grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "server inbox full"));
+            free(*raw);
+            *raw = NULL;
+            inbox->exhausted = true;
+            return -1;
+        }
+        *item = (deferred_frame){NULL, *raw, *len};
+        if (inbox->last) inbox->last->next = item;
+        else inbox->first = item;
+        inbox->last = item;
+        inbox->count++;
+        inbox->bytes += *len;
+        *raw = NULL;
+    }
+}
+
 typedef struct {
     uint32_t id;
     const server_method_entry *method;
+    server_inbox *inbox;
     void *impl;
     grpcdc_bytes *requests;
     size_t request_count;
@@ -1192,8 +1263,7 @@ struct grpcdc_server_stream {
    immediate deadline) for a peer RST. Once seen, the stream is
    remembered as cancelled and the next send fails with CANCELLED
    instead of streaming into the void. DATA arriving meanwhile is
-   buffered for grpcdc_server_stream_recv; other frames are dropped
-   (the serve loop is single-stream). Transports without recv_until
+   buffered for grpcdc_server_stream_recv; other calls wait in the server inbox. Transports without recv_until
    cannot poll and keep the old best-effort behavior. */
 static void server_poll_cancelled(server_stream_state *ss) {
     if (ss->connect_send) return;
@@ -1201,8 +1271,8 @@ static void server_poll_cancelled(server_stream_state *ss) {
     while (1) {
         uint8_t *raw = NULL;
         size_t raw_len = 0;
-        int rc = ss->transport->recv_until(ss->transport->ctx, &raw,
-                                           &raw_len, grpcdc_now_ms());
+        int rc = server_receive(ss->inbox, ss->transport, true, ss->id,
+                                true, &raw, &raw_len);
         if (rc == -2) return; /* nothing pending */
         if (rc != 0) {
             ss->cancelled = true; /* transport closed */
@@ -1363,8 +1433,7 @@ void grpcdc_server_stream_metadata(grpcdc_server_stream *s,
 
 /* Read one transport message for a bidi handler running live
    (see server_dispatch bidi early dispatch): buffer DATA for
-   the active stream, note HALF_CLOSE / RST, drop the rest (the
-   serve loop is single-stream). Returns 0 when the transport
+   the active stream, note HALF_CLOSE / RST and defer other calls. Returns 0 when the transport
    closed. */
 static int server_poll_live(server_stream_state *ss) {
     if (ss->connect_send) {
@@ -1385,7 +1454,7 @@ static int server_poll_live(server_stream_state *ss) {
     }
     uint8_t *raw = NULL;
     size_t raw_len = 0;
-    if (ss->transport->recv(ss->transport->ctx, &raw, &raw_len) != 0)
+    if (server_receive(ss->inbox, ss->transport, true, ss->id, false, &raw, &raw_len) != 0)
         return 0;
     grpcdc_frame frame;
     grpcdc_status dst = grpcdc_decode_frame(raw, raw_len, &frame);
@@ -1695,14 +1764,17 @@ grpcdc_status grpcdc_server_dispatch_connect(
 
 grpcdc_status grpcdc_server_serve(grpcdc_server *srv,
                                   grpcdc_transport *transport) {
-    /* One active stream at a time (blocking call model). Frames for
-       other stream ids are ignored until the active stream ends. */
+    server_inbox inbox = {0};
     server_stream_state *active = NULL;
     while (1) {
         uint8_t *raw = NULL;
         size_t raw_len = 0;
-        if (transport->recv(transport->ctx, &raw, &raw_len) != 0) {
-            free(active);
+        if (server_receive(&inbox, transport, active != NULL, active ? active->id : 0,
+                           false, &raw, &raw_len) != 0) {
+            if (active) server_free_stream_state(active);
+            server_inbox_clear(&inbox);
+            if (inbox.exhausted)
+                return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "server inbox full");
             return grpcdc_status_make(GRPCDC_UNAVAILABLE, "transport closed");
         }
         grpcdc_frame frame;
@@ -1757,6 +1829,7 @@ grpcdc_status grpcdc_server_serve(grpcdc_server *srv,
                 continue;
             }
             active = (server_stream_state *)calloc(1, sizeof(server_stream_state));
+            active->inbox = &inbox;
             active->id = frame.stream_id;
             active->method = method;
             active->impl = method->impl;
@@ -1823,10 +1896,7 @@ grpcdc_status grpcdc_server_serve(grpcdc_server *srv,
             continue;
         }
         if (frame.type == GRPCDC_FRAME_RST) {
-            for (size_t i = 0; i < active->request_count; i++)
-                grpcdc_bytes_free(&active->requests[i]);
-            free(active->requests);
-            free(active);
+            server_free_stream_state(active);
             active = NULL;
             free(raw);
             continue;

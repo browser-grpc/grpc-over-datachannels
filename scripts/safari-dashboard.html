@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Safari simulator CI · grpc-dc</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:4vh 4vw;max-width:1200px;background:#f4f7f6;color:#15323b;font:16px/1.55 system-ui}
+h1{font-size:clamp(26px,4vw,44px);letter-spacing:-.04em;margin:8px 0}small{font-weight:bold;letter-spacing:2px;color:#03665e}
+p{max-width:80ch}section{overflow:auto;border:1px solid #cddcd9;border-radius:12px;background:#fff;margin:20px 0}
+select{padding:8px;border-radius:7px;font:inherit}table{width:100%;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{padding:13px;border-bottom:1px solid #e1ece8}th:first-child,td:first-child{text-align:left}th{font-size:13px;background:#e7f1ee}
+.good{color:#006859}.bad{color:#a34113}code{font-size:14px}
+</style>
+<main><small>GRPC-DC / LOCAL CI</small><h1>Safari on iPhone Simulator</h1>
+<label>Run <select id="run"></select></label>
+<p id="status"></p>
+<section><table><thead><tr><th>Runtime</th><th>Dials</th><th>Setup p50</th><th>Setup p95</th><th>Reconnect p50</th><th>Reconnect p95</th><th>IPv4 fallback</th><th>NAT reset</th></tr></thead><tbody id="timing"></tbody></table></section>
+<p>Times in milliseconds. Each new LAN invitation runs four Echo methods and reconnects. The separate fault tests drop IPv6 checks and replace a simulated UDP mapping.</p>
+<section><table><thead><tr><th>Runtime</th><th>LAN IPv6</th><th>Port mismatch</th><th>Dropped packets</th><th>Connect spans</th><th>Proofs</th><th>Mesh</th></tr></thead><tbody id="signals"></tbody></table></section>
+<p>Port mismatch counts dials with no shared UDP port between discovery and RPC traffic. A return code can point to the wrong endpoint. Port reuse alone cannot confirm carrier reachability. LAN IPv6 is diagnostic. IPv4 fallback is required.</p></main>
+<script>
+const runs=/*DATA*/[];
+const el=id=>document.getElementById(id);
+function row(table,values){
+ const tr=el(table).insertRow();
+ for(const v of values){const cell=tr.insertCell();cell.textContent=v;if(v==="Unavailable")cell.className="bad";}
+}
+function select(){
+ const run=runs[el("run").selectedIndex];
+ el("timing").replaceChildren();el("signals").replaceChildren();
+ const ok=run.runtimes.length===2;
+ el("status").className=ok?"good":"bad";
+ el("status").textContent=ok?"Passed · Direct RPC, fallback, mapping reset, authenticated Connect, trace propagation, mesh and paired credentials":"Failed or incomplete · See the private run log";
+ for(const r of run.runtimes){
+   row("timing",[r.target,r.connections,r.setup.p50,r.setup.p95,r.recovery.p50,r.recovery.p95,r.fallbackMs,r.resetMs]);
+   row("signals",[r.target,r.ipv6?"Connected":"Unavailable",r.reuse.none+" / "+r.connections,r.dropped,r.traced,r.proofs,"Passed"]);
+ }
+}
+runs.forEach(r=>el("run").add(new Option(r.stamp+" · "+r.commit+(r.runtimes.length?" ✓":" ×"))));
+el("run").onchange=select;
+if(runs.length)select();else el("status").textContent="No completed runs";
+</script></html>

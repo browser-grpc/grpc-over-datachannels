@@ -326,3 +326,63 @@ pub extern "C" fn dc_connect_code_from_string(s: *const c_char) -> i32 {
 pub extern "C" fn dc_connect_code_http_status(code_v: u8) -> u16 {
     dc_connect::status::code_to_http_status(code_v)
 }
+
+pub struct ConnectAdapter {
+    inner: dc_connect::adapter::Adapter,
+    client: bool,
+}
+
+/// # Safety
+/// The caller supplies a readable JSON buffer of length len.
+#[no_mangle]
+pub unsafe extern "C" fn dc_connect_adapter_new(
+    json: *const u8, len: usize, client: u8,
+) -> *mut ConnectAdapter {
+    if json.is_null() || client > 1 {
+        return std::ptr::null_mut();
+    }
+    catch_unwind(|| {
+        let bytes = unsafe { slice::from_raw_parts(json, len) };
+        let inner = dc_connect::adapter::Adapter::new(bytes).ok()?;
+        Some(Box::into_raw(Box::new(ConnectAdapter { inner, client: client == 1 })))
+    }).ok().flatten().unwrap_or(std::ptr::null_mut())
+}
+
+/// # Safety
+/// Pass a live handle exactly once, after all frame operations have returned.
+#[no_mangle]
+pub unsafe extern "C" fn dc_connect_adapter_free(handle: *mut ConnectAdapter) {
+    if !handle.is_null() {
+        unsafe { drop(Box::from_raw(handle)) };
+    }
+}
+
+/// # Safety
+/// The handle must be live. The input and output buffers are non-overlapping
+/// and valid for len and cap bytes respectively.
+#[no_mangle]
+pub unsafe extern "C" fn dc_connect_adapter_frame(
+    handle: *const ConnectAdapter,
+    encode: u8,
+    frame: *const u8,
+    len: usize,
+    out: *mut u8,
+    cap: usize,
+) -> i64 {
+    if handle.is_null() || frame.is_null() || out.is_null() || encode > 1 {
+        return -1;
+    }
+    guard(|| {
+        let h = unsafe { &*handle };
+        let data = unsafe { slice::from_raw_parts(frame, len) };
+        let result = if encode == 1 {
+            h.inner.to_connect(h.client, data)
+        } else {
+            h.inner.to_grpc(!h.client, data)
+        };
+        match result {
+            Ok(bytes) => write_out(&bytes, out, cap),
+            Err(_) => -3,
+        }
+    })
+}

@@ -2,37 +2,13 @@
 // channel. `node js/examples/echo_demo.js`
 //
 // The stub echo_grpc_dc.js came from the generated protoc plugin; the
-// messages in echo_pb.js are hand-written (see that file for why).
+// messages in echo_pb.js are generated from proto/echo.proto.
 
-import { Channel, Server, StatusCode, StatusError, memoryDataChannelPair } from "../index.js";
-import { EchoRequest, EchoResponse } from "./echo_pb.js";
+import { Channel, Server, memoryDataChannelPair } from "../index.js";
+import { EchoRequest } from "./echo_pb.js";
 import { EchoClient, createEchoService } from "./echo_grpc_dc.js";
 
-const handlers = {
-  async unary(req, ctx) {
-    if (req.message === "fail") {
-      throw new StatusError(StatusCode.INVALID_ARGUMENT, "asked to fail");
-    }
-    const suffix = ctx.metadata["x-echo"] ? ` [${ctx.metadata["x-echo"]}]` : "";
-    return new EchoResponse({ message: `echo: ${req.message}${suffix}`, index: 0 });
-  },
-  async *serverStream(req) {
-    for (let i = 0; i < Math.max(0, req.count); i++) {
-      yield new EchoResponse({ message: req.message, index: i });
-    }
-  },
-  async clientStream(requests) {
-    const parts = [];
-    for await (const req of requests) parts.push(req.message);
-    return new EchoResponse({ message: parts.join("+"), index: parts.length });
-  },
-  async *bidi(requests) {
-    let index = 0;
-    for await (const req of requests) {
-      yield new EchoResponse({ message: req.message, index: index++ });
-    }
-  },
-};
+import { handlers } from "./echo_interop.js";
 
 const req = (message, count = 0) => new EchoRequest({ message, count });
 

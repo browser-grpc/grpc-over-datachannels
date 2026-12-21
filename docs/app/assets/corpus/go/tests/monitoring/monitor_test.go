@@ -207,3 +207,25 @@ func TestWaterfallKeepsBoundedTimingAndValidatedParents(t *testing.T) {
 		t.Fatal("lost parent")
 	}
 }
+
+func TestMeshStatus(t *testing.T) {
+	m := New()
+	if err := m.Consume(strings.NewReader("mesh online 3 1 0 2 1 0 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	s := m.Snapshot()
+	var out strings.Builder
+	metrics(&out, s)
+	if s.Mesh.Peers != 3 || !strings.Contains(out.String(), "grpc_dc_mesh_recoveries_total 1") {
+		t.Fatal(out.String())
+	}
+	s.Mesh.UDP = 0
+	if m.Snapshot().Mesh.UDP != 1 {
+		t.Fatal("mutable snapshot")
+	}
+	for _, line := range []string{"mesh 127.0.0.1 0 1 0 2 1 0 1", "mesh online 3 1 2 2 1 0 1", "mesh online 0"} {
+		if m.Consume(strings.NewReader(line)) == nil {
+			t.Fatal("accepted bad mesh event")
+		}
+	}
+}

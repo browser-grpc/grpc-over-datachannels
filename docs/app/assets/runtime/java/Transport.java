@@ -10,6 +10,13 @@ import java.io.EOFException;
  * RTCDataChannel (or the loopback pair) offers.
  */
 public interface Transport {
+    /** Blocking worker transport. A timed read returns null on timeout,
+     * throws on close. The worker dispatches one call at a time. */
+    interface Worker extends Transport {
+        byte[] recv(int timeoutMillis) throws Exception;
+        default byte[] recv() throws Exception { return recv(-1); }
+    }
+
     void send(byte[] data) throws Exception;
 
     /** Next message; EOFException when the transport is closed. */

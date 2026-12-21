@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Generated Connect Echo browser peer</title>
+<script type="module">
+import { connectChannel } from "./connect-endpoint.mjs";
+import { Channel, Server } from "../js/index.js";
+import { connectFrameChannel, createConnectMuxChannel, serveGeneratedService } from "../js/src/connectmux.js";
+import { EchoClient, createEchoService } from "../js/examples/echo_grpc_dc.js";
+import { handlers, exercise } from "../js/examples/echo_interop.js";
+const pc = new RTCPeerConnection();
+const connect = new URLSearchParams(location.search).get("transport") !== "grpc";
+const dc = connect ? await connectChannel(pc) : pc.createDataChannel("grpc");
+const ready = dc.readyState === "open" ? Promise.resolve() : new Promise(resolve => dc.addEventListener("open", resolve, {once: true}));
+window.__acceptAnswer = sdp => pc.setRemoteDescription({type:"answer", sdp});
+window.__runServer = async () => {
+  await ready;
+  const service = createEchoService(handlers);
+  if (connect) serveGeneratedService(connectFrameChannel(dc), service);
+  else {
+    const server = new Server();
+    server.addService(service);
+    server.serve(dc);
+  }
+};
+window.__runWasm = async () => {
+  await ready;
+  const lines = [];
+  const channel = connect ? createConnectMuxChannel(connectFrameChannel(dc)) : new Channel(dc);
+  await exercise(new EchoClient(channel), line => lines.push(line));
+  return {lines};
+};
+await pc.setLocalDescription();
+if (pc.iceGatheringState !== "complete") {
+  await new Promise(resolve => pc.onicegatheringstatechange = () => {
+    if (pc.iceGatheringState === "complete") resolve();
+  });
+}
+window.__offer = pc.localDescription.sdp;
+</script>

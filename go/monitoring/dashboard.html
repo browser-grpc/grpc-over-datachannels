@@ -36,7 +36,7 @@ table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:14px}th,t
 <article><div class="row"><h2>Request rate</h2><small id="peak"></small></div>
 <svg viewBox="0 0 600 110" preserveAspectRatio="none" role="img" aria-label="Recent requests per second"><path id="fill" fill="#ddf6ef"/><path id="line" stroke="#008879" fill="none" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg>
 <div class="row"><small>Last 60 samples</small><small>Now</small></div></article>
-<article><h2>Transport</h2><p id="bytes"></p><p id="link" class="muted"></p><p id="relay" class="muted"></p><h2>STUN discovery</h2><p id="nat" class="muted"></p></article>
+<article><h2>Transport</h2><p id="bytes"></p><p id="link" class="muted"></p><p id="relay" class="muted"></p><p id="mesh" class="muted"></p><h2>STUN discovery</h2><p id="nat" class="muted"></p></article>
 </div>
 <section><div class="row"><h2>RPC methods</h2><small>Latency in ms · last 256 calls per method</small></div><div class="scroll">
 <table><thead><tr><th>Method</th><th>Active</th><th>Calls</th><th>Errors</th><th>Cancelled</th><th>Deadlines</th><th>p50</th><th>p95</th><th>p99</th></tr></thead><tbody id="methods"></tbody></table></div></section>
@@ -101,6 +101,8 @@ events.onmessage=e=>{
  put('route',(s.ICE?'ICE '+s.ICE+' · ':'')+(t?t.Direct+' direct · '+t.Relayed+' relayed':'Route unavailable'));
  put('link',t?[(s.RTTUnknown?'RTT unavailable':t.RTTMS+' ms RTT'),t.LossPercent+'% loss',
    ...(s.RetransmitsUnknown?[]:[t.Retransmits+' retransmits'])].join(' · '):'No transport telemetry');
+ const mesh=s.Mesh;
+ put('mesh',mesh?'Mesh '+mesh.State+' · '+mesh.Peers+' peers · '+mesh.Missed+' misses · '+mesh.Recoveries+' recoveries'+(mesh.UDP?' · UDP verified':'')+(mesh.TCP?' · TCP verified':'')+(mesh.Relay?' · TURN server':'')+(mesh.Allocation?' · TURN allocation':''):'');
  const r=s.Relay;
  if(r){
    const label={serving:'Relay',listening:'Relay listener',recovering:'Relay reconnecting',timeout:'Relay after direct timeout',failed:'Relay after direct failure',forced:'Relay required',direct:'Direct connection'};

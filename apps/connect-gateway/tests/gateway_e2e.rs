@@ -63,7 +63,7 @@ struct MuxClient {
 
 impl MuxClient {
     fn connect(port: u16) -> Self {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         MuxClient { stream, mux: Mux::new(true), inbox: Vec::new() }
     }
@@ -218,4 +218,21 @@ fn gateway_bidi_chat() {
     assert!(end.error.is_none(), "{end:?}");
     // Keep the Envelope import used (frame shape parity).
     let _ = Envelope::data(vec![]);
+}
+
+#[test]
+fn gateway_burst_preserves_every_message() {
+    let Some((_o, _g, gw)) = setup() else { return };
+    let mut client = MuxClient::connect(gw);
+    let id = client.open("/eliza.v1.ElizaService/Chat");
+    for i in 0..256 {
+        client.say(id, &i.to_string());
+    }
+    client.half_close(id);
+    let (values, end) = client.collect(id);
+    assert!(end.error.is_none(), "{end:?}");
+    assert_eq!(values.len(), 256);
+    for (i, value) in values.iter().enumerate() {
+        assert_eq!(value, &format!("Eliza: you said \"{i}\""));
+    }
 }

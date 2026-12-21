@@ -1,0 +1,9 @@
+# The Rust gateway currently forwards Connect over cleartext HTTP/2.
+features:
+  protocols: [PROTOCOL_CONNECT]
+  versions: [HTTP_VERSION_2]
+  codecs: [CODEC_PROTO]
+  compressions: [COMPRESSION_IDENTITY]
+  supportsTls: false
+  supportsConnectGet: false
+  supportsMessageReceiveLimit: false

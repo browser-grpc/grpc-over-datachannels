@@ -21,6 +21,8 @@
 //! are bytes, serialization lives in the host language (or
 //! in protobuf-es/connect-go on the JS/Go side).
 
+pub mod adapter;
+mod wire_gen;
 pub mod envelope;
 pub mod mux;
 pub mod status;
