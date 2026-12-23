@@ -10,3 +10,6 @@ cp "$out/connect-web.js" webapp/assets/connect-web.js
 browser-test/node_modules/.bin/esbuild browser-test/discovery-http.mjs \
   --bundle --platform=browser --format=esm --minify --legal-comments=inline \
   --loader:.bin=binary --outfile=webapp/assets/discovery-http.js
+browser-test/node_modules/.bin/esbuild browser-test/download-hash.mjs \
+  --bundle --platform=browser --format=esm --minify --legal-comments=inline \
+  --outfile=webapp/assets/sha256.js

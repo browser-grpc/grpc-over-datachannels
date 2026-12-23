@@ -67,6 +67,8 @@ jobs:
       - name: Check the discovery pages and live Echo calls
         run: |
           node browser-test/discovery.test.mjs
+          node browser-test/download.test.mjs
+          node browser-test/play.test.mjs
           node browser-test/discovery-bench.mjs chromium
       - name: Build Rust FFI cores for the Go rendezvous server
         run: for c in sctp dtls ice; do (cd crates/dc-$c-ffi && cargo build --release); done

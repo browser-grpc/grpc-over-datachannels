@@ -9,6 +9,7 @@
 // bundled from this repository's generated runtime files; a
 // dependency-free store-only zip writer packs it all up.
 
+import { asset } from "./download.mjs";
 import { generateFiles, describeFiles, buildPluginRequest, parsePluginResponse } from "./gen/generators.js";
 import { lessons, cancellation, handlers as lessonHandlers } from "./gen/tutorials.js";
 import { starterProjectFiles } from "./starters.mjs";
@@ -446,8 +447,7 @@ function makeZip(entries) {
 async function fetchRuntime(lang) {
   const out = [];
   for (const name of RUNTIME_FILES[lang]) {
-    const resp = await fetch("assets/runtime/" + lang + "/" + name);
-    if (!resp.ok) throw new Error("missing runtime asset " + lang + "/" + name);
+    const resp = await asset("assets/runtime/" + lang + "/" + name);
     out.push({ name: "runtime/" + lang + "/" + name, data: new Uint8Array(await resp.arrayBuffer()) });
   }
   return out;
@@ -743,8 +743,7 @@ async function buildBundle(langs, params = langParams()) {
   // The JS-family runtimes import ../wire_gen.js, which resolves to
   // runtime/wire_gen.js in the zip layout; bundle it once.
   if (langs.some((l) => (RUNTIME_FILES[l] || []).includes("codec.js"))) {
-    const resp = await fetch("assets/runtime/wire_gen.js");
-    if (!resp.ok) throw new Error("missing runtime asset wire_gen.js");
+    const resp = await asset("assets/runtime/wire_gen.js");
     entries.push({ name: "runtime/wire_gen.js", data: new Uint8Array(await resp.arrayBuffer()) });
   }
   window.__generatedVia = generatedVia;
@@ -787,11 +786,6 @@ for (const [id, name] of ACTIVE_LANGS.filter(([id]) => Object.hasOwn(commands, i
 function pairCommand(id, side) {
   const [program, ext] = commands[id];
   return [program, id === "js" ? "js/client.mjs" : id + "/examples/echo_" + side + "_stdio." + ext];
-}
-async function asset(path) {
-  const r = await fetch(path);
-  if (!r.ok) throw new Error("Cannot load " + path + ". Check the deployment and reload.");
-  return r;
 }
 function sourceZip(files, name) {
   const enc = new TextEncoder();
@@ -863,6 +857,14 @@ $("starter-kit").addEventListener("click", async () => {
   if (!lastSetBytes) return;
   const langs = selectedLangs();
   if (!langs.length) return;
+  try {
+    await downloadStarter(langs);
+  } catch (error) {
+    setStatus("Could not generate starter. " + error.message, "err");
+  }
+});
+
+async function downloadStarter(langs) {
   const { entries } = await buildBundle(langs);
   const enc = new TextEncoder();
   // Runnable starter projects for this schema (web/node/python/go),
@@ -880,7 +882,7 @@ $("starter-kit").addEventListener("click", async () => {
       if (!entry) continue;
       for (const rel of entry.examples) {
         if (!/server|client/i.test(rel)) continue;
-        const resp = await fetch("assets/corpus/" + lang + "/examples/" + rel);
+        const resp = await asset("assets/corpus/" + lang + "/examples/" + rel);
         if (resp.ok) {
           entries.push({
             name: "examples/" + lang + "/" + rel,
@@ -907,7 +909,7 @@ $("starter-kit").addEventListener("click", async () => {
   ];
   entries.push({ name: "RUN.md", data: enc.encode(runLines.join("\n")) });
   downloadZip(entries, "grpcdc-starter-kit.zip", "generated grpcdc-starter-kit.zip");
-});
+}
 
 // --- in-browser preview of the generated JS bundle -----------------
 // Imports the generated gen/js/*_pb.js modules right here in the
@@ -1941,12 +1943,12 @@ async function firstRun() {
     sources.set(stub.name, stub.content.replaceAll(
       "./" + pb.name.split("/").pop(), "./" + pb.name));
     for (const name of RUNTIME_FILES.js) {
-      const text = await (await fetch("assets/runtime/js/" + name)).text();
+      const text = await (await asset("assets/runtime/js/" + name)).text();
       sources.set(name, text);
     }
     // Generated message classes import the wire table as ../wire_gen.js.
     sources.set("wire_gen.js",
-      await (await fetch("assets/runtime/wire_gen.js")).text());
+      await (await asset("assets/runtime/wire_gen.js")).text());
     const imports = [
       'import { Channel, Server, StatusCode, StatusError, memoryDataChannelPair } from "./index.js";',
       'import { EchoClient, createEchoService } from "./' + stub.name + '";',

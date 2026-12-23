@@ -1,0 +1,5 @@
+syntax = "proto3";
+package chat;
+message Note { string text = 1; }
+message Receipt { bool delivered = 1; }
+service Peer { rpc Post(Note) returns (Receipt); }

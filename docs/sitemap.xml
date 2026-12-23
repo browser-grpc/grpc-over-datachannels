@@ -28,4 +28,8 @@
 <url><loc>https://browser-grpc.github.io/grpc-over-datachannels/examples/scala/</loc></url>
 <url><loc>https://browser-grpc.github.io/grpc-over-datachannels/examples/swift/</loc></url>
 <url><loc>https://browser-grpc.github.io/grpc-over-datachannels/examples/zig/</loc></url>
+<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/play/game/</loc></url>
+<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/play/chat/</loc></url>
+<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/play/files/</loc></url>
+<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/play/editor/</loc></url>
 </urlset>

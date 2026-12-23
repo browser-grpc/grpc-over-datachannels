@@ -1,3 +1,4 @@
+import {asset as fetchAsset} from "../download.mjs";
 // Standalone demos are assembled from shared source groups on demand.
 const kit=id=>document.getElementById("kit-"+id);
 const rtc="rtc cores";
@@ -23,11 +24,6 @@ const projects={
   kafka:["Kafka proxy",rust+" kafka","Requires a Kafka broker. See KAFKA.md for TLS, authentication and client examples.","cargo run --manifest-path apps/kafka-proxy/Cargo.toml -- --tcp 127.0.0.1:8090 --broker 127.0.0.1:9092"],
 };
 
-async function fetchAsset(path) {
-  const res=await fetch(path);
-  if (!res.ok) throw Error("Missing "+path+". Rebuild the web app.");
-  return res;
-}
 export async function unpack(id) {
   const res=await fetchAsset("assets/kits/"+id+".pack");
   const stream=res.body.pipeThrough(new DecompressionStream("gzip"));

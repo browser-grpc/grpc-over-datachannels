@@ -1,3 +1,4 @@
+import {asset} from "./download.mjs";
 // Project composition runs in the page. Templates are plain source files,
 // also used during preview, and user-supplied values stay in JSON.
 import {rpcMethods,jsonCodec} from "./assets/connect-web.js";
@@ -102,8 +103,7 @@ async function projectEntries(config,bytes,bundle) {
   const files=bundle.entries.filter(f=>!["manifest.json","README.md"].includes(f.name));
   const text=(name,source)=>files.push({name,data:encoder.encode(source)});
   const add=async(src,name=src)=>{
-    const response=await fetch(src);
-    if (!response.ok) throw Error("Missing project asset "+src+". Rebuild the web app.");
+    const response=await asset(src);
     files.push({name,data:new Uint8Array(await response.arrayBuffer())});
   };
   const browser=[c.client,c.server].includes("browser");

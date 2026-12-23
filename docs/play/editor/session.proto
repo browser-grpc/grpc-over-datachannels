@@ -1,0 +1,5 @@
+syntax = "proto3";
+package editor;
+message Edit { uint32 base = 1; string text = 2; }
+message Revision { bool accepted = 1; uint32 version = 2; string text = 3; }
+service Peer { rpc Publish(Edit) returns (Revision); }

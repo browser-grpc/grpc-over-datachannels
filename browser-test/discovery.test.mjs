@@ -21,7 +21,7 @@ try {
     return [...doc.querySelectorAll("loc")].map(el => el.textContent);
   }, await readFile(resolve(docs, "sitemap.xml"), "utf8"));
   assert.equal(paths.length,new Set(paths).size);
-  assert(paths.length >= 28 && paths.includes(site) && paths.includes(site+"app/"));
+  assert(paths.length >= 32 && paths.includes(site) && paths.includes(site+"app/"));
   assert.equal(paths.filter(x=>x.startsWith(site+"examples/")).length,16);
   const seen = new Set();
   const staticPage = await browser.newPage({javaScriptEnabled:false});
@@ -55,6 +55,10 @@ try {
         file=resolve(repo,target.pathname.split("/blob/main/")[1]);
       }
       if (file) await readFile(file);
+    }
+    if (url.startsWith(site+"play/")) {
+      assert(info.links.some(link=>link.endsWith(".zip")));
+      continue;
     }
     if (url === site+"app/" || url === site+"gallery.html") continue;
     assert(info.links.includes(base+"demo.mjs"),url);
