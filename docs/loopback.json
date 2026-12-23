@@ -1,0 +1,83 @@
+{
+  "date": "2026-12-23",
+  "platform": "linux arm64",
+  "engine": "chromium 156.0.8078.4",
+  "node": "v26.1.0",
+  "http": "HTTP/1.1 loopback",
+  "webrtc": "two peers in one tab",
+  "count": 50,
+  "rows": [
+    {
+      "protocol": "grpc-web",
+      "size": 32,
+      "request": 39,
+      "response": 66,
+      "p50": 1.8,
+      "p95": 2.3,
+      "callsPerSecond": 573
+    },
+    {
+      "protocol": "connect-http",
+      "size": 32,
+      "request": 34,
+      "response": 40,
+      "p50": 1.4,
+      "p95": 2.2,
+      "callsPerSecond": 689
+    },
+    {
+      "protocol": "grpc",
+      "size": 32,
+      "request": 102,
+      "response": 105,
+      "p50": 0.6,
+      "p95": 0.8,
+      "callsPerSecond": 1672
+    },
+    {
+      "protocol": "connect",
+      "size": 32,
+      "request": 116,
+      "response": 71,
+      "p50": 0.6,
+      "p95": 0.8,
+      "callsPerSecond": 1718
+    },
+    {
+      "protocol": "grpc-web",
+      "size": 4096,
+      "request": 4104,
+      "response": 4131,
+      "p50": 2.1,
+      "p95": 2.9,
+      "callsPerSecond": 466
+    },
+    {
+      "protocol": "connect-http",
+      "size": 4096,
+      "request": 4099,
+      "response": 4105,
+      "p50": 2.2,
+      "p95": 2.7,
+      "callsPerSecond": 448
+    },
+    {
+      "protocol": "grpc",
+      "size": 4096,
+      "request": 4167,
+      "response": 4170,
+      "p50": 1,
+      "p95": 1.2,
+      "callsPerSecond": 1010
+    },
+    {
+      "protocol": "connect",
+      "size": 4096,
+      "request": 4181,
+      "response": 4136,
+      "p50": 0.9,
+      "p95": 1.1,
+      "callsPerSecond": 1092
+    }
+  ]
+}

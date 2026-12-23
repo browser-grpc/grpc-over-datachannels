@@ -1,36 +1,26 @@
 // Test the actual generated pages, including a project prefix as on GitHub Pages.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import { extname, resolve, sep } from "node:path";
-import { launchBrowser, MIME, ROOT } from "./harness.mjs";
+import { serveSite } from "./discovery-server.mjs";
+import { resolve } from "node:path";
+import { launchBrowser, ROOT } from "./harness.mjs";
 
 const repo = resolve(process.env.DISCOVERY_EXPORT || ROOT);
-const docs = resolve(repo, "docs");
-const site = "https://browser-grpc.github.io/grpc-over-datachannels/";
-const prefix = new URL(site).pathname;
-const server = createServer(async (req,res) => {
-  try {
-    const path = new URL(req.url, site).pathname;
-    const file = resolve(docs, path.slice(prefix.length) + (path.endsWith("/") ? "index.html" : ""));
-    if (!path.startsWith(prefix) || !file.startsWith(docs + sep)) throw Error();
-    const bytes = await readFile(file);
-    res.writeHead(200, {"Content-Type": (MIME[extname(file)] || "application/octet-stream")}).end(bytes);
-  } catch { res.writeHead(404).end(); }
-});
-await new Promise(r => server.listen(0, "127.0.0.1", r));
-const base = "http://127.0.0.1:" + server.address().port + prefix;
+const {server,base,docs,site,prefix} = await serveSite(repo);
 let browser;
 try {
   browser = await launchBrowser(process.argv[2] || "chromium");
   const page = await browser.newPage({viewport:{width:375,height:812}});
+  page.on("pageerror",err=>console.error(err));
+  page.on("console",msg=>{if(msg.type()==="error")console.error(msg.text())});
   const paths = await page.evaluate(xml => {
     const doc = new DOMParser().parseFromString(xml, "application/xml");
     if (doc.querySelector("parsererror")) throw Error("invalid sitemap");
     return [...doc.querySelectorAll("loc")].map(el => el.textContent);
   }, await readFile(resolve(docs, "sitemap.xml"), "utf8"));
   assert.equal(paths.length,new Set(paths).size);
-  assert(paths.length >= 11 && paths.includes(site) && paths.includes(site+"app/"));
+  assert(paths.length >= 28 && paths.includes(site) && paths.includes(site+"app/"));
+  assert.equal(paths.filter(x=>x.startsWith(site+"examples/")).length,16);
   const seen = new Set();
   const staticPage = await browser.newPage({javaScriptEnabled:false});
   for (const url of paths) {
@@ -66,6 +56,11 @@ try {
     }
     if (url === site+"app/" || url === site+"gallery.html") continue;
     assert(info.links.includes(base+"demo.mjs"),url);
+    if (url.startsWith(site+"examples/")) {
+      const id = url.split("/").at(-2);
+      assert(info.links.includes(base+"app/#schema=echo&lang="+id),url);
+      assert((await staticPage.locator(".source").innerText()).length>100);
+    }
     await page.goto(base+url.slice(site.length));
     assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),url);
     await page.locator("#try button:enabled").waitFor();
@@ -93,6 +88,34 @@ try {
       console.log(transport,mode,"OK");
     }
   }
+  await page.goto(base+"compare/");
+  for (const transport of ["grpc-web","connect-http"]) {
+    await page.selectOption("#try select[name=protocol]", transport);
+    assert.equal(await page.locator("#try select[name=mode] option:disabled").count(),2);
+    for (const mode of ["unary","server"]) {
+      await page.selectOption("#try select[name=mode]", mode);
+      await page.click("#try button");
+      await page.waitForFunction(()=>!document.querySelector("#try fieldset").disabled);
+      const replies=(await page.locator("#try output").innerText()).split("\n").filter(x=>x.startsWith("←"));
+      assert.deepEqual(replies.map(x=>x.slice(1).trim()),mode==="unary"?["echo: hello"]:["hello #0","hello #1","hello #2"]);
+    }
+    console.log(transport,"OK");
+  }
+  await page.selectOption("#try select[name=protocol]", "connect");
+  await page.selectOption("#try select[name=mode]", "bidi");
+  const snippet=await page.locator("#snippet").textContent();
+  await page.setContent(snippet);
+  const frame=page.frameLocator("iframe");
+  await frame.locator("#try button:enabled").click({timeout:7000});
+  await frame.getByText("RPC complete").waitFor({timeout:15000});
+  assert.match(await frame.locator("output").innerText(),/echo: world/);
+  console.log("sandboxed embed OK");
+  await page.goto(base+"benchmarks/");
+  assert.equal(await page.locator("#sample tbody tr").count(),8);
+  await page.click("#measure");
+  await page.waitForFunction(()=>!document.querySelector("#measure").disabled);
+  assert.equal(await page.locator("#results tbody tr").count(),8);
+  console.log("in-tab benchmark OK");
 } finally {
   await browser?.close();
   server.close();

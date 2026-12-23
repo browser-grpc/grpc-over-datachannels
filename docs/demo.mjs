@@ -51,11 +51,44 @@ async function link(left, right) {
   return [outgoing, await incoming];
 }
 
-async function run(a, b) {
+const isHTTP = protocol => protocol === "grpc-web" || protocol === "connect-http";
+
+// Timeouts cover setup as well as the call. In particular, a failed ICE
+// negotiation must release both peers even if no channel ever opens.
+export async function withEcho(protocol, use, {measure, loopback=false, timeout=12000} = {}) {
+  let a, b, timer;
+  async function start() {
+    if (isHTTP(protocol)) {
+      const { httpEcho } = await import("./app/assets/discovery-http.js");
+      return use(httpEcho(protocol, measure, loopback));
+    }
+    a = new RTCPeerConnection({iceServers:[]});
+    b = new RTCPeerConnection({iceServers:[]});
+    return use(await peerClient(a, b, protocol, measure));
+  }
+  try {
+    const limit = new Promise((_, fail) => {
+      timer = setTimeout(() => fail(Error("RPC timed out")), timeout);
+    });
+    return await Promise.race([start(), limit]);
+  } finally {
+    clearTimeout(timer);
+    a?.close();
+    b?.close();
+  }
+}
+
+async function peerClient(a, b, protocol, measure) {
   const [left, right] = await link(a, b);
   left.binaryType = right.binaryType = "arraybuffer";
+  if (measure) {
+    for (const [dc, direction] of [[left,"request"],[right,"response"]]) {
+      const send = dc.send.bind(dc);
+      dc.send = bytes => { measure(direction, bytes.byteLength); send(bytes); };
+    }
+  }
   let channel;
-  if (form.protocol.value === "connect") {
+  if (protocol === "connect") {
     connectDuplexChannel(right, service, {creator: false});
     channel = connectDuplexChannel(left, service, {creator: true});
   } else {
@@ -64,7 +97,10 @@ async function run(a, b) {
     server.serve(right);
     channel = new Channel(left);
   }
-  const client = new EchoClient(channel);
+  return new EchoClient(channel);
+}
+
+async function run(client) {
   const message = form.message.value.trim() || "hello";
   const req = new EchoRequest({message, count: 3});
   const batch = [req, new EchoRequest({message: "world"})];
@@ -90,27 +126,67 @@ async function run(a, b) {
   return lines.join("\n");
 }
 
-form.addEventListener("submit", async e => {
+async function runDemo(e) {
   e.preventDefault();
   if (button.matches(":disabled")) return;
   form.querySelector("fieldset").disabled = true;
   status.textContent = "Connecting";
-  output.textContent = "Opening a local DataChannel…";
-  let timer, a, b;
+  const protocol = form.protocol.value;
+  output.textContent = isHTTP(protocol) ? "Calling the local Fetch handler…" : "Opening a local DataChannel…";
   try {
-    a = new RTCPeerConnection({iceServers: []});
-    b = new RTCPeerConnection({iceServers: []});
-    const timeout = new Promise((_, reject) => { timer = setTimeout(reject, 12000); });
-    output.textContent = await Promise.race([run(a,b), timeout]);
+    output.textContent = await withEcho(protocol, run);
     status.textContent = "RPC complete";
-  } catch {
+  } catch (error) {
+    console.error(error.message, error.stack);
     status.textContent = "Unavailable";
-    output.textContent = "Could not finish the WebRTC call. Try the in-memory Echo lesson in the generator.";
+    output.textContent = "Could not finish the call. Try the in-memory Echo lesson in the generator.";
   } finally {
-    clearTimeout(timer);
-    a?.close();
-    b?.close();
     form.querySelector("fieldset").disabled = false;
   }
+}
+
+const snippet = document.querySelector("#snippet");
+function configure() {
+  const http = isHTTP(form.protocol.value);
+  for (const option of form.mode.options) {
+    option.disabled = http && ["client","bidi"].includes(option.value);
+  }
+  if (form.mode.selectedOptions[0]?.disabled) form.mode.value = "server";
+  document.querySelector("#route").textContent = http
+    ? "Binary HTTP through a local Fetch handler. This browser client supports unary and server streaming."
+    : "Two peers in this tab. Real WebRTC, local signaling.";
+  if (snippet) {
+    document.querySelector("#copied").textContent = "";
+    document.querySelector("#copy").disabled = http;
+    const url = new URL("./embed/", import.meta.url);
+    url.search = new URLSearchParams({transport:form.protocol.value, mode:form.mode.value});
+    snippet.textContent = http ? "Select gRPC-DC or Connect mux to generate an embed." :
+      `<iframe title="grpc-dc Echo playground" src="${url.href.replaceAll("&","&amp;")}" width="100%" height="540" loading="lazy" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>`;
+  }
+}
+if (document.body.classList.contains("embed")) {
+  // Sandboxed embeds cannot submit forms. Keep the same controls without
+  // granting the embedding page any additional iframe permissions.
+  button.type = "button";
+  button.addEventListener("click", runDemo);
+  form.message.addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.isComposing) runDemo(e);
+  });
+  const params = new URLSearchParams(location.search);
+  for (const [key, select] of [["transport",form.protocol], ["mode",form.mode]]) {
+    if ([...select.options].some(o => o.value === params.get(key))) select.value = params.get(key);
+  }
+}
+document.querySelector("#copy")?.addEventListener("click", async () => {
+  const result = document.querySelector("#copied");
+  try {
+    await navigator.clipboard.writeText(snippet.textContent);
+    result.textContent = "Copied";
+  } catch {
+    result.textContent = "Select the HTML above to copy it manually.";
+  }
 });
+form.addEventListener("submit", runDemo);
+form.addEventListener("change", configure);
+configure();
 button.disabled = false;

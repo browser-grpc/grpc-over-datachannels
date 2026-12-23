@@ -2,7 +2,7 @@
 
 Generate clients and servers from your .proto schema. Send unary calls and streams in both directions over one WebRTC DataChannel. Compatible peers can communicate without a gRPC-Web proxy. A stock HTTP/2 gRPC service still needs a compatible endpoint or bridge.
 
-[Run a browser RPC](https://browser-grpc.github.io/grpc-over-datachannels/) · [Generate a project](https://browser-grpc.github.io/grpc-over-datachannels/app/) · [Quickstart](QUICKSTART.md) · [Choose a transport](https://browser-grpc.github.io/grpc-over-datachannels/grpc-web-alternative/)
+[Run a browser RPC](https://browser-grpc.github.io/grpc-over-datachannels/) · [Generate a project](https://browser-grpc.github.io/grpc-over-datachannels/app/) · [Quickstart](QUICKSTART.md) · [Compare transports](https://browser-grpc.github.io/grpc-over-datachannels/compare/) · [Browser benchmarks](https://browser-grpc.github.io/grpc-over-datachannels/benchmarks/)
 
 To try a browser client with Node.js 22 or newer, run this from the repository root.
 
@@ -176,7 +176,7 @@ table runs natively in every language above and in real browsers.
 
 This public export is v0.58.1. See [generated code rights](GENERATED-CODE-LICENSE.md) and [license](LICENSE).
 
-Exported from source commit `352d92fd6c4887eb2bb0be75daf7740c30c98c3b` by the project's
+Exported from source commit `608927097463f452708471b0c2c169e21b023e02` by the project's
 code generator. This tree contains no build system: each language
 directory carries its runtime, generated stubs, examples, and
 tests in that language's usual layout.

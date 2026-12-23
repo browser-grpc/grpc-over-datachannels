@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Go gRPC over WebRTC | grpc-dc</title><meta name="description" content="Handle EOF in the Go serving loop. Generate Go Echo bindings from a .proto file and try the same RPCs between two browser peers.">
+<link rel="canonical" href="https://browser-grpc.github.io/grpc-over-datachannels/examples/go/">
+<meta property="og:type" content="website"><meta property="og:site_name" content="grpc-dc">
+<meta property="og:title" content="Go gRPC over WebRTC | grpc-dc"><meta property="og:description" content="Handle EOF in the Go serving loop. Generate Go Echo bindings from a .proto file and try the same RPCs between two browser peers.">
+<meta property="og:url" content="https://browser-grpc.github.io/grpc-over-datachannels/examples/go/"><meta property="og:image" content="https://browser-grpc.github.io/grpc-over-datachannels/social-preview.png">
+<meta name="twitter:card" content="summary_large_image"><link rel="icon" href="../../favicon.ico">
+<link rel="stylesheet" href="../../site.css"><script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","about":{"name":"grpc-dc","url":"https://browser-grpc.github.io/grpc-over-datachannels/"},"description":"Handle EOF in the Go serving loop. Generate Go Echo bindings from a .proto file and try the same RPCs between two browser peers.","name":"Go gRPC over WebRTC","url":"https://browser-grpc.github.io/grpc-over-datachannels/examples/go/"}</script>
+<script type="module" src="../../demo.mjs"></script></head><body>
+<header><a class="brand" href="../.././"><img src="../../badger/honey-badger-128.png" alt="" width="42" height="42">grpc-dc</a><nav><a href="#guides">Guides</a><a href="../../compare/">Compare</a><a href="../../gallery.html">Languages</a><a href="https://github.com/browser-grpc/grpc-over-datachannels">GitHub ↗</a></nav></header><main><section class="hero"><div class="intro"><small>Go example</small><h1>Go gRPC over WebRTC</h1><p>Handle EOF in the Go serving loop. Generate Go Echo bindings from a .proto file and try the same RPCs between two browser peers.</p><div class="links"><a class="primary" href="../../app/#schema=echo&amp;lang=go">Open generator →</a><a href="../../app/lab.html">Two-tab lab ↗</a></div></div><form id="try"><div class="bar"><b>Echo playground</b><span class="state" role="status">Ready</span></div><fieldset><label>Transport<select name="protocol"><option value="grpc" selected>gRPC-DC</option><option value="connect">Connect mux</option></select></label><label>RPC mode<select name="mode"><option value="unary" selected>Unary</option><option value="server">Server stream</option><option value="client">Client stream</option><option value="bidi">Bidirectional</option></select></label><label class="message">Message<input name="message" value="hello" maxlength="80"></label><button disabled>Run RPC ▸</button></fieldset><output aria-live="polite">Run a call to see the messages.</output><p id="route">Two peers in this tab. Real WebRTC, local signaling.</p><noscript>Enable JavaScript to run the example.</noscript></form></section><figure aria-label="RPC path for the browser demo"><span>Browser client</span><i>⇄</i><span>WebRTC DataChannel</span><i>⇄</i><span>Echo server</span></figure><article><div><h2>Handle EOF in the Go serving loop</h2><p>The Go example registers EchoService and keeps the process alive while a reader dispatches frames. Follow OnEOF to see why the process can exit when its caller closes the pipe. Decide who owns cancellation when you embed the service in a longer-running program.</p></div><div><small>From the repository root</small><pre><code>docker build -f docker/go.Dockerfile -t grpc-dc-go .
+docker run --rm grpc-dc-go</code></pre><p>Run this from a clone of the public repository. Docker builds the toolchain and runs the language tests. The playground uses JavaScript and WebRTC. The source below shows the separate standard I/O example.</p><a href="https://github.com/browser-grpc/grpc-over-datachannels/blob/main/go/examples/echo_server_stdio/main.go">View source ↗</a></div></article><section class="extra"><h2>Generate the bindings</h2><p>Use Node.js and protoc from the repository root. The browser generator opens the same Echo schema with this language selected.</p><pre><code>mkdir -p out
+protoc -I proto --plugin=protoc-gen-grpc-dc-go=bin/protoc-gen-grpc-dc-go --grpc-dc-go_out=out proto/echo.proto</code></pre><h2>Server source</h2><p><a href="https://github.com/browser-grpc/grpc-over-datachannels/blob/main/go/examples/echo_server_stdio/main.go">go/examples/echo_server_stdio/main.go</a> · <a href="../../gallery.html#go">Language gallery</a></p><pre class="source"><code>// Interop harness: the Go echo server over stdio. Other languages'
+// tests spawn this binary and drive it with their client, proving the
+// runtimes interoperate on the same frames.
+package main
+
+import (
+	&quot;os&quot;
+
+	grpcdc &quot;github.com/browser-grpc/grpc-over-datachannels/go&quot;
+	echo &quot;github.com/browser-grpc/grpc-over-datachannels/go/examples&quot;
+)
+
+func main() {
+	transport := echo.NewStdioTransport(os.Stdout, os.Stdin)
+	// Exit when the driver closes our stdin (e.g. the oracle bridge
+	// was killed): a stdio harness must not outlive its driver.
+	transport.OnEOF = func() { os.Exit(0) }
+	server := grpcdc.NewServer()
+	echo.RegisterEchoServer(server, echo.EchoService{})
+	server.ServeTransport(transport)
+	select {} // serve until stdin EOF or killed by the test driver
+}
+</code></pre></section><section id="guides"><h2>Developer guides</h2><div class="cards"><a class="card" href="../../grpc-in-browser/"><small>Browser to Node</small><strong>How to call gRPC from a browser</strong></a>
+<a class="card" href="../../grpc-web-alternative/"><small>Transport choice</small><strong>When to use a gRPC-Web alternative</strong></a>
+<a class="card" href="../../grpc-bidirectional-streaming/"><small>Two-way streaming</small><strong>Bidirectional gRPC streaming in a browser</strong></a>
+<a class="card" href="../../grpc-vs-connectrpc/"><small>Protocol comparison</small><strong>gRPC vs ConnectRPC in the browser</strong></a>
+<a class="card" href="../../grpc-over-webrtc/"><small>Network path</small><strong>How gRPC over WebRTC works</strong></a>
+<a class="card" href="../../online-protoc-generator/"><small>Code generation</small><strong>Online protoc generator for gRPC</strong></a>
+<a class="card" href="../../browser-grpc-server/"><small>Browser server</small><strong>Run a gRPC server in a browser tab</strong></a>
+<a class="card" href="../../compare/"><small>Transport comparison</small><strong>gRPC-Web, ConnectRPC or grpc-dc?</strong></a>
+<a class="card" href="../../benchmarks/"><small>Performance lab</small><strong>Benchmark browser RPC transports</strong></a></div><h2>Examples by language</h2><div class="languages"><a href="../../examples/c/">C example</a><a href="../../examples/cpp/">C++ example</a><a href="../../examples/csharp/">C# example</a><a href="../../examples/dart/">Dart example</a><a href="../../examples/go/">Go example</a><a href="../../examples/java/">Java example</a><a href="../../examples/js/">JavaScript example</a><a href="../../examples/kotlin/">Kotlin example</a><a href="../../examples/lua/">Lua example</a><a href="../../examples/php/">PHP example</a><a href="../../examples/python/">Python example</a><a href="../../examples/ruby/">Ruby example</a><a href="../../examples/rust/">Rust example</a><a href="../../examples/scala/">Scala example</a><a href="../../examples/swift/">Swift example</a><a href="../../examples/zig/">Zig example</a></div></section></main><footer><span>grpc-dc · v0.58.1</span><a href="https://github.com/browser-grpc/grpc-over-datachannels/blob/main/QUICKSTART.md">Quickstart</a><a href="https://github.com/browser-grpc/grpc-over-datachannels/releases">Downloads</a><a href="../../gallery.html">16 languages</a></footer></body></html>

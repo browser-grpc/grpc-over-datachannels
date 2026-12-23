@@ -14,6 +14,7 @@
 <p>The same Echo service — unary, server-streaming, client-streaming, and bidi — per language over the generated runtime. Anchors: <a href="#c">C</a> · <a href="#cpp">C++</a> · <a href="#csharp">C#</a> · <a href="#dart">Dart</a> · <a href="#go">Go</a> · <a href="#java">Java</a> · <a href="#js">JavaScript</a> · <a href="#kotlin">Kotlin</a> · <a href="#lua">Lua</a> · <a href="#php">PHP</a> · <a href="#python">Python</a> · <a href="#ruby">Ruby</a> · <a href="#rust">Rust</a> · <a href="#scala">Scala</a> · <a href="#swift">Swift</a> · <a href="#zig">Zig</a>.</p>
 <section id="c">
 <h2>C</h2>
+<a href="examples/c/">Run the C example</a>
 <pre><code>/* Interop harness: the C echo server over stdio. Stdout carries
    frames; diagnostics go to stderr. */
 #include &lt;stdio.h&gt;
@@ -58,6 +59,7 @@ error_case=INVALID-ARGUMENT: asked to fail
 </section>
 <section id="cpp">
 <h2>C++</h2>
+<a href="examples/cpp/">Run the C++ example</a>
 <pre><code>// Interop harness: the dynamic (descriptor-driven) C++ echo server
 // over stdio. Loads fixtures/echo_descriptor_set.bin at runtime —
 // no generated stubs involved. Used by the oracle tests.
@@ -129,6 +131,7 @@ error_case=INVALID-ARGUMENT: asked to fail
 </section>
 <section id="csharp">
 <h2>C#</h2>
+<a href="examples/csharp/">Run the C# example</a>
 <p><em>No stdio server example in the corpus.</em></p>
 <p>Test suite in Docker:</p>
 <pre><code>docker build -f docker/csharp.Dockerfile -t grpc-dc-csharp .
@@ -145,6 +148,7 @@ error_case=INVALID-ARGUMENT: asked to fail
 </section>
 <section id="dart">
 <h2>Dart</h2>
+<a href="examples/dart/">Run the Dart example</a>
 <p><em>No stdio server example in the corpus.</em></p>
 <p>Test suite in Docker:</p>
 <pre><code>docker build -f docker/dart.Dockerfile -t grpc-dc-dart .
@@ -161,6 +165,7 @@ error_case=INVALID-ARGUMENT: asked to fail
 </section>
 <section id="go">
 <h2>Go</h2>
+<a href="examples/go/">Run the Go example</a>
 <p><em>No stdio server example in the corpus.</em></p>
 <p>Test suite in Docker:</p>
 <pre><code>docker build -f docker/go.Dockerfile -t grpc-dc-go .
@@ -177,6 +182,7 @@ deadline=4
 </section>
 <section id="java">
 <h2>Java</h2>
+<a href="examples/java/">Run the Java example</a>
 <pre><code>package echo;
 
 import grpcdc.Dynamic;
@@ -238,6 +244,7 @@ error_case=INVALID-ARGUMENT: asked to fail
 </section>
 <section id="js">
 <h2>JavaScript</h2>
+<a href="examples/js/">Run the JavaScript example</a>
 <pre><code>// Interop harness: the dynamic (descriptor-driven) JS echo server
 // over stdio. Loads fixtures/echo_descriptor_set.bin at runtime —
 // no generated stubs involved. Used by the oracle tests.
@@ -266,6 +273,7 @@ docker run --rm grpc-dc-js</code></pre>
 </section>
 <section id="kotlin">
 <h2>Kotlin</h2>
+<a href="examples/kotlin/">Run the Kotlin example</a>
 <p><em>No stdio server example in the corpus.</em></p>
 <p>Test suite in Docker:</p>
 <pre><code>docker build -f docker/kotlin.Dockerfile -t grpc-dc-kotlin .
@@ -282,6 +290,7 @@ error_case=INVALID-ARGUMENT: asked to fail
 </section>
 <section id="lua">
 <h2>Lua</h2>
+<a href="examples/lua/">Run the Lua example</a>
 <pre><code>local scriptDir = arg[0]:match("^(.*)/lua/examples/[^/]+$") or "."
 package.path = scriptDir .. "/lua/?.lua;" .. package.path
 
@@ -348,6 +357,7 @@ error_case=INVALID-ARGUMENT: asked to fail
 </section>
 <section id="php">
 <h2>PHP</h2>
+<a href="examples/php/">Run the PHP example</a>
 <pre><code>&lt;?php
 // Interop harness: the dynamic (descriptor-driven) PHP echo
 // server over stdio. Loads fixtures/echo_descriptor_set.bin at
@@ -383,6 +393,7 @@ error_case=INVALID-ARGUMENT: asked to fail
 </section>
 <section id="python">
 <h2>Python</h2>
+<a href="examples/python/">Run the Python example</a>
 <pre><code># Interop harness: the dynamic (descriptor-driven) Python echo
 # server over stdio. Loads fixtures/echo_descriptor_set.bin at
 # runtime — no generated stubs involved. Used by the oracle tests.
@@ -429,6 +440,7 @@ error_case=INVALID-ARGUMENT: asked to fail
 </section>
 <section id="ruby">
 <h2>Ruby</h2>
+<a href="examples/ruby/">Run the Ruby example</a>
 <pre><code># Interop harness: the dynamic (descriptor-driven) Ruby echo
 # server over stdio. Loads fixtures/echo_descriptor_set.bin at
 # runtime — no generated stubs involved. Used by the oracle tests.
@@ -465,6 +477,7 @@ error_case=INVALID-ARGUMENT: asked to fail
 </section>
 <section id="rust">
 <h2>Rust</h2>
+<a href="examples/rust/">Run the Rust example</a>
 <pre><code>//! Interop harness: the Rust echo server over stdio.
 //!
 //! JS tests spawn this binary and drive it with the JavaScript client,
@@ -611,6 +624,7 @@ deadline=4
 </section>
 <section id="scala">
 <h2>Scala</h2>
+<a href="examples/scala/">Run the Scala example</a>
 <p><em>No stdio server example in the corpus.</em></p>
 <p>Test suite in Docker:</p>
 <pre><code>docker build -f docker/scala.Dockerfile -t grpc-dc-scala .
@@ -627,6 +641,7 @@ error_case=INVALID-ARGUMENT: asked to fail
 </section>
 <section id="swift">
 <h2>Swift</h2>
+<a href="examples/swift/">Run the Swift example</a>
 <p><em>No stdio server example in the corpus.</em></p>
 <p>Test suite in Docker:</p>
 <pre><code>docker build -f docker/swift.Dockerfile -t grpc-dc-swift .
@@ -643,6 +658,7 @@ error_case=INVALID-ARGUMENT: asked to fail
 </section>
 <section id="zig">
 <h2>Zig</h2>
+<a href="examples/zig/">Run the Zig example</a>
 <pre><code>const std = @import("std");
 const grpcdc = @import("grpcdc");
 const examples = @import("examples");

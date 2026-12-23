@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rust gRPC over WebRTC | grpc-dc</title><meta name="description" content="Share a Rust service across calls. Generate Rust Echo bindings from a .proto file and try the same RPCs between two browser peers.">
+<link rel="canonical" href="https://browser-grpc.github.io/grpc-over-datachannels/examples/rust/">
+<meta property="og:type" content="website"><meta property="og:site_name" content="grpc-dc">
+<meta property="og:title" content="Rust gRPC over WebRTC | grpc-dc"><meta property="og:description" content="Share a Rust service across calls. Generate Rust Echo bindings from a .proto file and try the same RPCs between two browser peers.">
+<meta property="og:url" content="https://browser-grpc.github.io/grpc-over-datachannels/examples/rust/"><meta property="og:image" content="https://browser-grpc.github.io/grpc-over-datachannels/social-preview.png">
+<meta name="twitter:card" content="summary_large_image"><link rel="icon" href="../../favicon.ico">
+<link rel="stylesheet" href="../../site.css"><script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","about":{"name":"grpc-dc","url":"https://browser-grpc.github.io/grpc-over-datachannels/"},"description":"Share a Rust service across calls. Generate Rust Echo bindings from a .proto file and try the same RPCs between two browser peers.","name":"Rust gRPC over WebRTC","url":"https://browser-grpc.github.io/grpc-over-datachannels/examples/rust/"}</script>
+<script type="module" src="../../demo.mjs"></script></head><body>
+<header><a class="brand" href="../.././"><img src="../../badger/honey-badger-128.png" alt="" width="42" height="42">grpc-dc</a><nav><a href="#guides">Guides</a><a href="../../compare/">Compare</a><a href="../../gallery.html">Languages</a><a href="https://github.com/browser-grpc/grpc-over-datachannels">GitHub ↗</a></nav></header><main><section class="hero"><div class="intro"><small>Rust example</small><h1>Rust gRPC over WebRTC</h1><p>Share a Rust service across calls. Generate Rust Echo bindings from a .proto file and try the same RPCs between two browser peers.</p><div class="links"><a class="primary" href="../../app/#schema=echo&amp;lang=rust">Open generator →</a><a href="../../app/lab.html">Two-tab lab ↗</a></div></div><form id="try"><div class="bar"><b>Echo playground</b><span class="state" role="status">Ready</span></div><fieldset><label>Transport<select name="protocol"><option value="grpc" selected>gRPC-DC</option><option value="connect">Connect mux</option></select></label><label>RPC mode<select name="mode"><option value="unary" selected>Unary</option><option value="server">Server stream</option><option value="client">Client stream</option><option value="bidi">Bidirectional</option></select></label><label class="message">Message<input name="message" value="hello" maxlength="80"></label><button disabled>Run RPC ▸</button></fieldset><output aria-live="polite">Run a call to see the messages.</output><p id="route">Two peers in this tab. Real WebRTC, local signaling.</p><noscript>Enable JavaScript to run the example.</noscript></form></section><figure aria-label="RPC path for the browser demo"><span>Browser client</span><i>⇄</i><span>WebRTC DataChannel</span><i>⇄</i><span>Echo server</span></figure><article><div><h2>Share a Rust service across calls</h2><p>The Rust example implements the Echo trait, wraps the service in Arc and awaits Server::serve. Compare the unary return value with the server_stream implementation. Inspect how each handler owns its request and reports a status.</p></div><div><small>From the repository root</small><pre><code>cd rust &amp;&amp; cargo test --locked --test echo_e2e</code></pre><p>Run this from a clone of the public repository. The playground uses JavaScript and WebRTC. The source below shows the separate standard I/O example.</p><a href="https://github.com/browser-grpc/grpc-over-datachannels/blob/main/rust/examples/echo_server_stdio.rs">View source ↗</a></div></article><section class="extra"><h2>Generate the bindings</h2><p>Use Node.js and protoc from the repository root. The browser generator opens the same Echo schema with this language selected.</p><pre><code>mkdir -p out
+protoc -I proto --plugin=protoc-gen-grpc-dc-rust=bin/protoc-gen-grpc-dc-rust --grpc-dc-rust_out=out proto/echo.proto</code></pre><h2>Server source</h2><p><a href="https://github.com/browser-grpc/grpc-over-datachannels/blob/main/rust/examples/echo_server_stdio.rs">rust/examples/echo_server_stdio.rs</a> · <a href="../../gallery.html#rust">Language gallery</a></p><pre class="source"><code>//! Interop harness: the Rust echo server over stdio.
+//!
+//! JS tests spawn this binary and drive it with the JavaScript client,
+//! proving the two runtimes interoperate on the same frames. The 4-byte
+//! length prefix exists only to frame messages on a byte stream (stdio);
+//! each framed unit is exactly one DataChannel message (one grpc-dc
+//! frame). Run via: `cargo run --example echo_server_stdio`
+
+#[path = &quot;../gen/echo_pb.rs&quot;]
+mod pb;
+
+#[path = &quot;echo_demo/pb_message_impl.rs&quot;]
+mod pb_message_impl;
+
+#[path = &quot;../gen/echo_grpc_dc.rs&quot;]
+mod stub;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures_util::{StreamExt, TryStreamExt};
+use grpc_dc::{CallCtx, DcTransport, RequestStream, ResponseStream, Server, Status};
+use std::sync::Arc;
+use stub::{echo_service, Echo};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+struct StdioDc {
+    tx: tokio::sync::Mutex&lt;tokio::io::Stdout&gt;,
+    rx: tokio::sync::Mutex&lt;tokio::io::Stdin&gt;,
+}
+
+#[async_trait]
+impl DcTransport for StdioDc {
+    async fn send(&amp;self, msg: Bytes) -&gt; Result&lt;(), Status&gt; {
+        let mut tx = self.tx.lock().await;
+        tx.write_u32(msg.len() as u32)
+            .await
+            .map_err(|e| Status::unavailable(format!(&quot;stdio write: {e}&quot;)))?;
+        tx.write_all(&amp;msg)
+            .await
+            .map_err(|e| Status::unavailable(format!(&quot;stdio write: {e}&quot;)))?;
+        tx.flush()
+            .await
+            .map_err(|e| Status::unavailable(format!(&quot;stdio write: {e}&quot;)))?;
+        Ok(())
+    }
+
+    async fn next(&amp;self) -&gt; Option&lt;Result&lt;Bytes, Status&gt;&gt; {
+        let mut rx = self.rx.lock().await;
+        let len = match rx.read_u32().await {
+            Ok(n) =&gt; n as usize,
+            Err(_) =&gt; return None,
+        };
+        let mut buf = vec![0u8; len];
+        match rx.read_exact(&amp;mut buf).await {
+            Ok(_) =&gt; Some(Ok(Bytes::from(buf))),
+            Err(e) =&gt; Some(Err(Status::unavailable(format!(&quot;stdio read: {e}&quot;)))),
+        }
+    }
+}
+
+struct EchoService;
+
+#[async_trait]
+impl Echo for EchoService {
+    async fn unary(&amp;self, req: pb::EchoRequest, ctx: CallCtx) -&gt; Result&lt;pb::EchoResponse, Status&gt; {
+        if req.delay_ms &gt; 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(req.delay_ms as u64)).await;
+        }
+        if req.message == &quot;fail&quot; {
+            return Err(Status::invalid_argument(&quot;asked to fail&quot;));
+        }
+        let suffix =
+            ctx.metadata.get(&quot;x-echo&quot;).map(|v| format!(&quot; [{v}]&quot;)).unwrap_or_default();
+        Ok(pb::EchoResponse { message: format!(&quot;echo: {}{}&quot;, req.message, suffix), index: 0, ..Default::default() })
+    }
+
+    async fn server_stream(
+        &amp;self,
+        req: pb::EchoRequest,
+        _ctx: CallCtx,
+    ) -&gt; Result&lt;ResponseStream&lt;pb::EchoResponse&gt;, Status&gt; {
+        if req.message == &quot;fail&quot; {
+            return Err(Status::invalid_argument(&quot;asked to fail&quot;));
+        }
+        let responses = (0..req.count.max(0))
+            .map(move |i| Ok(pb::EchoResponse { message: req.message.clone(), index: i, ..Default::default() }));
+        Ok(Box::pin(futures_util::stream::iter(responses)))
+    }
+
+    async fn client_stream(
+        &amp;self,
+        reqs: RequestStream&lt;pb::EchoRequest&gt;,
+        _ctx: CallCtx,
+    ) -&gt; Result&lt;pb::EchoResponse, Status&gt; {
+        let parts: Vec&lt;String&gt; = reqs.map_ok(|r| r.message).try_collect().await?;
+        Ok(pb::EchoResponse { message: parts.join(&quot;+&quot;), index: parts.len() as i32, ..Default::default() })
+    }
+
+    async fn bidi(
+        &amp;self,
+        reqs: RequestStream&lt;pb::EchoRequest&gt;,
+        _ctx: CallCtx,
+    ) -&gt; Result&lt;ResponseStream&lt;pb::EchoResponse&gt;, Status&gt; {
+        let stream =
+            futures_util::stream::unfold((reqs, 0i32), |(mut reqs, mut index)| async move {
+                match reqs.next().await {
+                    Some(Ok(req)) if req.message == &quot;fail&quot; =&gt; {
+                        Some((Err(Status::invalid_argument(&quot;asked to fail&quot;)), (reqs, index)))
+                    }
+                    Some(Ok(req)) =&gt; {
+                        let resp = pb::EchoResponse { message: req.message, index, ..Default::default() };
+                        index += 1;
+                        Some((Ok(resp), (reqs, index)))
+                    }
+                    Some(Err(e)) =&gt; Some((Err(e), (reqs, index))),
+                    None =&gt; None,
+                }
+            });
+        Ok(Box::pin(stream))
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let transport: Arc&lt;dyn DcTransport&gt; = Arc::new(StdioDc {
+        tx: tokio::sync::Mutex::new(tokio::io::stdout()),
+        rx: tokio::sync::Mutex::new(tokio::io::stdin()),
+    });
+    Server::serve(transport, vec![echo_service(Arc::new(EchoService))]).await;
+}
+</code></pre></section><section id="guides"><h2>Developer guides</h2><div class="cards"><a class="card" href="../../grpc-in-browser/"><small>Browser to Node</small><strong>How to call gRPC from a browser</strong></a>
+<a class="card" href="../../grpc-web-alternative/"><small>Transport choice</small><strong>When to use a gRPC-Web alternative</strong></a>
+<a class="card" href="../../grpc-bidirectional-streaming/"><small>Two-way streaming</small><strong>Bidirectional gRPC streaming in a browser</strong></a>
+<a class="card" href="../../grpc-vs-connectrpc/"><small>Protocol comparison</small><strong>gRPC vs ConnectRPC in the browser</strong></a>
+<a class="card" href="../../grpc-over-webrtc/"><small>Network path</small><strong>How gRPC over WebRTC works</strong></a>
+<a class="card" href="../../online-protoc-generator/"><small>Code generation</small><strong>Online protoc generator for gRPC</strong></a>
+<a class="card" href="../../browser-grpc-server/"><small>Browser server</small><strong>Run a gRPC server in a browser tab</strong></a>
+<a class="card" href="../../compare/"><small>Transport comparison</small><strong>gRPC-Web, ConnectRPC or grpc-dc?</strong></a>
+<a class="card" href="../../benchmarks/"><small>Performance lab</small><strong>Benchmark browser RPC transports</strong></a></div><h2>Examples by language</h2><div class="languages"><a href="../../examples/c/">C example</a><a href="../../examples/cpp/">C++ example</a><a href="../../examples/csharp/">C# example</a><a href="../../examples/dart/">Dart example</a><a href="../../examples/go/">Go example</a><a href="../../examples/java/">Java example</a><a href="../../examples/js/">JavaScript example</a><a href="../../examples/kotlin/">Kotlin example</a><a href="../../examples/lua/">Lua example</a><a href="../../examples/php/">PHP example</a><a href="../../examples/python/">Python example</a><a href="../../examples/ruby/">Ruby example</a><a href="../../examples/rust/">Rust example</a><a href="../../examples/scala/">Scala example</a><a href="../../examples/swift/">Swift example</a><a href="../../examples/zig/">Zig example</a></div></section></main><footer><span>grpc-dc · v0.58.1</span><a href="https://github.com/browser-grpc/grpc-over-datachannels/blob/main/QUICKSTART.md">Quickstart</a><a href="https://github.com/browser-grpc/grpc-over-datachannels/releases">Downloads</a><a href="../../gallery.html">16 languages</a></footer></body></html>
