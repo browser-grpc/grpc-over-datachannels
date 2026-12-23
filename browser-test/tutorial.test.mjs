@@ -5,11 +5,18 @@ import { checkPeerLab } from "./peer-lab.mjs";
 import { checkKits } from "./pair-kits.mjs";
 import { installDownload } from "./install-download.mjs";
 import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../docs/app/", import.meta.url));
+const catalog = JSON.parse(await readFile(resolve(root, "assets/downloads.json"), "utf8"));
+for (const [name, digest] of Object.entries(catalog)) {
+  const bytes = await readFile(resolve(root, name));
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), digest, name);
+}
+console.log("Verified", Object.keys(catalog).length, "download assets on", process.platform);
 const http = createServer(async (req, res) => {
   const file = resolve(root, "." + (req.url === "/" ? "/index.html" : req.url.split("?")[0]));
   if (!file.startsWith(root + (root.endsWith(sep) ? "" : sep))) return res.writeHead(403).end();

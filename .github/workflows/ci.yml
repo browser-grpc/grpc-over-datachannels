@@ -9,6 +9,7 @@ on:
 jobs:
   download:
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}

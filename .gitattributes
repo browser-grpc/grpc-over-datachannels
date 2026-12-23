@@ -1,0 +1,2 @@
+# Preserve SHA-256 checksums on every checkout.
+/docs/app/** -text
