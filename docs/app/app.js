@@ -749,7 +749,7 @@ async function buildBundle(langs, params = langParams()) {
   }
   window.__generatedVia = generatedVia;
   renderResults(generated);
-  previewJsBundle(generated);
+  previewJsBundle(entries);
   entries.push({ name: "README.md", data: enc.encode(zipReadme(langs)) });
   const bases = names.map((n) => n.split("/").pop().replace(/\.proto$/, ""));
   const messageBases = bases.filter((b, i) => /\b(message|enum)\s/.test(files.get(names[i])));
@@ -842,10 +842,17 @@ $("generate").addEventListener("click", async () => {
   if (!lastSetBytes) return;
   const langs = selectedLangs();
   if (!langs.length) return;
-  const { entries, missing } = await buildBundle(langs);
-  downloadZip(entries, "grpcdc-stubs.zip", "generated grpcdc-stubs.zip");
-  if (missing.length) {
-    setStatus("generated grpcdc-stubs.zip (" + entries.length + " files); missing: " + missing.join(", "), "err");
+  $("generate").disabled = true;
+  try {
+    const { entries, missing } = await buildBundle(langs);
+    downloadZip(entries, "grpcdc-stubs.zip", "generated grpcdc-stubs.zip");
+    if (missing.length) {
+      setStatus("generated grpcdc-stubs.zip (" + entries.length + " files); missing: " + missing.join(", "), "err");
+    }
+  } catch (error) {
+    setStatus("Could not generate ZIP. " + error.message, "err");
+  } finally {
+    $("generate").disabled = !lastSetBytes;
   }
 });
 
@@ -908,10 +915,10 @@ $("starter-kit").addEventListener("click", async () => {
 // every exported message class: a default instance must survive an
 // encode/decode/encode round-trip byte-identically. Proves the
 // downloaded bundle loads and runs as-is, before unzipping.
-async function previewJsBundle(generated) {
+async function previewJsBundle(entries) {
   const box = $("preview");
   if (!box) return;
-  const jsEntries = generated.filter((e) => e.name.startsWith("gen/js/") && e.name.endsWith(".js"));
+  const jsEntries = entries.filter((e) => e.name.startsWith("gen/js/") && e.name.endsWith(".js"));
   const pbEntries = jsEntries.filter((e) => e.name.endsWith("_pb.js"));
   if (!pbEntries.length) {
     box.textContent = "(no JavaScript message bundle in this generation)";
@@ -932,10 +939,14 @@ async function previewJsBundle(generated) {
     const target = urls.get(spec.split("/").pop());
     return target ? a + target + q : m;
   });
+  // Use the exact runtime bytes in the ZIP. Refetching everything here
+  // raced with navigation as soon as a user saved the archive.
   for (const name of runtimeOrder) {
-    const resp = await fetch(name === "wire_gen.js" ? "assets/runtime/wire_gen.js" : "assets/runtime/js/" + name);
-    if (resp.ok) {
-      urls.set(name, URL.createObjectURL(new Blob([repoint(await resp.text())], { type: "text/javascript" })));
+    const path = name === "wire_gen.js" ? "runtime/wire_gen.js" : "runtime/js/" + name;
+    const entry = entries.find(e => e.name === path);
+    if (entry) {
+      const source = repoint(dec.decode(entry.data));
+      urls.set(name, URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
     }
   }
   const lines = [];

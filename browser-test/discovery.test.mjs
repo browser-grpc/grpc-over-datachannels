@@ -11,8 +11,10 @@ let browser;
 try {
   browser = await launchBrowser(process.argv[2] || "chromium");
   const page = await browser.newPage({viewport:{width:375,height:812}});
-  page.on("pageerror",err=>console.error(err));
+  const pageErrors = [];
+  page.on("pageerror",err=>pageErrors.push(err.message));
   page.on("console",msg=>{if(msg.type()==="error")console.error(msg.text())});
+  assert.equal(await readFile(resolve(docs, ".nojekyll"),"utf8"),"");
   const paths = await page.evaluate(xml => {
     const doc = new DOMParser().parseFromString(xml, "application/xml");
     if (doc.querySelector("parsererror")) throw Error("invalid sitemap");
@@ -116,6 +118,38 @@ try {
   await page.waitForFunction(()=>!document.querySelector("#measure").disabled);
   assert.equal(await page.locator("#results tbody tr").count(),8);
   console.log("in-tab benchmark OK");
+
+  // Exercise the actual links and downloads. GitHub Pages must serve files
+  // beginning with underscores, which a default Jekyll build would omit.
+  for (const url of paths.filter(u => u.startsWith(site+"examples/"))) {
+    const lang = url.split("/").at(-2);
+    await page.goto(base+url.slice(site.length));
+    await page.locator("a.primary").click();
+    await page.waitForFunction(id => {
+      const choice = document.querySelectorAll("#langs input[data-lang]:checked");
+      return choice.length === 1 && choice[0].dataset.lang === id &&
+        document.querySelector("#editor").value.includes("service Echo") &&
+        !document.querySelector("#generate").disabled;
+    }, lang);
+    if (lang === "python") {
+      await page.route("**/runtime/python/__init__.py", route=>route.fulfill({status:404}), {times:1});
+      await page.click("#generate");
+      await page.locator("#status.err").filter({hasText:"python/__init__.py"}).waitFor();
+    }
+    const [zip] = await Promise.all([page.waitForEvent("download"), page.click("#generate")]);
+    if (lang === "js") {
+      await page.waitForFunction(()=>window.__jsPreview?.ok);
+      const requests = await page.evaluate(()=>performance.getEntriesByType("resource")
+        .filter(e=>e.name.endsWith("/runtime/js/codec.js")).length);
+      assert.equal(requests,1,"preview should use the bundled runtime");
+    }
+    assert.equal(zip.suggestedFilename(), "grpcdc-stubs.zip");
+    assert.equal(await zip.failure(), null);
+    assert.match(await page.locator("#status").innerText(),/^generated grpcdc-stubs.zip \(\d+ files\)$/);
+    await zip.delete();
+  }
+  assert.deepEqual(pageErrors,[]);
+  console.log("16 language downloads and missing asset recovery OK");
 } finally {
   await browser?.close();
   server.close();
