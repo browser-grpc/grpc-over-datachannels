@@ -1,4 +1,6 @@
-# browser-grpc
+# grpc-dc · Browser and native gRPC over WebRTC
+
+[Run Echo](https://browser-grpc.github.io/grpc-over-datachannels/) · [Generate code](https://browser-grpc.github.io/grpc-over-datachannels/app/)
 
 <p align="center"><img src="https://browser-grpc.github.io/grpc-over-datachannels/badger/honey-badger-256.png" width="160" alt="Honey badger mascot — browser-grpc"></p>
 

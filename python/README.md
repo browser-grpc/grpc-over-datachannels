@@ -1,4 +1,6 @@
-# Python — grpc-dc runtime
+# grpc-dc for Python
+
+Install with `pip install grpc-dc`. [Project home](https://browser-grpc.github.io/grpc-over-datachannels/) · [Guide](https://browser-grpc.github.io/grpc-over-datachannels/examples/python/) · [Generate bindings](https://browser-grpc.github.io/grpc-over-datachannels/app/)
 
 Start here if you are new to the project. The runtime in
 this directory is generated, dependency-free, and speaks

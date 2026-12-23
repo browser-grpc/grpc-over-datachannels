@@ -64,6 +64,8 @@ jobs:
       - name: Install browsers
         working-directory: browser-test
         run: npx playwright install --with-deps chromium firefox webkit
+      - name: Check the discovery pages and live Echo calls
+        run: node browser-test/discovery.test.mjs
       - name: Build Rust FFI cores for the Go rendezvous server
         run: for c in sctp dtls ice; do (cd crates/dc-$c-ffi && cargo build --release); done
       - name: Build Rust peer for browser suites

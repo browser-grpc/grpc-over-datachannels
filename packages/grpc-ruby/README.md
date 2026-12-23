@@ -1,4 +1,6 @@
-# grpc-dc (Ruby)
+# grpc-dc for Ruby
+
+Install with `gem install grpc-dc`. [Project home](https://browser-grpc.github.io/grpc-over-datachannels/) · [Guide](https://browser-grpc.github.io/grpc-over-datachannels/grpc-over-webrtc/) · [Generate bindings](https://browser-grpc.github.io/grpc-over-datachannels/app/)
 
 gRPC over WebRTC DataChannels — a generated, stdlib-only
 Ruby runtime: clients and servers speaking the gRPC wire

@@ -1,4 +1,6 @@
-# JavaScript (browser + Node) — grpc-dc runtime
+# grpc-dc for JavaScript
+
+Install with `npm install grpc-dc`. [Project home](https://browser-grpc.github.io/grpc-over-datachannels/) · [Guide](https://browser-grpc.github.io/grpc-over-datachannels/grpc-in-browser/) · [Generate bindings](https://browser-grpc.github.io/grpc-over-datachannels/app/)
 
 Start here if you are new to the project. The runtime in
 this directory is generated, dependency-free, and speaks

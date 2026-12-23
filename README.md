@@ -1,55 +1,18 @@
-# gRPC over WebRTC DataChannels — in the browser and natively
+# grpc-dc · gRPC in the browser over WebRTC
 
-<p align="center"><img src="docs/badger/honey-badger-256.png" width="160" alt="Honey badger mascot — grpc-over-datachannels: small, fearless, goes anywhere the web goes"></p>
+Generate clients and servers from your .proto schema. Send unary calls and streams in both directions over one WebRTC DataChannel. Compatible peers can communicate without a gRPC-Web proxy. A stock HTTP/2 gRPC service still needs a compatible endpoint or bridge.
 
-[![Release](https://img.shields.io/github/v/release/browser-grpc/grpc-over-datachannels?label=release)](https://github.com/browser-grpc/grpc-over-datachannels/releases)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Live generator](https://img.shields.io/badge/live%20generator-browser--grpc.github.io-brightgreen)](https://browser-grpc.github.io/grpc-over-datachannels/app/)
-[![npm](https://img.shields.io/npm/v/grpc-dc?label=npm%20grpc-dc)](https://www.npmjs.com/package/grpc-dc)
+[Run a browser RPC](https://browser-grpc.github.io/grpc-over-datachannels/) · [Generate a project](https://browser-grpc.github.io/grpc-over-datachannels/app/) · [Quickstart](QUICKSTART.md) · [Choose a transport](https://browser-grpc.github.io/grpc-over-datachannels/grpc-web-alternative/)
 
-![gRPC in the browser over WebRTC DataChannels](docs/social-preview.png)
+To try a browser client with Node.js 22 or newer, run this from the repository root.
 
-![Guided first run: generate a client and call it, entirely in the browser](docs/first-run.gif)
+    node examples/starter/server.mjs
 
-[18 guided lessons and language projects](EXAMPLES.md) · [Coverage](COVERAGE.md) · [Migration](MIGRATION.md) · [Benchmarks](BENCHMARKS.md) · [Deployment](examples/deploy/)
+Open http://localhost:8080/ and press **Run Echo calls**. The starter uses WebSocket signaling and WebRTC for RPCs. Connectivity across networks may require TURN.
 
-[Optional passkey login, JWT authorization and local administration](examples/passwordless/README.md)
+[Examples](EXAMPLES.md) · [Coverage](COVERAGE.md) · [Migration](MIGRATION.md) · [Benchmarks](BENCHMARKS.md) · [Deployment](examples/deploy/)
 
-[Optional peer attestations and zero-knowledge ballot](examples/trust/README.md)
-
-**New here? Start with [QUICKSTART.md](QUICKSTART.md)** — your
-first browser RPC in about five lines, a Docker client/server
-pair, and stubs for your own `.proto`. Or open the
-[live generator](https://browser-grpc.github.io/grpc-over-datachannels/app/)
-(also at [grpc-dc.lunchgamer.com](https://grpc-dc.lunchgamer.com/))
-and press **Run your first RPC**.
-
-**Project blog:** [grpc-over-datachannels — gRPC over WebRTC, Browser & Native](https://c100k.blogspot.com/) — launch notes, design posts, and release write-ups.
-
-**Watch:** [gRPC over WebRTC DataChannels — No HTTP/2, No Dependencies](https://youtu.be/LwrXpnlMlgA) and [Kafka over gRPC: A Rust Kafka Proxy](https://youtu.be/KJ98a4ApZ4E) — narrated walkthroughs with live demos, in the [grpc-over-datachannels playlist](https://www.youtube.com/playlist?list=PLL20oIw8Dg5U).
-
-**Run gRPC in the browser.** grpc-over-datachannels speaks the
-gRPC wire protocol directly over WebRTC DataChannels, so a
-browser tab can call native services peer-to-peer — no grpc-web
-proxy, no translating gateway, no external gRPC runtime.
-Generate dependency-free gRPC clients and servers for
-JavaScript (browser + Node), Go, Rust, Python, and 12 more
-languages from the same `.proto` schemas. Browser clients use
-the native `RTCDataChannel`; other languages also run in the
-browser as Wasm. Every runtime is generated and dependency-free,
-on a reimplemented WebRTC stack (ICE/DTLS/SCTP) with native and
-browser clients and servers.
-
-Try the [live in-browser generator](https://browser-grpc.github.io/grpc-over-datachannels/app/):
-paste a `.proto`, get protoc stubs for every language. Keywords:
-`grpc`, `grpc-web alternative`, `webrtc`, `datachannel`,
-`rtcdatachannel`, `protobuf`, `protoc plugin`, `wasm`,
-`browser rpc`, `peer-to-peer`.
-
-This repository is a generated public export (version v0.58.1)
-of the grpc-over-datachannels project. Generated code may be used
-without restriction (see GENERATED-CODE-LICENSE.md); everything
-else is Apache-2.0 (see LICENSE).
+[Optional passkeys and JWTs](examples/passwordless/README.md) · [Peer attestations and anonymous ballots](examples/trust/README.md) · [Walkthrough](https://youtu.be/LwrXpnlMlgA)
 
 
 ## Support
@@ -211,7 +174,9 @@ table runs natively in every language above and in real browsers.
 
 ## Provenance
 
-Exported from source commit `9815747e7c3c70a1bf1fc850d39ed1411783ca00` by the project's
+This public export is v0.58.1. See [generated code rights](GENERATED-CODE-LICENSE.md) and [license](LICENSE).
+
+Exported from source commit `352d92fd6c4887eb2bb0be75daf7740c30c98c3b` by the project's
 code generator. This tree contains no build system: each language
 directory carries its runtime, generated stubs, examples, and
 tests in that language's usual layout.

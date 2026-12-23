@@ -3,6 +3,12 @@
 <url><loc>https://browser-grpc.github.io/grpc-over-datachannels/</loc></url>
 <url><loc>https://browser-grpc.github.io/grpc-over-datachannels/app/</loc></url>
 <url><loc>https://browser-grpc.github.io/grpc-over-datachannels/gallery.html</loc></url>
-<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/gallery.md</loc></url>
-<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/BDD.md</loc></url>
+<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/grpc-in-browser/</loc></url>
+<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/grpc-web-alternative/</loc></url>
+<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/grpc-bidirectional-streaming/</loc></url>
+<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/grpc-vs-connectrpc/</loc></url>
+<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/grpc-over-webrtc/</loc></url>
+<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/online-protoc-generator/</loc></url>
+<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/browser-grpc-server/</loc></url>
+<url><loc>https://browser-grpc.github.io/grpc-over-datachannels/examples/python/</loc></url>
 </urlset>

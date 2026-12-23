@@ -1,4 +1,6 @@
-# grpc-dc (Rust)
+# grpc-dc for Rust
+
+Install with `cargo add grpc-dc`. [Project home](https://browser-grpc.github.io/grpc-over-datachannels/) · [Guide](https://browser-grpc.github.io/grpc-over-datachannels/grpc-bidirectional-streaming/) · [Generate bindings](https://browser-grpc.github.io/grpc-over-datachannels/app/)
 
 gRPC over WebRTC DataChannels — a dependency-free generated
 Rust runtime: client and server, all four call shapes

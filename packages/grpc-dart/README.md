@@ -1,4 +1,6 @@
-# grpc_dc (Dart / Flutter)
+# grpc-dc for Dart
+
+Install with `dart pub add grpc_dc`. [Project home](https://browser-grpc.github.io/grpc-over-datachannels/) · [Guide](https://browser-grpc.github.io/grpc-over-datachannels/online-protoc-generator/) · [Generate bindings](https://browser-grpc.github.io/grpc-over-datachannels/app/)
 
 gRPC over WebRTC DataChannels — a dependency-free generated
 Dart runtime: client and server, all four call shapes

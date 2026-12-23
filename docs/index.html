@@ -1,43 +1,23 @@
 <!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>gRPC in the Browser over WebRTC DataChannels | grpc-over-datachannels</title>
-<meta name="description" content="Run gRPC in the browser and natively over WebRTC DataChannels. Generate dependency-free gRPC clients and servers for JavaScript, TypeScript-ready JS, Go, Rust, Python and 11 more languages from .proto schemas — no grpc-web proxy, no external gRPC runtime. Live in-browser protoc generator plus native and Wasm clients.">
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="google-site-verification" content="LdJ4JQtA0chA21KAysKYuP8xzYfR_s8Xhmfn1df34vo">
+<meta name="msvalidate.01" content="02E5A6ACE203869D5AFF6A77DBF3C5E9">
+<title>Run gRPC in your browser | grpc-dc</title><meta name="description" content="Generate clients and servers from a .proto file. Try bidirectional streaming over WebRTC between two browser peers, then connect to Node or a native service.">
 <link rel="canonical" href="https://browser-grpc.github.io/grpc-over-datachannels/">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="grpc-over-datachannels">
-<meta property="og:title" content="gRPC in the Browser over WebRTC DataChannels | grpc-over-datachannels">
-<meta property="og:description" content="Run gRPC in the browser and natively over WebRTC DataChannels. Generate dependency-free gRPC clients and servers for JavaScript, TypeScript-ready JS, Go, Rust, Python and 11 more languages from .proto schemas — no grpc-web proxy, no external gRPC runtime. Live in-browser protoc generator plus native and Wasm clients.">
-<meta property="og:url" content="https://browser-grpc.github.io/grpc-over-datachannels/">
-<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
-<link rel="icon" type="image/png" sizes="32x32" href="badger/honey-badger-32.png">
-<link rel="icon" type="image/png" sizes="16x16" href="badger/honey-badger-16.png">
-<link rel="apple-touch-icon" sizes="180x180" href="badger/honey-badger-180.png">
-<meta property="og:image" content="https://browser-grpc.github.io/grpc-over-datachannels/social-preview.png">
-<meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="gRPC in the Browser over WebRTC DataChannels | grpc-over-datachannels">
-<meta name="twitter:description" content="Run gRPC in the browser and natively over WebRTC DataChannels. Generate dependency-free gRPC clients and servers for JavaScript, TypeScript-ready JS, Go, Rust, Python and 11 more languages from .proto schemas — no grpc-web proxy, no external gRPC runtime. Live in-browser protoc generator plus native and Wasm clients.">
-<script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"grpc-over-datachannels","description":"Run gRPC in the browser and natively over WebRTC DataChannels. Generate dependency-free gRPC clients and servers for JavaScript, TypeScript-ready JS, Go, Rust, Python and 11 more languages from .proto schemas — no grpc-web proxy, no external gRPC runtime. Live in-browser protoc generator plus native and Wasm clients.","codeRepository":"https://github.com/browser-grpc/grpc-over-datachannels","url":"https://browser-grpc.github.io/grpc-over-datachannels/","programmingLanguage":["JavaScript","Go","Rust","Python","Java","C#","C++","Swift","Kotlin","Dart","Zig","Lua","Ruby","PHP","Scala","C"],"license":"https://www.apache.org/licenses/LICENSE-2.0","applicationCategory":"DeveloperApplication","operatingSystem":"Any (browser via WebRTC/Wasm, plus native)"}
-</script>
-</head>
-<body>
-<p><img src="badger/honey-badger-128.png" width="96" height="96" alt="Honey badger mascot"></p>
-<h1>gRPC over WebRTC DataChannels</h1>
-<p><img src="first-run.gif" alt="Guided first run: generate a gRPC client and call it in the browser" width="720"></p>
-<p>grpc-over-datachannels v0.58.1 — gRPC clients and servers that run <strong>in the browser</strong> over native WebRTC DataChannels, and natively in 16 languages, from the same .proto schemas. No grpc-web proxy and no external gRPC runtime: every runtime is generated and dependency-free.</p>
-<ul>
-<li><a href="app/">In-browser protoc generator + live demo</a> — paste a .proto, get stubs for every language</li>
-<li><a href="app/#schema=echo&lang=js">JavaScript/TypeScript browser client example</a></li>
-<li><a href="app/#schema=echo&lang=go">Go generated client</a> · <a href="app/#schema=echo&lang=python">Python generated messages</a> · <a href="app/#schema=shop&lang=js">A larger schema (shop) in JavaScript</a></li>
-<li><a href="gallery.html">Echo server in every language</a> (<a href="gallery.md">Markdown</a>)</li>
-<li><a href="BDD.md">Behavior specification (BDD)</a></li>
-<li><a href="https://github.com/browser-grpc/grpc-over-datachannels">Source, runtimes and examples on GitHub</a></li>
-<li><a href="https://c100k.blogspot.com/">Project blog</a> — launch notes, design posts, and release write-ups</li>
-</ul>
-<h2>Why DataChannels?</h2>
-<p>WebRTC DataChannels give browsers an encrypted, ordered or lossy/unordered, bidirectional message pipe to any peer — including native processes. This project speaks the gRPC wire protocol directly over that pipe (HTTP/2 framing replaced by DataChannel messages), so a browser tab can call a Rust, Go, Python or Node service peer-to-peer, behind NATs via ICE/STUN/TURN, without a translating proxy.</p>
-</body>
-</html>
+<meta property="og:type" content="website"><meta property="og:site_name" content="grpc-dc">
+<meta property="og:title" content="Run gRPC in your browser | grpc-dc"><meta property="og:description" content="Generate clients and servers from a .proto file. Try bidirectional streaming over WebRTC between two browser peers, then connect to Node or a native service.">
+<meta property="og:url" content="https://browser-grpc.github.io/grpc-over-datachannels/"><meta property="og:image" content="https://browser-grpc.github.io/grpc-over-datachannels/social-preview.png">
+<meta name="twitter:card" content="summary_large_image"><link rel="icon" href="favicon.ico">
+<link rel="stylesheet" href="site.css"><script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","alternateName":"grpc-over-datachannels","codeRepository":"https://github.com/browser-grpc/grpc-over-datachannels","description":"Generate clients and servers from a .proto file. Try bidirectional streaming over WebRTC between two browser peers, then connect to Node or a native service.","license":"https://www.apache.org/licenses/LICENSE-2.0","name":"grpc-dc","url":"https://browser-grpc.github.io/grpc-over-datachannels/","version":"v0.58.1"}</script>
+<script type="module" src="demo.mjs"></script></head><body>
+<header><a class="brand" href="./"><img src="badger/honey-badger-128.png" alt="" width="42" height="42">grpc-dc</a><nav><a href="#guides">Guides</a><a href="gallery.html">Languages</a><a href="https://github.com/browser-grpc/grpc-over-datachannels">GitHub ↗</a></nav></header><main><section class="hero"><div class="intro"><small>WebRTC DataChannels</small><h1>Run gRPC in your browser</h1><p>Generate clients and servers from a .proto file. Try bidirectional streaming over WebRTC between two browser peers, then connect to Node or a native service.</p><div class="links"><a class="primary" href="app/">Open generator →</a><a href="app/lab.html">Two-tab lab ↗</a></div></div><form id="try"><div class="bar"><b>Echo playground</b><span class="state" role="status">Ready</span></div><fieldset><label>Transport<select name="protocol"><option value="grpc" selected>gRPC-DC</option><option value="connect">Connect mux</option></select></label><label>RPC mode<select name="mode"><option value="unary">Unary</option><option value="server">Server stream</option><option value="client">Client stream</option><option value="bidi" selected>Bidirectional</option></select></label><label class="message">Message<input name="message" value="hello" maxlength="80"></label><button disabled>Run RPC ▸</button></fieldset><output aria-live="polite">Run a call to see the messages.</output><p>Two peers in this tab. Real WebRTC, local signaling.</p><noscript>Enable JavaScript to run the example.</noscript></form></section><figure aria-label="RPC path for the browser demo"><span>Browser client</span><i>⇄</i><span>WebRTC DataChannel</span><i>⇄</i><span>Echo server</span></figure><article><div><h2>Which endpoint do you have?</h2><p>If you control both peers, generate grpc-dc bindings and send calls over one DataChannel. They share the same protobuf schema and can stream in both directions. A reachable peer can serve the RPCs without a gRPC-Web proxy. For an unchanged HTTP/2 gRPC service, keep a compatible bridge or a browser-facing endpoint.</p></div><div><small>Browser to Node</small><pre><code>git clone https://github.com/browser-grpc/grpc-over-datachannels
+cd grpc-over-datachannels
+node examples/starter/server.mjs</code></pre><p>Use Node.js 22 or newer. Open http://localhost:8080/ and choose Run Echo calls. The WebSocket carries setup messages. Look for three ticks and two streamed replies on the DataChannel.</p><a href="https://github.com/browser-grpc/grpc-over-datachannels/blob/main/examples/starter/README.md">View source ↗</a></div></article><section id="guides"><h2>Developer guides</h2><div class="cards"><a class="card" href="grpc-in-browser/"><small>Browser to Node</small><strong>How to call gRPC from a browser</strong></a>
+<a class="card" href="grpc-web-alternative/"><small>Transport choice</small><strong>When to use a gRPC-Web alternative</strong></a>
+<a class="card" href="grpc-bidirectional-streaming/"><small>Two-way streaming</small><strong>Bidirectional gRPC streaming in a browser</strong></a>
+<a class="card" href="grpc-vs-connectrpc/"><small>Protocol comparison</small><strong>gRPC vs ConnectRPC in the browser</strong></a>
+<a class="card" href="grpc-over-webrtc/"><small>Network path</small><strong>How gRPC over WebRTC works</strong></a>
+<a class="card" href="online-protoc-generator/"><small>Code generation</small><strong>Online protoc generator for gRPC</strong></a>
+<a class="card" href="browser-grpc-server/"><small>Browser server</small><strong>Run a gRPC server in a browser tab</strong></a>
+<a class="card" href="examples/python/"><small>Python example</small><strong>Python gRPC over WebRTC with grpc-dc</strong></a></div></section></main><footer><span>grpc-dc · v0.58.1</span><a href="https://github.com/browser-grpc/grpc-over-datachannels/blob/main/QUICKSTART.md">Quickstart</a><a href="https://github.com/browser-grpc/grpc-over-datachannels/releases">Downloads</a><a href="gallery.html">16 languages</a></footer></body></html>
