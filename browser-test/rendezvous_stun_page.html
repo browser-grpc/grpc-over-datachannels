@@ -6,13 +6,9 @@ import { rendezvousChannel } from "/js/index.js";
 import { EchoRequest } from "/js/examples/echo_pb.js";
 import { EchoClient } from "/js/examples/echo_grpc_dc.js";
 
-// Browser side: the page dials the fixed rendezvous listener
-// with a STUN server configured. The fake STUN server maps the
-// browser to 127.0.0.2, so the server-reflexive candidate is
-// a viable pair (its checks reach the listener on 127.0.0.1)
-// while the outward host candidate is not pairable with the
-// loopback remote in most engines — the nominated pair then
-// proves the srflx path carried the call.
+// The fake STUN server maps the client to 127.0.0.2. Record the
+// nominated pair so host connectivity and reflexive connectivity
+// are reported separately.
 window.__runRendezvousStun = async () => {
   const descriptor = await (await fetch("/rendezvous.json")).json();
   const stun = new URLSearchParams(location.search).get("stun");
@@ -20,7 +16,20 @@ window.__runRendezvousStun = async () => {
     iceServers: [{ urls: `stun:${stun}` }],
   });
   try {
-    const stats = await channel.peerConnection.getStats();
+    // A local host pair can open before a browser starts its STUN check.
+    const pc = channel.peerConnection;
+    if (pc.iceGatheringState !== "complete") {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(Error("ICE gathering timed out")), 10000);
+        pc.onicegatheringstatechange = () => {
+          if (pc.iceGatheringState === "complete") {
+            clearTimeout(timer);
+            resolve();
+          }
+        };
+      });
+    }
+    const stats = await pc.getStats();
     let pair = null;
     const byId = {};
     const gathered = new Set();

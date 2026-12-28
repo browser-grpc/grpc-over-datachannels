@@ -3,10 +3,8 @@
 // no host or srflx candidate at all — through the fake TURN
 // server to a plain RendezvousListener, which has no TURN
 // awareness: it answers the checks arriving from the relay's
-// transport address like any other dialer's. Mirrors
-// direct_turn.test.mjs' probe-and-skip: engines that produce
-// no relay candidate in this environment are skipped, not
-// failed (an environment limitation, not a stack defect).
+// transport address like any other dialer's. Require a real
+// relay nomination and a successful unary call in each engine.
 
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -77,7 +75,9 @@ const pageUrl =
 async function runBrowser(name, engine) {
   const launchOptions = { args: ["--no-sandbox", "--disable-dev-shm-usage"] };
   if (name === "firefox") {
+    // Both the test relay and the published listener use 127.0.0.1.
     launchOptions.firefoxUserPrefs = {
+      "media.peerconnection.ice.loopback": true,
       "media.peerconnection.ice.obfuscate_host_addresses": false,
     };
   }
@@ -88,17 +88,7 @@ async function runBrowser(name, engine) {
     page.on("console", (msg) => console.log(`[${name} console] ${msg.text()}`));
     page.on("pageerror", (err) => console.log(`[${name} pageerror] ${err.message}`));
     await page.goto(pageUrl);
-    // Probe first: engines that never initiate TURN gathering
-    // in this environment yield no relay candidate and the
-    // dial cannot start (see direct_turn.test.mjs).
-    const result = await page.evaluate(() => window.__runRendezvousTurn()).catch((e) => {
-      if (String(e?.message ?? e).includes("did not open")) return null;
-      throw e;
-    });
-    if (result === null) {
-      console.log(`${name}: no relay dial in this environment; skipping (environment limitation)`);
-      return;
-    }
+    const result = await page.evaluate(() => window.__runRendezvousTurn());
     assert.equal(result.unary, "echo: hello-turn");
     assert.equal(result.localType, "relay", `nominated local candidate is not relay: ${JSON.stringify(result)}`);
     console.log(`${name}: browser rendezvous over TURN OK`, result);

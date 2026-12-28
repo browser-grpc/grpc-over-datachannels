@@ -7,6 +7,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import dgram from "node:dgram";
+import { networkInterfaces } from "node:os";
 import { isIPv6 } from "node:net";
 import { chromium, firefox, webkit } from "playwright";
 
@@ -62,8 +63,7 @@ const handlers = {
 const grpcServer = new Server();
 grpcServer.addService(createEchoService(handlers));
 const listener = await serveRendezvous(grpcServer, { address: "::", port: 0, family: "udp6" });
-const descriptor = listener.descriptor(host);
-console.log("ipv6 rendezvous descriptor:", descriptor);
+let descriptor = listener.descriptor(host);
 
 const server = createServer(async (req, res) => {
   if (req.url.startsWith("/rendezvous.json")) {
@@ -93,20 +93,25 @@ async function runBrowser(name, engine) {
     };
   }
   if (name === "webkit") delete launchOptions.args;
+  // Firefox excludes loopback host candidates. Use a local unicast
+  // address when available, keeping an explicit test target mandatory.
+  let target = host;
+  if (name === "firefox" && !process.env.TEST_RENDEZVOUS_IPV6) {
+    target = Object.values(networkInterfaces()).flat()
+      .find(n => n.family === "IPv6" && !n.internal && !n.scopeid)?.address;
+    if (!target) {
+      console.log("firefox: no non-loopback IPv6 interface available");
+      return;
+    }
+  }
+  descriptor = listener.descriptor(target);
   const browser = await engine.launch(launchOptions);
   try {
     const page = await browser.newPage();
     page.on("console", (msg) => console.log(`[${name} console] ${msg.text()}`));
     page.on("pageerror", (err) => console.log(`[${name} pageerror] ${err.message}`));
     await page.goto(pageUrl);
-    const result = await page.evaluate(() => window.__runRendezvous()).catch((e) => {
-      if (!process.env.TEST_RENDEZVOUS_IPV6 && String(e?.message ?? e).includes("did not open")) return null;
-      throw e;
-    });
-    if (result === null) {
-      console.log(`${name}: no IPv6 dial in this environment; skipping (environment limitation)`);
-      return;
-    }
+    const result = await page.evaluate(() => window.__runRendezvous());
     assert.equal(result.first.unary, "echo: hello-first");
     assert.deepEqual(result.first.ticks, [0, 1, 2]);
     assert.equal(result.second.unary, "echo: hello-second");

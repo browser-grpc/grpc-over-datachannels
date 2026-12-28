@@ -1,13 +1,6 @@
-// Real-browser test: Rendezvous over STUN (server-reflexive
-// candidate). The page dials with a STUN server configured;
-// the fake STUN server maps the browser to 127.0.0.2, the
-// loopback alias the listener descriptor is published on, so
-// the srflx candidate is the viable pair in most engines.
-// Mirrors rendezvous_turn.test.mjs' probe-and-skip: engines
-// that gather no srflx candidate in this environment are
-// skipped, not failed (an environment limitation, not a
-// stack defect); an srflx candidate that gathers but cannot
-// carry the call still fails.
+// Require a successful Echo and a STUN binding request for each listener.
+// Report the nominated path separately, since an engine may prefer a host
+// candidate over the reflexive candidate on the same machine.
 
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -15,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, firefox, webkit } from "playwright";
+import { networkInterfaces } from "node:os";
 import { spawn } from "node:child_process";
 
 import { Server } from "../js/index.js";
@@ -86,37 +80,35 @@ async function runBrowser(name, engine, stackName = "js") {
   const launchOptions = { args: ["--no-sandbox", "--disable-dev-shm-usage"] };
   if (name === "firefox") {
     launchOptions.firefoxUserPrefs = {
+      "media.peerconnection.ice.loopback": true,
       "media.peerconnection.ice.obfuscate_host_addresses": false,
     };
   }
   if (name === "webkit") delete launchOptions.args;
   const browser = await engine.launch(launchOptions);
+  // As in the direct rendezvous test, Firefox needs a non-loopback
+  // remote address to pair with its non-loopback local candidates.
+  const original = currentDescriptor;
+  if (name === "firefox") {
+    const host = Object.values(networkInterfaces()).flat().find(n => !n.internal && n.family === "IPv4")?.address;
+    if (host) currentDescriptor = { ...original, host };
+  }
   try {
     const page = await browser.newPage();
     page.on("console", (msg) => console.log(`[${name} console] ${msg.text()}`));
     page.on("pageerror", (err) => console.log(`[${stackName}/${name} pageerror] ${err.message}`));
     await page.goto(pageUrl);
-    const result = await page.evaluate(() => window.__runRendezvousStun()).catch((e) => {
-      if (String(e?.message ?? e).includes("did not open")) return null;
-      throw e;
-    });
-    if (result === null || !result.gathered.includes("srflx")) {
-      console.log(`${stackName}/${name}: no srflx dial in this environment; skipping (environment limitation)`);
-      return;
-    }
+    const before = stun.requests;
+    const result = await page.evaluate(() => window.__runRendezvousStun());
     assert.equal(result.unary, "echo: hello-stun");
-    // With STUN configured the browser gathers a srflx
-    // candidate. Nomination should land on a reflexive
-    // candidate (srflx, or the peer-reflexive candidate the
-    // listener's checks teach it); engines that prefer the
-    // host pair in this loopback setup are an environment
-    // policy difference, not a stack defect, so they skip.
-    if (result.localType !== "srflx" && result.localType !== "prflx") {
-      console.log(`${stackName}/${name}: nominated ${result.localType}, not reflexive; skipping`);
+    assert.ok(stun.requests > before, "no STUN binding request");
+    if (!["srflx", "prflx"].includes(result.localType)) {
+      console.log(`${stackName}/${name}: STUN and Echo OK, nominated ${result.localType} (no reflexive path confirmed)`);
       return;
     }
     console.log(`${stackName}/${name}: browser rendezvous over STUN OK`, result);
   } finally {
+    currentDescriptor = original;
     await browser.close();
   }
 }
@@ -136,7 +128,6 @@ if (which === "webkit" || which === "all") await runBrowser("webkit", webkit);
     const goDescriptor = JSON.parse(line);
     goDescriptor.host = "127.0.0.1";
     currentDescriptor = goDescriptor;
-    console.log("go rendezvous descriptor (stun leg):", goDescriptor);
     if (which === "chromium" || which === "all") await runBrowser("chromium", chromium, "go");
     if (which === "firefox" || which === "all") await runBrowser("firefox", firefox, "go");
     if (which === "webkit" || which === "all") await runBrowser("webkit", webkit, "go");
