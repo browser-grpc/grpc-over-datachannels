@@ -445,6 +445,7 @@ impl Association {
             .collect();
         for tsn in dropped {
             if let Some(c) = self.unacked.remove(&tsn) {
+                self.sack.retire(tsn);
                 self.inflight_bytes = self.inflight_bytes.saturating_sub(c.payload.len());
             }
         }
@@ -1010,6 +1011,7 @@ impl Association {
                     expired && c.opts.max_retransmits.map_or(false, |max| c.retransmits >= max);
                 if lifetime_out || budget_out {
                     if let Some(gone) = self.unacked.remove(&c.tsn) {
+                        self.sack.retire(c.tsn);
                         self.inflight_bytes =
                             self.inflight_bytes.saturating_sub(gone.payload.len());
                         if !gone.opts.unordered {

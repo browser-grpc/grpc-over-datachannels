@@ -3,7 +3,21 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
-## v0.58.1 — 2026-12-21
+## v0.59.0 — 2026-12-28
+
+**Browser projects.** Try [four two-peer examples](https://browser-grpc.github.io/grpc-over-datachannels/#starters) for a turn-based game, chat, file transfer and shared notes. Each ZIP includes the schema, generated JavaScript bindings and a local server. Use one page or two tabs in the same browser. The file example accepts up to 1 MiB. Shared notes detect conflicting revisions and preserve the local draft for manual reconciliation.
+
+**Generator downloads.** The browser verifies asset bytes against a SHA-256 catalog, shares in-flight requests, caches verified bytes and retries interrupted or corrupt downloads. Windows checkouts preserve the exported bytes. The catalog checks consistency with the deployed files. It is served by the same site.
+
+**Connection setup.** Dual-stack invitations try the pinned IPv4 endpoint after 1.2 seconds if IPv6 stalls. The setup timeout now covers SDP negotiation. Generated browser clients can retry a stalled handshake once within the original deadline, before sending an RPC. Browser servers keep listening when a client abandons an offer.
+
+**SCTP loss recovery.** The shared Rust core now fast-retransmits a missing DATA chunk only once. Timeout recovery remains available if the retry is lost. This also applies to Go FFI and JavaScript Wasm builds that use the core. Browser-native WebRTC uses the browser's own SCTP implementation.
+
+In the [repeatable loss example](webrtc/rust/examples/sctp_loss.rs), both versions delivered 10,000 ordered messages with 100 original chunks dropped. v0.59.0 sent 100 fast retries, down from 300 in v0.58.1. The example deliberately delivers nine gap reports before a retry can arrive. The [browser network trials](https://browser-grpc.github.io/grpc-over-datachannels/benchmarks/#network) separately measure RPCs over direct ICE and TURN in an isolated network.
+
+**Upgrading.** Rebuild native and Wasm dependencies or regenerate downloaded projects to pick up the SCTP fix. Existing schemas and RPC signatures are unchanged.
+
+## v0.58.1 — 2026-12-21 (published to GitHub/npm/PyPI/GHCR/NuGet/Maven Central/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR/Packagist)
 
 The JavaScript Connect mux client now rejects replies that arrive after
 the call deadline with `DEADLINE_EXCEEDED` (code 4). This fixes a race

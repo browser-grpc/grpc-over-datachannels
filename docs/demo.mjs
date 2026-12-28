@@ -56,7 +56,7 @@ const isHTTP = protocol => protocol === "grpc-web" || protocol === "connect-http
 // Timeouts cover setup as well as the call. In particular, a failed ICE
 // negotiation must release both peers even if no channel ever opens.
 export async function withEcho(protocol, use, {measure, loopback=false, timeout=12000} = {}) {
-  let a, b, timer;
+  let a, b, timer, setupTimer;
   async function start() {
     if (isHTTP(protocol)) {
       const { httpEcho } = await import("./app/assets/discovery-http.js");
@@ -64,7 +64,21 @@ export async function withEcho(protocol, use, {measure, loopback=false, timeout=
     }
     a = new RTCPeerConnection({iceServers:[]});
     b = new RTCPeerConnection({iceServers:[]});
-    return use(await peerClient(a, b, protocol, measure));
+    // Rapid navigations can leave both peers at ICE "new" even after
+    // gathering completes. Only retry setup, before handing out a client.
+    const first = await Promise.race([
+      link(a, b),
+      new Promise(resolve => { setupTimer = setTimeout(resolve, Math.min(3000, timeout / 2)); }),
+    ]);
+    clearTimeout(setupTimer);
+    if (!first) {
+      a.close();
+      b.close();
+      a = new RTCPeerConnection({iceServers:[]});
+      b = new RTCPeerConnection({iceServers:[]});
+    }
+    const channels = first || await link(a, b);
+    return use(peerClient(channels, protocol, measure));
   }
   try {
     const limit = new Promise((_, fail) => {
@@ -73,13 +87,13 @@ export async function withEcho(protocol, use, {measure, loopback=false, timeout=
     return await Promise.race([start(), limit]);
   } finally {
     clearTimeout(timer);
+    clearTimeout(setupTimer);
     a?.close();
     b?.close();
   }
 }
 
-async function peerClient(a, b, protocol, measure) {
-  const [left, right] = await link(a, b);
+function peerClient([left, right], protocol, measure) {
   left.binaryType = right.binaryType = "arraybuffer";
   if (measure) {
     for (const [dc, direction] of [[left,"request"],[right,"response"]]) {

@@ -87,3 +87,19 @@ test("wasm: small messages bundle on sack drain", () => {
     `bundling: ${stats.packetsSent} packets for ${stats.chunksSent} chunks`
   );
 });
+
+test("wasm: a persistent gap gets one fast retry and retains timeout recovery", () => {
+  const client = Association.newClient();
+  const server = Association.newServer();
+  handshake(client, server, 0);
+  const [missing] = client.sendData(0, 53, Buffer.of(0));
+  for (let i = 1; i <= 7; i++) {
+    const [packet] = client.sendData(0, 53, Buffer.of(i));
+    const [ack] = server.handlePacket(packet, 0).packets;
+    const retries = client.handlePacket(ack, 0).packets;
+    assert.deepEqual(retries, i === 3 ? [missing] : [], `gap report ${i}`);
+  }
+  assert.deepEqual(client.tick(5000).packets, [missing]);
+  assert.equal(client.stats().fastRetransmits, 1);
+  assert.equal(client.stats().retransmits, 2);
+});

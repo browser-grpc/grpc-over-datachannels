@@ -1,8 +1,8 @@
 package = "grpc-dc"
-version = "0.58.1-1"
+version = "0.59.0-1"
 source = {
   url = "git+https://github.com/browser-grpc/grpc-over-datachannels",
-  tag = "v0.58.1",
+  tag = "v0.59.0",
 }
 description = {
   summary = "gRPC over WebRTC DataChannels for Lua: dependency-free generated runtime",

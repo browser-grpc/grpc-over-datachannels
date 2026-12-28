@@ -44,7 +44,10 @@ async function dial(text,{two=false,seconds=120,retries=2,signal,turn,route,desc
     signal?.throwIfAborted();
     const invite=decodeInvite(text);
     if(two && invite.descriptor.host.includes(":")) throw Error("Return codes require IPv4");
-    const timeoutMs=Math.min((invite.expires-now())*1000,two?seconds*1000:quick?4000:12000);
+    // A dual invitation has a separately pinned IPv4 listener ready to try.
+    // Keep the full budget for IPv6-only invitations and manual replies.
+    const budget=two?seconds*1000:!quick?12000:route==="IPv6" && invite.ipv6?1200:4000;
+    const timeoutMs=Math.min((invite.expires-now())*1000,budget);
     const begin=performance.now();
     onAttempt?.(attempt,timeoutMs,route);
     let sent=false;

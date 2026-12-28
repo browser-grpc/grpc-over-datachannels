@@ -6,7 +6,9 @@ import {basename,join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {requireConnection} from "../browser-test/invite-gate.mjs";
 
-const targets=["iOS 18.4","iOS 18.5"];
+const versions=["18.5","27.3"];
+const current=versions.map(v=>"iOS "+v);
+const previous=["iOS 18.4","iOS 18.5"];
 const root=".local-ci/mobile";
 const read=path=>readFileSync(path,"utf8").trim();
 const rows=(dir,name)=>read(join(dir,name+"-results.jsonl")).split("\n").map(line=>JSON.parse(line));
@@ -17,11 +19,32 @@ function latency(values) {
   return {p50:(sorted[9]+sorted[10])/2,p95:sorted[18]};
 }
 
-export function summarize(invitations,mesh,proofs) {
+// Only emit counters and flags. The host probe is independent of WebRTC.
+function networkEvidence(direct) {
+  const first=direct[0];
+  if(!direct.some(r=>r.lanPorts.discoveryShared!==undefined)) return {}; // Older local reports.
+  for(const {lanPorts:p} of direct) {
+    assert.ok(p.discovery.length===2 && p.discovery.every(n=>Number.isSafeInteger(n) && n>0));
+    assert.ok(Number.isSafeInteger(p.discoveryShared) && p.discoveryShared>=0 && p.discoveryShared<=Math.min(...p.discovery));
+  }
+  const {native6,ipv6Evidence,v6}=first;
+  const count=n=>Number.isSafeInteger(n) && n>=0?n:null;
+  return {network:{
+    sharedDiscovery:direct.filter(r=>r.lanPorts.discoveryShared>0).length,
+    toServer:count(native6?.toServer),toMac:count(native6?.toMac),sent:count(native6?.sentEach),
+    ...(native6?.before?{temporaryRoute:true,beforeToMac:count(native6.before.toMac),beforeToServer:count(native6.before.toServer)}:{}),
+    gateway:native6?.returnRoute?.viaGateway===true,
+    authenticated:count(ipv6Evidence?.authenticated),responses:count(v6?.responses)
+  }};
+}
+
+export function summarize(invitations,mesh,proofs,{history=false}={}) {
   assert.equal(invitations.length,46,"Expected 20 fresh dials and three scenarios per runtime");
   assert.equal(mesh.length,2);
   assert.equal(proofs.length,3);
   const paired=proofs.find(r=>r.pair);
+  // Only the history view may show results for retired simulators.
+  const targets=history && paired?.pair?.[0]===previous[0] ? previous : current;
   assert.deepEqual(paired?.pair,targets);
   assert.equal(paired.credentials,"software");
   for(const [key,count] of Object.entries({registered:2,refreshed:3,revoked:3,endorsements:1,proofs:2,replaysDenied:2,migrations:1}))
@@ -50,22 +73,22 @@ export function summarize(invitations,mesh,proofs) {
     const proof=proofs.find(m=>m.target===target);
     assert.ok(proof?.browser==="safari" && proof.wallet && proof.dataChannel && proof.webAuthn && proof.verified===8);
     const reuse=Object.fromEntries(["none","partial","observed"].map(value=>[value,direct.filter(r=>r.lanPorts.reuse===value).length]));
-    return {target,connections:direct.length,setup:latency(direct.map(r=>r.setupMs)),
+    return {target,...networkEvidence(direct),connections:direct.length,setup:latency(direct.map(r=>r.setupMs)),
       recovery:latency(direct.map(r=>r.recoveryMs)),reuse,ipv6:direct[0].v6?.opened===true,
       fallbackMs:fallback.setupMs,resetMs:nat.recoveryMs,dropped:nat.dropped,
       traced:connect.spans,proofs:proof.verified,mesh:true};
   });
 }
 
-function result(dir) {
-  return summarize(rows(dir,"invitation"),rows(dir,"mesh"),rows(dir,"mobile"));
+function result(dir,options) {
+  return summarize(rows(dir,"invitation"),rows(dir,"mesh"),rows(dir,"mobile"),options);
 }
 
-export function verify(dir,commit) {
+export function verify(dir,commit,options) {
   assert.match(commit,/^[a-f0-9]{40}$/);
   assert.equal(basename(dir).split(".")[0],commit,"Stale Safari report");
   assert.equal(read(join(dir,"safari.exit")),"0","Safari job failed");
-  const runtimes=result(dir);
+  const runtimes=result(dir,options);
   assert.deepEqual(JSON.parse(read(join(dir,"safari.json"))),{commit,runtimes});
   return runtimes;
 }
@@ -80,7 +103,7 @@ function dashboard() {
     if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(stamp)) continue;
     const commit=name.slice(0,40);
     let runtimes=[];
-    try {runtimes=verify(dir,commit);} catch {} // Keep failed runs visible.
+    try {runtimes=verify(dir,commit,{history:true});} catch {} // Keep failed runs visible.
     history.push({stamp,commit:commit.slice(0,12),runtimes});
   }
   history.sort((a,b)=>b.stamp.localeCompare(a.stamp));
@@ -92,7 +115,8 @@ function dashboard() {
 }
 
 function main([mode,path]) {
-  if(mode==="--finish") {
+  if(mode==="--versions") console.log(versions.join(","));
+  else if(mode==="--finish") {
     const commit=basename(path).split(".")[0];
     const runtimes=result(path);
     writeFileSync(join(path,"safari.json"),JSON.stringify({commit,runtimes},null,2)+"\n",{mode:0o600});
@@ -105,7 +129,7 @@ function main([mode,path]) {
     assert.match(name,/^[a-f0-9]{40}\.[a-zA-Z0-9]{8}$/);
     verify(join(root,name),head);
     console.log("Safari simulator checks passed for",head);
-  } else throw Error("Use --finish DIR, --dashboard or --check [RELEASE.json]");
+  } else throw Error("Use --versions, --finish DIR, --dashboard or --check [RELEASE.json]");
 }
 if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
   try {main(process.argv.slice(2));}

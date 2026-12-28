@@ -15,35 +15,6 @@
 
 import { Channel } from "./channel.js";
 
-function waitRendezvousChannelOpen(dc, timeoutMs, signal) {
-  signal?.throwIfAborted();
-  if (dc.readyState === "open") return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(Object.assign(new Error("rendezvous: data channel did not open"), {routeFailure: "timeout"}));
-    }, timeoutMs);
-    function cleanup() {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      dc.removeEventListener?.("open", onOpen);
-      dc.removeEventListener?.("error", onError);
-    }
-    function onAbort() { cleanup(); reject(signal.reason); }
-    signal?.addEventListener("abort", onAbort, { once: true });
-    function onOpen() {
-      cleanup();
-      resolve();
-    }
-    function onError() {
-      cleanup();
-      reject(Object.assign(new Error("rendezvous: data channel error"), {routeFailure: "failed"}));
-    }
-    dc.addEventListener("open", onOpen);
-    dc.addEventListener("error", onError);
-  });
-}
-
 /**
  * The endpoint's SDP offer, synthesized from a rendezvous
  * descriptor. Exported for tests and debugging.
@@ -303,23 +274,58 @@ export async function openRendezvousTransport(descriptor, options = {}) {
     iceServers: options.iceServers,
     iceTransportPolicy: options.iceTransportPolicy,
   });
-  // The optional return invitation uses the actual dialing ICE socket.
-  if (options.onCandidate) pc.addEventListener("icecandidate", ({ candidate }) => {
-    if (candidate) options.onCandidate(candidate);
-  });
-  const dc = pc.createDataChannel(options.label ?? "grpc");
+  // Budget the whole negotiation. An SDP promise can stall before ICE even
+  // starts. A late completion must not resume a canceled route.
+  const { signal, timeoutMs = 15000, onCandidate } = options;
+  let dc, timer, stopped = false;
+  const candidate = ({ candidate }) => {
+    if (!stopped && candidate) onCandidate(candidate);
+  };
+  let abort, failed, opened;
   try {
-    await pc.setRemoteDescription({
-      type: "offer",
-      sdp: synthesizeRendezvousOffer(descriptor),
+    if (onCandidate) pc.addEventListener("icecandidate", candidate);
+    dc = pc.createDataChannel(options.label ?? "grpc");
+    const interrupted = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(
+        new Error("rendezvous: data channel did not open"), { routeFailure: "timeout" })), timeoutMs);
+      abort = () => reject(signal.reason);
+      failed = () => reject(Object.assign(
+        new Error("rendezvous: data channel error"), { routeFailure: "failed" }));
+      signal?.addEventListener("abort", abort, { once: true });
+      dc.addEventListener("error", failed);
+      dc.addEventListener("close", failed);
     });
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-    await waitRendezvousChannelOpen(dc, options.timeoutMs ?? 15000, options.signal);
+    const ready = new Promise(resolve => {
+      opened = resolve;
+      dc.addEventListener("open", opened);
+      if (dc.readyState === "open") resolve();
+    });
+    async function negotiate() {
+      signal?.throwIfAborted();
+      await pc.setRemoteDescription({
+        type: "offer",
+        sdp: synthesizeRendezvousOffer(descriptor),
+      });
+      if (stopped) return;
+      const answer = await pc.createAnswer();
+      if (stopped) return;
+      await pc.setLocalDescription(answer);
+      await ready;
+    }
+    await Promise.race([negotiate(), interrupted]);
+    signal?.throwIfAborted();
     return { peer: pc, dataChannel: dc };
   } catch (e) {
     pc.close();
     throw e;
+  } finally {
+    stopped = true;
+    clearTimeout(timer);
+    if (abort) signal?.removeEventListener("abort", abort);
+    if (onCandidate) pc.removeEventListener?.("icecandidate", candidate);
+    dc?.removeEventListener?.("open", opened);
+    dc?.removeEventListener?.("error", failed);
+    dc?.removeEventListener?.("close", failed);
   }
 }
 

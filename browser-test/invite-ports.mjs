@@ -12,6 +12,7 @@ export function comparePorts(discovery,ice) {
   const disjoint=[...ice].every(port=>!ports.has(port));
   const complete=ice.size>0 && discovery.length===2 && discovery.every(seen=>seen.size>0);
   return {
+    discoveryShared:discovery.length===2?[...discovery[0]].filter(p=>discovery[1].has(p)).length:0,
     discovery:discovery.map(seen=>seen.size),ice:ice.size,shared:shared.length,
     reuse:!complete?"unknown":disjoint?"none":shared.length===ice.size?"observed":"partial"
   };

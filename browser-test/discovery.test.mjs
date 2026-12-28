@@ -11,6 +11,18 @@ let browser;
 try {
   browser = await launchBrowser(process.argv[2] || "chromium");
   const page = await browser.newPage({viewport:{width:375,height:812}});
+  // Pace fresh Chromium peer pairs across navigations. Bursts of local
+  // host-candidate lookups can stall ICE even after gathering completes.
+  let lastDial = -Infinity;
+  async function dial() {
+    if (browser.browserType().name() === "chromium") {
+      const delay = lastDial + 1100 - performance.now();
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+    }
+    lastDial = performance.now();
+    await page.click("#try button");
+    await page.waitForFunction(()=>!document.querySelector("#try fieldset").disabled);
+  }
   const pageErrors = [];
   page.on("pageerror",err=>pageErrors.push(err.message));
   page.on("console",msg=>{if(msg.type()==="error")console.error(msg.text())});
@@ -70,8 +82,7 @@ try {
     await page.goto(base+url.slice(site.length));
     assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),url);
     await page.locator("#try button:enabled").waitFor();
-    await page.click("#try button");
-    await page.waitForFunction(()=>!document.querySelector("#try fieldset").disabled);
+    await dial();
     assert.equal(await page.locator(".state").innerText(),"RPC complete",url);
     if(process.env.DISCOVERY_SCREEN && url===site)
       await page.screenshot({path:process.env.DISCOVERY_SCREEN+"/mobile.png",fullPage:true});
@@ -79,6 +90,30 @@ try {
   console.log(paths.length,"static pages verified");
   await page.setViewportSize({width:1300,height:930});
   await page.goto(base);
+  // Simulate one stalled negotiation. Release it after the second connection
+  // succeeds to prove that a late first offer cannot dispatch another call.
+  const retry = await page.evaluate(async () => {
+    const {withEcho} = await import("./demo.mjs");
+    const Native = window.RTCPeerConnection;
+    const peers = [];
+    let calls = 0, release;
+    window.RTCPeerConnection = class extends Native {
+      constructor(config) {
+        super(config);
+        peers.push(this);
+        if (peers.length === 1) this.createOffer = () => new Promise(resolve => { release = resolve; });
+      }
+    };
+    try {
+      await withEcho("grpc", () => { calls++; });
+      release({type:"offer", sdp:""});
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return {calls, peers:peers.length, closed:peers.every(p => p.signalingState === "closed")};
+    } finally {
+      window.RTCPeerConnection = Native;
+    }
+  });
+  assert.deepEqual(retry,{calls:1, peers:4, closed:true});
   if(process.env.DISCOVERY_SCREEN) await page.screenshot({path:process.env.DISCOVERY_SCREEN+"/home.png"});
   for (const transport of ["grpc","connect"]) {
     await page.selectOption("select[name=protocol]", transport);
@@ -87,8 +122,7 @@ try {
       client:["hello + world"], bidi:["echo: hello","echo: world"],
     })) {
       await page.selectOption("select[name=mode]", mode);
-      await page.click("#try button");
-      await page.waitForFunction(()=>!document.querySelector("#try fieldset").disabled);
+      await dial();
       const text=await page.locator("#try output").innerText();
       assert.deepEqual(text.split("\n").filter(l=>l.startsWith("←")).map(l=>l.slice(1).trim()),want,transport+" "+mode+" "+text);
       console.log(transport,mode,"OK");
@@ -100,8 +134,7 @@ try {
     assert.equal(await page.locator("#try select[name=mode] option:disabled").count(),2);
     for (const mode of ["unary","server"]) {
       await page.selectOption("#try select[name=mode]", mode);
-      await page.click("#try button");
-      await page.waitForFunction(()=>!document.querySelector("#try fieldset").disabled);
+      await dial();
       const replies=(await page.locator("#try output").innerText()).split("\n").filter(x=>x.startsWith("←"));
       assert.deepEqual(replies.map(x=>x.slice(1).trim()),mode==="unary"?["echo: hello"]:["hello #0","hello #1","hello #2"]);
     }

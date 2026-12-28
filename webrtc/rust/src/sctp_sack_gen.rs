@@ -12,6 +12,8 @@
 use alloc::collections::{BTreeMap as HashMap, BTreeSet as HashSet};
 use alloc::vec::Vec;
 
+const FAST_RETRANSMIT_THRESHOLD: u32 = 3;
+
 fn diff32(a: u32, b: u32) -> i32 {
     a.wrapping_sub(b) as i32
 }
@@ -87,11 +89,16 @@ impl SctpSackTracker {
         blocks
     }
 
+    /// Discard send-side state when a DATA chunk leaves the queue.
+    pub(crate) fn retire(&mut self, tsn: u32) {
+        self.miss.remove(&tsn);
+    }
+
     /// note_sack folds one inbound SACK into the send-side state.
     /// Returns (acked, retransmit): acked lists the unacked TSNs
     /// the SACK retires (at/below cum or inside a gap block);
     /// retransmit lists the still-unacked TSNs below the first
-    /// gap start whose miss count reaches 3 (RFC 9260 section
+    /// gap start whose miss count first reaches 3 (RFC 9260 section
     /// 7.2.4 fast retransmit). unacked is every in-flight TSN in
     /// serial order.
     pub fn note_sack(&mut self, cum: u32, blocks: &[(u16, u16)], unacked: &[u32]) -> (Vec<u32>, Vec<u32>) {
@@ -105,7 +112,7 @@ impl SctpSackTracker {
             if diff32(tsn, cum) <= 0 || in_gap {
                 acked.push(tsn);
                 acked_set.insert(tsn);
-                self.miss.remove(&tsn);
+                self.retire(tsn);
             }
         }
         let mut retransmit = Vec::new();
@@ -116,13 +123,14 @@ impl SctpSackTracker {
                     continue;
                 }
                 if diff32(tsn, cum) > 0 && diff32(tsn, first_start) < 0 {
-                    let count = {
-                        let e = self.miss.entry(tsn).or_insert(0);
-                        *e += 1;
-                        *e
-                    };
-                    if count >= 3 {
-                        self.miss.remove(&tsn);
+                    // RFC 9260 §7.2.4 step 5. Hold at the threshold until
+                    // retirement. T3 can still recover a lost fast retry.
+                    let count = self.miss.entry(tsn).or_insert(0);
+                    if *count == FAST_RETRANSMIT_THRESHOLD {
+                        continue;
+                    }
+                    *count += 1;
+                    if *count == FAST_RETRANSMIT_THRESHOLD {
                         retransmit.push(tsn);
                     }
                 }

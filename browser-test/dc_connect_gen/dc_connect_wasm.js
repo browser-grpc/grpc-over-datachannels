@@ -122,15 +122,6 @@ function getArrayU8FromWasm0(ptr, len) {
 }
 /**
  * @param {number} code_v
- * @returns {number}
- */
-export function codeHttpStatus(code_v) {
-    const ret = wasm.codeHttpStatus(code_v);
-    return ret;
-}
-
-/**
- * @param {number} code_v
  * @returns {string}
  */
 export function codeString(code_v) {
@@ -144,6 +135,15 @@ export function codeString(code_v) {
     } finally {
         wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
     }
+}
+
+/**
+ * @param {number} code_v
+ * @returns {number}
+ */
+export function codeHttpStatus(code_v) {
+    const ret = wasm.codeHttpStatus(code_v);
+    return ret;
 }
 
 const ConnectAdapterFinalization = (typeof FinalizationRegistry === 'undefined')

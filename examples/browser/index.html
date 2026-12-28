@@ -49,7 +49,9 @@ for (const [name, page, run, server] of LANGS) {
     document.body.appendChild(frame);
     const win = frame.contentWindow;
     let ws, poll, timer, peer;
+    let phase = "loading the browser runtime";
     async function exerciseServer() {
+      phase = "negotiating the browser server";
       peer = new RTCPeerConnection();
       const incoming = new Promise(resolve => peer.ondatachannel = e => resolve(e.channel));
       await peer.setRemoteDescription({type: "offer", sdp: win.__offer});
@@ -63,18 +65,29 @@ for (const [name, page, run, server] of LANGS) {
       const [dc] = await Promise.all([incoming, win.__runServer()]);
       const channel = transport.value === "connect"
         ? createConnectMuxChannel(connectFrameChannel(dc)) : new Channel(dc);
+      phase = "running Echo";
       const lines = [];
       await exercise(new EchoClient(channel), line => lines.push(line));
       return {lines};
     }
     async function exerciseClient() {
+      phase = "waiting for the signaling answer";
       ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/`);
       const answer = await new Promise((resolve, reject) => {
         ws.onopen = () => ws.send(JSON.stringify({kind:"offer", sdp:win.__offer}));
-        ws.onmessage = e => resolve(JSON.parse(e.data).sdp);
+        ws.onmessage = e => {
+          try {
+            const msg = JSON.parse(e.data);
+            if (msg.kind !== "answer" || !msg.sdp) throw Error("Missing answer");
+            resolve(msg.sdp);
+          } catch { reject(Error("Invalid signaling answer")); }
+        };
+        ws.onclose = () => reject(Error("Signaling closed before the answer"));
         ws.onerror = () => reject(Error("Signaling failed"));
       });
+      phase = "installing the answer";
       await win.__acceptAnswer(answer);
+      phase = "running Echo";
       return win[run]();
     }
     async function call() {
@@ -86,12 +99,13 @@ for (const [name, page, run, server] of LANGS) {
       });
       clearInterval(poll);
       const result = await (serving ? exerciseServer() : exerciseClient());
+      if (!frame.isConnected) return;
       out.textContent = `${name}: ${role.value} · ${transport.selectedOptions[0].text}\n` +
         (result.lines?.join("\n") ?? JSON.stringify(result, null, 2));
     }
     try {
       await Promise.race([call(), new Promise((_, reject) => {
-        timer = setTimeout(() => reject(Error("Echo timed out")), 60000);
+        timer = setTimeout(() => reject(Error("Echo timed out while " + phase)), 60000);
       })]);
     } catch (error) {
       out.textContent = `${name} failed. ${error.message}`;

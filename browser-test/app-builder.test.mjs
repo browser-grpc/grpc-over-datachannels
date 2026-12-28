@@ -67,6 +67,27 @@ async function cli(cwd,base,env={}) {
 async function tab(url) {
   const p=await browser.newPage();
   debug(p);
+  // Keep bounded phase timings for failed dials, never candidate addresses,
+  // invitations or payloads. Preserve the generated app's own deadline.
+  await p.addInitScript(()=>{
+    if (!window.RTCPeerConnection) return;
+    const phases=window.__rtcPhases=[];
+    let id=0;
+    window.RTCPeerConnection=new Proxy(window.RTCPeerConnection,{
+      construct(target,args,newTarget) {
+        const pc=Reflect.construct(target,args,newTarget);
+        const number=++id;
+        function record(event) {
+          phases.push([number,Math.round(performance.now()),event.type,
+            pc.iceGatheringState,pc.iceConnectionState,pc.connectionState]);
+          if (phases.length>40) phases.shift();
+        }
+        for (const name of ["icegatheringstatechange","iceconnectionstatechange",
+          "signalingstatechange","connectionstatechange","datachannel"]) pc.addEventListener(name,record);
+        return pc;
+      }
+    });
+  });
   await p.goto(url);
   await p.waitForFunction(()=>document.getElementById("status").textContent==="Ready");
   return p;
@@ -83,7 +104,7 @@ async function web(p) {
     assert.match(status,new RegExp((/ServerStream|Bidi/.test(path)?2:1)+" replies"));
   }
 }
-async function check(preset,t,env) {
+async function check(preset,t,env,{stall=false}={}) {
   const cwd=await generate(preset,t);
   const c=await config(cwd);
   const pages=[];
@@ -102,11 +123,30 @@ async function check(preset,t,env) {
       else {
         const client=await tab(host.base);
         pages.push(client);
+        if (stall) await client.evaluate(()=>{
+          // The server has answered. The first client never installs the SDP.
+          const original=RTCPeerConnection.prototype.setRemoteDescription;
+          window.stalledPeer=null;
+          RTCPeerConnection.prototype.setRemoteDescription=function(...args){
+            if (window.stalledPeer) return original.apply(this,args);
+            window.stalledPeer=this;
+            return new Promise(()=>{});
+          };
+        });
         await web(client);
+        if (stall) {
+          assert.equal(await client.evaluate(()=>window.stalledPeer?.signalingState),"closed");
+          assert.equal((await pages[0].textContent("#output")).match(/Connected/g)?.length,4);
+          console.log(engine,"stalled browser handshake recovered before dispatch");
+        }
       }
     }
     console.log(engine,preset,c.transport,"OK");
   } catch (e) {
+    for (const p of pages) {
+      const traces=await p.evaluate(()=>window.__rtcPhases).catch(()=>null);
+      if (traces?.length) console.error("RTC phases",JSON.stringify(traces));
+    }
     console.error(engine,preset,c.transport,host?.log().slice(-850));
     throw e;
   } finally {
@@ -230,10 +270,9 @@ async function direct(t) {
     await page.selectOption("#app-auth","none");
   }
 }
-try {
-  await page.goto(pageUrl+"?app=1&gen=js");
-  await page.waitForFunction(()=>!document.getElementById("app-download").disabled);
+async function suite() {
   for(const t of ["grpc-dc","connect-dc"]) await direct(t);
+  await check("pair","connect-dc",undefined,{stall:true});
   await companion();
   await page.click("#app-example summary");
   await page.click("#app-test");
@@ -307,6 +346,20 @@ try {
   assert.match(await customTab.textContent("#output"),/ordered/);
   await customTab.close();
   console.log(engine,"custom service, request and handler OK");
+}
+try {
+  await page.goto(pageUrl+"?app=1&gen=js");
+  await page.waitForFunction(()=>!document.getElementById("app-download").disabled);
+  if (process.argv[3]==="--stress-pairs") {
+    const rounds=Number(process.env.PAIR_ROUNDS??100);
+    assert.ok(Number.isSafeInteger(rounds) && rounds>0,"PAIR_ROUNDS must be a positive integer");
+    for (let i=1;i<=rounds;i++) {
+      console.log("Connect pair",i,"of",rounds);
+      await check("pair","connect-dc");
+    }
+  } else {
+    await suite();
+  }
 } finally {
   for (const child of children) child.kill();
   await browser.close();

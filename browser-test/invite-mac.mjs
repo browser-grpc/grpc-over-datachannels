@@ -1,4 +1,5 @@
 // Optional local CI. SSH carries the fixture and diagnostics, never the RPCs.
+import {BlockList} from "node:net";
 import {spawn,execFileSync} from "node:child_process";
 import {readFileSync} from "node:fs";
 import {once} from "node:events";
@@ -112,4 +113,47 @@ export async function nativeProbe(socket,{host,port},{local=false}={}) {
     agent.end();
     await agent.closed;
   }
+}
+
+// Opt-in LAN fixture only. The remote address comes from the SSH helper,
+// never an ICE candidate. Modify only active state, not the saved connection.
+export function leaseLanRoute(host,{address,report},run=(file,args)=>
+  execFileSync(file,args,{encoding:"utf8",stdio:"pipe",timeout:10000})) {
+  const subnet=new BlockList();
+  subnet.addSubnet(host,64,"ipv6");
+  if(!globalV6(host)||!globalV6(address)||host===address||!subnet.check(address,"ipv6")||
+     !report.toServer||!report.returnRoute?.sameInterface) throw Error("Expected a reachable Mac on the same LAN prefix");
+  const target=address+"/128";
+  function command(file,...args) {
+    try {return run(file,args);}
+    catch {throw Error(file+" failed during temporary IPv6 route check");}
+  }
+  const route=(...args)=>JSON.parse(command("ip","-6","-j","route",...args));
+  const lookup=()=>route("get",address,"from",host)[0];
+  const exists=()=>route("show","exact",target).length>0;
+  const {dev,gateway}=lookup();
+  if(!gateway) return;
+  if(!dev || exists()) throw Error("Refusing to replace an existing IPv6 host route");
+  const change=op=>command("nmcli","device","modify",dev,op+"ipv6.routes",target);
+  let active=true;
+  const interrupt=()=>process.exit(130);
+  const terminate=()=>process.exit(143);
+  function restore(){
+    if(!active) return;
+    change("-");
+    if(exists()) throw Error("Check temporary IPv6 route cleanup");
+    active=false;
+    process.off("exit",restore);
+    process.off("SIGINT",interrupt);
+    process.off("SIGTERM",terminate);
+  }
+  change("+");
+  process.once("exit",restore);
+  process.once("SIGINT",interrupt);
+  process.once("SIGTERM",terminate);
+  try {
+    const after=lookup();
+    if(after.gateway || after.dev!==dev || !exists()) throw Error("Temporary IPv6 route did not take effect");
+    return restore;
+  } catch(error) {restore();throw error;}
 }

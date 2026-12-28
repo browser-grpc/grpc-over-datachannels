@@ -88,16 +88,23 @@ async function start() {
       const ice=rtc && !direct?JSON.parse($("ice").value):[];
       if (serving) {
         const {signal,answer}=await import("./rtc.mjs");
+        // An abandoned offer must not block the next client for 30 seconds.
+        // Bound in-flight handshakes and isolate errors to the failed peer.
+        const pending=new Set();
         status("Listening");
         while (!run.signal.aborted) {
+          if (pending.size>=8) await Promise.race(pending);
           const {id,sdp,ready}=await signal(location.origin,"wait",{},run.signal);
           if (!id) continue;
-          await answer(sdp,ice,(dc,close)=>{
+          const task=answer(sdp,ice,(dc,close)=>{
             peers.add(close);
             dataServer(app,dc,dispatch);
             log({event:"Connected"});
             dc.addEventListener("close",()=>peers.delete(close));
-          },value=>signal(location.origin,"reply",{id,sdp:value},run.signal),ready,run.signal);
+          },(value,limit)=>signal(location.origin,"reply",{id,sdp:value},limit),ready,run.signal)
+            .catch(()=>{ if (!run.signal.aborted) log({event:"Handshake failed"}); })
+            .finally(()=>pending.delete(task));
+          pending.add(task);
         }
         status("Stopped");
         return;
@@ -139,6 +146,7 @@ async function start() {
     } catch (error) {
       status(run.signal.aborted ? run.signal.reason?.name==="AbortError"?"Stopped":run.signal.reason.message : error.message);
     } finally {
+      if (serving) run.abort();
       clearTimeout(timer);
       endpoint?.close?.();
       for (const close of peers) close();

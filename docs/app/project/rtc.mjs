@@ -69,16 +69,42 @@ async function negotiate(ice,signal,setup) {
   finally { signal.removeEventListener("abort",cancel); }
 }
 
-export function dial(base,ice,attach,signalAbort) {
-  return negotiate(ice,signalAbort,async peer=>{
-    const {sdp,ready}=await signal(base,"offer",{type:"offer",sdp:await peer.offer(),ready:true},signalAbort);
-    await peer.finish(sdp);
-    const dc=await peer.channel(true);
-    // Wait for the server to install its handlers before sending the first frame.
-    if (ready) await (peer.ready?.() ?? new Promise(resolve=>dc.addEventListener("message",resolve,{once:true})));
+// Only retry a stalled browser handshake, never a signaling rejection,
+// explicit cancellation or a call. Both peers share the original deadline.
+export async function dial(base,ice,attach,signalAbort) {
+  const stalled=new Error("Browser handshake stalled");
+  async function attempt(retry) {
+    const control=new AbortController();
+    const limit=retry?AbortSignal.any([signalAbort,control.signal]):signalAbort;
+    let timer;
+    try {
+      if (retry) timer=setTimeout(()=>control.abort(stalled),3000);
+      return await negotiate(ice,limit,async peer=>{
+        const offer=await peer.offer();
+        limit.throwIfAborted();
+        const {sdp,ready}=await signal(base,"offer",{type:"offer",sdp:offer,ready:true},limit);
+        limit.throwIfAborted();
+        await peer.finish(sdp);
+        limit.throwIfAborted();
+        const dc=await peer.channel(true);
+        // Wait for the server to install its handlers before sending the first frame.
+        if (ready) await (peer.ready?.() ?? new Promise(resolve=>dc.addEventListener("message",resolve,{once:true})));
+        limit.throwIfAborted();
+        return {dc,close:peer.close};
+      });
+    } finally { clearTimeout(timer); }
+  }
+  let link;
+  try { link=await attempt(browser); }
+  catch (error) {
     signalAbort.throwIfAborted();
-    return {call:attach(dc),close:peer.close};
-  });
+    if (error!==stalled) throw error;
+    link=await attempt(false);
+  }
+  try {
+    signalAbort.throwIfAborted();
+    return {call:attach(link.dc),close:link.close};
+  } catch (error) { link.close();throw error; }
 }
 
 export function answer(sdp,ice,attach,reply,notify=true,stop) {
@@ -87,7 +113,8 @@ export function answer(sdp,ice,attach,reply,notify=true,stop) {
   return negotiate(ice,limit,async peer=>{
     const response=await peer.accept(sdp);
     limit.throwIfAborted();
-    await reply(response);
+    await reply(response,limit);
+    limit.throwIfAborted();
     const dc=await peer.channel(false);
     limit.throwIfAborted();
     attach(dc,peer.close);

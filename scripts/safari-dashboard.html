@@ -14,8 +14,8 @@ th,td{padding:13px;border-bottom:1px solid #e1ece8}th:first-child,td:first-child
 <p id="status"></p>
 <section><table><thead><tr><th>Runtime</th><th>Dials</th><th>Setup p50</th><th>Setup p95</th><th>Reconnect p50</th><th>Reconnect p95</th><th>IPv4 fallback</th><th>NAT reset</th></tr></thead><tbody id="timing"></tbody></table></section>
 <p>Times in milliseconds. Each new LAN invitation runs four Echo methods and reconnects. The separate fault tests drop IPv6 checks and replace a simulated UDP mapping.</p>
-<section><table><thead><tr><th>Runtime</th><th>LAN IPv6</th><th>Port mismatch</th><th>Dropped packets</th><th>Connect spans</th><th>Proofs</th><th>Mesh</th></tr></thead><tbody id="signals"></tbody></table></section>
-<p>Port mismatch counts dials with no shared UDP port between discovery and RPC traffic. A return code can point to the wrong endpoint. Port reuse alone cannot confirm carrier reachability. LAN IPv6 is diagnostic. IPv4 fallback is required.</p></main>
+<section><table><thead><tr><th>Runtime</th><th>LAN IPv6</th><th>IPv6 UDP to server / Mac</th><th>ICE received / answered</th><th>Shared STUN port</th><th>RPC port mismatch</th><th>Dropped packets</th><th>Connect spans</th><th>Proofs</th><th>Mesh</th></tr></thead><tbody id="signals"></tbody></table></section>
+<p>Shared STUN port counts dials that reused a UDP port across the two discovery listeners. RPC port mismatch counts dials with no shared UDP port between discovery and RPC traffic. A return code can point to the wrong endpoint. Port reuse alone cannot confirm carrier reachability. LAN IPv6 is diagnostic. IPv4 fallback is required.</p></main>
 <script>
 const runs=/*DATA*/[];
 const el=id=>document.getElementById(id);
@@ -31,7 +31,10 @@ function select(){
  el("status").textContent=ok?"Passed · Direct RPC, fallback, mapping reset, authenticated Connect, trace propagation, mesh and paired credentials":"Failed or incomplete · See the private run log";
  for(const r of run.runtimes){
    row("timing",[r.target,r.connections,r.setup.p50,r.setup.p95,r.recovery.p50,r.recovery.p95,r.fallbackMs,r.resetMs]);
-   row("signals",[r.target,r.ipv6?"Connected":"Unavailable",r.reuse.none+" / "+r.connections,r.dropped,r.traced,r.proofs,"Passed"]);
+   const n=r.network;
+   const pair=(a,b)=>(a??"–")+" / "+(b??"–");
+   row("signals",[r.target,(r.ipv6?"Connected":"Unavailable")+(n?.temporaryRoute?" (temporary route)":""),pair(n?.toServer,n?.toMac)+(n?.gateway?" via gateway":""),
+     pair(n?.authenticated,n?.responses),pair(n?.sharedDiscovery,r.connections),r.reuse.none+" / "+r.connections,r.dropped,r.traced,r.proofs,"Passed"]);
  }
 }
 runs.forEach(r=>el("run").add(new Option(r.stamp+" · "+r.commit+(r.runtimes.length?" ✓":" ×"))));

@@ -2,8 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {summarize,verify} from "../scripts/safari-report.mjs";
 
-function fixture() {
-  const targets=["iOS 18.4","iOS 18.5"];
+function fixture(targets=["iOS 18.5","iOS 27.3"]) {
   const invitations=targets.flatMap(target=>Array.from({length:23},(_,i)=>({
     target,scenario:i<20?"direct":["fallback","connect","nat"][i-20],round:i+1,rounds:20,
     attempts:i===20?4:2,setupMs:20-i+10,recoveryMs:100+i,elapsedMs:50,
@@ -37,4 +36,26 @@ test("fail on stale, incomplete or unverified evidence",()=>{
     change(...args);
     assert.throws(()=>summarize(...args));
   }
+});
+
+test("retired runtimes only qualify for the history dashboard",()=>{
+  const retired=["iOS 18.4","iOS 18.5"];
+  const args=fixture(retired);
+  assert.throws(()=>summarize(...args));
+  assert.deepEqual(summarize(...args,{history:true}).map(r=>r.target),retired);
+  args[0].pop();
+  assert.throws(()=>summarize(...args,{history:true}));
+});
+
+test("keep one-way IPv6 and discovery overlap separate from a successful RPC",()=>{
+  const args=fixture();
+  for(const row of args[0])Object.assign(row.lanPorts,{discovery:[2,2],discoveryShared:1});
+  Object.assign(args[0][0],{native6:{toServer:12,toMac:0,sentEach:12,returnRoute:{viaGateway:true}},
+    ipv6Evidence:{authenticated:8},v6:{responses:0,opened:false}});
+  const [first]=summarize(...args);
+  assert.equal(first.ipv6,false);
+  assert.equal(first.reuse.none,20);
+  assert.deepEqual(first.network,{sharedDiscovery:20,toServer:12,toMac:0,sent:12,gateway:true,authenticated:8,responses:0});
+  args[0][1].lanPorts.discoveryShared=3;
+  assert.throws(()=>summarize(...args));
 });

@@ -10,7 +10,7 @@ import {discover,open} from "../examples/trust/mobile.mjs";
 import {start} from "../examples/rendezvous/invite-server.mjs";
 import {requireConnection} from "./invite-gate.mjs";
 import {compareListeners} from "./invite-ports.mjs";
-import {withWifi,nativeProbe,macLanAddress} from "./invite-mac.mjs";
+import {leaseLanRoute,withWifi,nativeProbe,macLanAddress} from "./invite-mac.mjs";
 import {StunMessage} from "../webrtc/js/stun.js";
 import {usable} from "../examples/mesh/directory.mjs";
 import {mappings} from "../examples/rendezvous/port-check.mjs";
@@ -120,6 +120,9 @@ const internet=process.env.DIRECT_HOTSPOT==="1";
 const wifi=process.env.DIRECT_MAC_WIFI==="1";
 const local6=process.env.DIRECT_LOCAL_IPV6==="1";
 if(local6 && (internet || wifi)) throw Error("Use local IPv6 only on the LAN");
+const route6=process.env.DIRECT_LAN_IPV6_ROUTE==="1";
+if(route6 && (!local6 || !ipv6() || !process.env.MOBILE_SSH_HOST || process.platform!=="linux"))
+  throw Error("The temporary route requires Linux, local IPv6 and the Mac SSH fixture");
 const diagnose=local6 || process.env.DIRECT_DIAGNOSE_IPV6==="1";
 const compareLan=process.env.DIRECT_COMPARE_PORTS==="1";
 if(compareLan && (internet || (diagnose && !local6) || wifi)) throw Error("Port comparison runs only on the LAN");
@@ -137,8 +140,8 @@ async function fixture(out,html,round,scenario) {
   const service=scenario==="connect"?await connectFixture():null;
   const listener=await start(internet?{out,servers:await stunEndpoints()}:{out,fixture:true,address,serve:service?.serve})
     .catch(error=>{service?.close();throw error;});
-  let v6,controls,fault;
-  const close=async()=>{service?.close();fault?.close();controls?.close();await listener.close();await v6?.close();};
+  let v6,controls,fault,restore;
+  const close=async()=>{restore?.();service?.close();fault?.close();controls?.close();await listener.close();await v6?.close();};
   try {
     const code=l=>readFileSync(join(l.dir,"message.txt"),"utf8");
     const invite=decodeInvite(code(listener));
@@ -157,6 +160,19 @@ async function fixture(out,html,round,scenario) {
       if(wifi || (local6 && process.env.MOBILE_SSH_HOST)) {
         try {native6=await nativeProbe(v6.socket,decodeInvite(code(v6)).descriptor,{local:local6});}
         catch {native6={report:{unavailable:true}};}
+      }
+      if(route6) {
+        const desc=decodeInvite(code(v6)).descriptor;
+        if(!native6?.address) throw Error("No Mac IPv6 probe");
+        restore=leaseLanRoute(desc.host,native6);
+        if(restore) {
+          const before=native6;
+          await new Promise(resolve=>setTimeout(resolve,2500));
+          native6=await nativeProbe(v6.socket,desc,{local:true});
+          native6.report.before=before.report;
+          if(native6.address!==before.address) throw Error("Mac IPv6 address changed");
+        }
+        if(!native6.report.toServer || !native6.report.toMac) throw Error("No bidirectional LAN IPv6 path");
       }
       probe=await ipv6Check(v6.socket,code(v6),{local:local6});
       probe.options.prime=wifi && Boolean(native6?.address);
@@ -270,6 +286,7 @@ async function run(target,signal) {
       pending=res;
       const report=active.report();
       console.log(JSON.stringify({target:target.label,round,rounds,scenario,...data,...report}));
+      if(round===1 && route6 && !data.v6?.opened) throw Error("Required Safari IPv6 connection failed");
       if(round===1 && local6 && !data.v6?.opened) console.error(target.label+" local IPv6 unavailable or did not open a channel");
       if(compareLan && report.lanPorts?.reuse==="unknown") throw Error(target.label+" incomplete LAN port observations");
       if(scenario==="fallback" && !(report.dropped6>0 && data.attempts===4))

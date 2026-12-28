@@ -326,3 +326,47 @@ fn stats_count_retransmits_and_duplicates() {
     assert!(server.dup_chunks >= 1, "duplicate delivery must count: {server:?}");
     assert!(server.packets_received >= 1);
 }
+
+#[test]
+fn persistent_gap_allows_one_fast_retransmit_per_chunk_and_timeout_recovery() {
+    let mut link = Link::new();
+    link.handshake();
+    let mut received = Vec::new();
+    let send = |link: &mut Link, n| {
+        let mut packets = link.client.send_data(0, 53, &[n], SendOptions::default(), link.now);
+        assert_eq!(packets.len(), 1);
+        packets.pop().unwrap()
+    };
+    for first in [0u8, 8] {
+        let missing = send(&mut link, first);
+        let mut retries = Vec::new();
+        // Keep the gap open while each SACK acknowledges a new chunk.
+        for report in 1..=7 {
+            let packet = send(&mut link, first + report);
+            link.now += 1;
+            let (acks, events) = link.server.handle_packet(&packet, link.now);
+            assert!(events.is_empty());
+            assert_eq!(acks.len(), 1);
+            link.now += 1;
+            retries.extend(link.client.handle_packet(&acks[0], link.now).0);
+            assert_eq!(retries.len(), usize::from(report >= 3), "gap report {report}");
+        }
+        assert_eq!(retries[0], missing);
+        if first == 8 {
+            // Lose the fast retry on the second gap. T3 must still fire.
+            link.now += 5000;
+            retries = link.client.tick(link.now).0;
+            assert_eq!(retries, [missing]);
+        }
+        for event in link.deliver_to_server(retries) {
+            if let Event::Data { payload, .. } = event {
+                received.extend(payload);
+            }
+        }
+        assert_eq!(received, (0..first + 8).collect::<Vec<_>>());
+        link.now += 5000;
+        assert!(link.client.tick(link.now).0.is_empty());
+    }
+    assert_eq!(link.client.stats().fast_retransmits, 2);
+    assert_eq!(link.client.stats().retransmits, 3);
+}

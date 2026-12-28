@@ -148,7 +148,7 @@ After installing dependencies and running `npm run build` in this directory, run
 node examples/trust/mobile.mjs
 
 # Start the selected iPhone versions over SSH.
-MOBILE_SSH_HOST=my-mac MOBILE_IOS_VERSIONS=18.4,18.5 \
+MOBILE_SSH_HOST=my-mac MOBILE_IOS_VERSIONS=18.5,27.3 \
   node examples/trust/mobile.mjs > mobile-results.jsonl
 ```
 
@@ -162,7 +162,7 @@ Each browser creates, reopens and deletes a disposable encrypted IndexedDB crede
 
 ### Test two browsers together
 
-Install dependencies in both example directories as described above. Use the same SSH and device variables as for the matrix. Select two iPhone runtimes with `MOBILE_IOS_VERSIONS=18.4,18.5`. The pair uses the last two selected runtimes by default. Explicit `MOBILE_TARGETS=ios,android` selects one iPhone and one Android device.
+Install dependencies in both example directories as described above. Use the same SSH and device variables as for the matrix. Select two iPhone runtimes with `MOBILE_IOS_VERSIONS=18.5,27.3`. The pair uses the last two selected runtimes by default. Explicit `MOBILE_TARGETS=ios,android` selects one iPhone and one Android device.
 
 ```sh
 node examples/trust/mobile-pair.mjs

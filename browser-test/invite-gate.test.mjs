@@ -47,5 +47,6 @@ test("compare authenticated ICE against both STUN listeners without reporting ad
   assert.equal(report([1],[2],[3]).reuse,"none");
   assert.equal(report([1],[2],[1]).reuse,"partial");
   assert.equal(report([1,2],[1,2],[1,2]).reuse,"observed");
-  assert.deepEqual(report([4001],[4002],[4003]),{discovery:[1,1],ice:1,shared:0,reuse:"none"});
+  assert.equal(report([1,2],[1,2],[3]).discoveryShared,2);
+  assert.deepEqual(report([4001],[4002],[4003]),{discovery:[1,1],discoveryShared:0,ice:1,shared:0,reuse:"none"});
 });

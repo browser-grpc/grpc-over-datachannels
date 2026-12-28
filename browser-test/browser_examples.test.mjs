@@ -46,6 +46,25 @@ async function runBrowser(name) {
     const page = await browser.newPage();
     page.on("pageerror", (err) => console.log(`[${name} pageerror] ${err.message}`));
     await page.goto(`http://127.0.0.1:${port}/`);
+    // Abandon a real offer before ICE completes. The server must remain
+    // available for the matrix even if the socket closes during Peer.create.
+    await page.evaluate(async () => {
+      const pc = new RTCPeerConnection();
+      const socket = new WebSocket("ws://" + location.host + "/");
+      const connected = new Promise((resolve, reject) => {
+        socket.onopen = resolve;
+        socket.onerror = () => reject(Error("Example signaling failed"));
+      });
+      try {
+        pc.createDataChannel("rpc");
+        await connected;
+        const {sdp} = await pc.createOffer();
+        socket.send(JSON.stringify({kind:"offer", sdp}));
+      } finally {
+        socket.close();
+        pc.close();
+      }
+    });
     page.on("response", res => { if (!res.ok()) console.log(name, res.status(), res.url()); });
     for (const role of ["server", "client"]) for (const transport of ["grpc", "connect"]) {
       await page.selectOption("#role", role);

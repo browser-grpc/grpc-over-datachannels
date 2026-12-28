@@ -74,3 +74,44 @@ func TestSctpStatsCountRetransmitsAndDuplicates(t *testing.T) {
 		t.Fatalf("packets received: %+v", serverStats)
 	}
 }
+
+func TestSctpPersistentGapFastRetransmitsOnce(t *testing.T) {
+	client, server := newSctpAssoc(true), newSctpAssoc(false)
+	packet := client.Connect(0)
+	for _, to := range []sctpAssoc{server, client, server, client} {
+		replies, _ := to.HandlePacket(packet, 0)
+		if len(replies) != 0 {
+			packet = replies[0]
+		}
+	}
+	if !client.IsEstablished() || !server.IsEstablished() {
+		t.Fatal("not established")
+	}
+
+	// Withhold the first packet and its fast retry until the timeout.
+	for i := 0; i <= 7; i++ {
+		packets := client.SendData(0, PpidBinary, []byte{byte(i)}, SendOptions{}, 0)
+		if len(packets) != 1 {
+			t.Fatalf("send %d produced %d packets", i, len(packets))
+		}
+		if i == 0 {
+			continue
+		}
+		acks, _ := server.HandlePacket(packets[0], 0)
+		if len(acks) != 1 {
+			t.Fatalf("expected one SACK for packet %d, got %d", i, len(acks))
+		}
+		retries, _ := client.HandlePacket(acks[0], 0)
+		want := 0
+		if i == 3 {
+			want = 1
+		}
+		if len(retries) != want {
+			t.Fatalf("gap report %d produced %d retries, want %d", i, len(retries), want)
+		}
+	}
+	retries, _ := client.Tick(5000)
+	if s := client.Stats(); len(retries) != 1 || s.FastRetransmits != 1 || s.Retransmits != 2 {
+		t.Fatalf("timeout packets %d, stats %+v", len(retries), s)
+	}
+}

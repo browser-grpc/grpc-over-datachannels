@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   fetchRendezvousDescriptor,
+  openRendezvousTransport,
   synthesizeRendezvousOffer,
 } from "../src/rendezvous.js";
 
@@ -191,5 +192,50 @@ test("rendezvous emits multiple candidates and rejects malformed lines", () => {
   assert.match(offer, /2001:db8::1 65000 typ srflx/);
   for (const patch of [{ port: 0 }, { port: 65536 }, { host: "1\r\na=foo" }, { type: "bad" }]) {
     assert.throws(() => synthesizeRendezvousOffer({ ...host, candidates: [{ ...mapped, ...patch }] }));
+  }
+});
+
+test("rendezvous bounds stalled SDP, cancels late work and cleans up peers", async t => {
+  const original = globalThis.RTCPeerConnection;
+  t.after(() => {
+    if (original === undefined) delete globalThis.RTCPeerConnection;
+    else globalThis.RTCPeerConnection = original;
+  });
+  const descriptor = {
+    host: "203.0.113.10", port: 8443, iceUfrag: "abcd1234",
+    icePwd: "0123456789abcdefghijkl", fingerprint: "AB:CD",
+  };
+  for (const stage of ["remote", "answer", "local", "abort", "closed", "invalid"]) {
+    const controller = new AbortController();
+    const channel = new EventTarget();
+    let resolveStall;
+    const stalled = new Promise(resolve => { resolveStall = resolve; });
+    const events = [];
+    globalThis.RTCPeerConnection = class extends EventTarget {
+      createDataChannel() { return channel; }
+      setRemoteDescription() {
+        events.push("remote");
+        if (stage === "invalid") throw new TypeError("bad SDP");
+        if (stage === "abort") controller.abort();
+        if (stage === "closed") channel.dispatchEvent(new Event("close"));
+        if (stage !== "answer" && stage !== "local") return stalled;
+      }
+      createAnswer() {
+        events.push("answer");
+        if (stage === "answer") return stalled;
+      }
+      setLocalDescription() { events.push("local"); return stalled; }
+      close() { events.push("close"); }
+    };
+    const expected = stage === "invalid" ? {name:"TypeError"} :
+      stage === "abort" ? {name:"AbortError"} : {routeFailure:stage === "closed" ? "failed" : "timeout"};
+    await assert.rejects(openRendezvousTransport(descriptor, {
+      timeoutMs: 20, signal: controller.signal,
+    }), expected);
+    resolveStall();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(events.at(-1), "close");
+    assert.equal(events.filter(e => e === "close").length, 1);
+    if (stage === "local" || stage === "answer") assert.ok(events.includes(stage));
   }
 });

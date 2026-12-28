@@ -43,3 +43,16 @@ Each project uses the matching language image to run Echo and the [shared behavi
 | [Scala](examples/beginner/scala/) | [Examples and tests](scala/TESTS.md) | CI job | [Shared labs](examples/) |
 | [Swift](examples/beginner/swift/) | [Examples and tests](swift/TESTS.md) | CI job | [Shared labs](examples/) |
 | [Zig](examples/beginner/zig/) | [Examples and tests](zig/TESTS.md) | CI job | [Shared labs](examples/) |
+
+## Four projects to run in a browser
+
+Open a demo and use the two panels or split the session across two tabs in the same browser. Each peer can send and handle RPCs. For a local copy, download the source ZIP, unpack it and run `node start.mjs` with Node 22 or newer. Open the local address printed in the terminal.
+
+| Demo | Try this | Read the schema |
+|---|---|---|
+| [Three in a row](https://browser-grpc.github.io/grpc-over-datachannels/play/game/) | Alternate turns and win with three adjacent marks. | [Move and turn validation](docs/play/game/session.proto) |
+| [Peer chat](https://browser-grpc.github.io/grpc-over-datachannels/play/chat/) | Send a message from each side and check the receipts. | [Post and receipt](docs/play/chat/session.proto) |
+| [File transfer](https://browser-grpc.github.io/grpc-over-datachannels/play/files/) | Send a file up to 1 MiB and compare the verified size. | [Client streaming](docs/play/files/session.proto) |
+| [Shared notes](https://browser-grpc.github.io/grpc-over-datachannels/play/editor/) | Edit both drafts and publish one. Publishing the other detects the stale revision and preserves the draft. | [Revision checks](docs/play/editor/session.proto) |
+
+For a transport experiment, [compare SCTP retry traffic under loss](BENCHMARKS.md#sctp-retry-traffic-under-repeatable-loss).

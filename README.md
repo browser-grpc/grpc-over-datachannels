@@ -174,9 +174,9 @@ table runs natively in every language above and in real browsers.
 
 ## Provenance
 
-This public export is v0.58.1. See [generated code rights](GENERATED-CODE-LICENSE.md) and [license](LICENSE).
+This public export is v0.59.0. See [generated code rights](GENERATED-CODE-LICENSE.md) and [license](LICENSE).
 
-Exported from source commit `608927097463f452708471b0c2c169e21b023e02` by the project's
+Exported from source commit `34b8c5d7bb4c06d3da4d13b8bd77b5650908c267` by the project's
 code generator. This tree contains no build system: each language
 directory carries its runtime, generated stubs, examples, and
 tests in that language's usual layout.

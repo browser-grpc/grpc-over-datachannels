@@ -39,19 +39,35 @@ const http = createServer(async (req, res) => {
 });
 const wss = new WebSocketServer({ server: http });
 wss.on("connection", (ws) => {
+  // One offer per example. A tab can disappear during peer creation or ICE.
+  let answerer, started = false, closed = false;
+  function cleanup() {
+    closed = true;
+    const peer = answerer;
+    answerer = null;
+    peer?.close();
+  }
+  ws.on("close", cleanup);
   ws.on("message", async (data) => {
-    const msg = JSON.parse(String(data));
-    if (msg.kind === "offer") {
-      const answerer = await Peer.create();
+    if (closed || started) return;
+    started = true;
+    try {
+      const msg = JSON.parse(String(data));
+      if (msg.kind !== "offer" || typeof msg.sdp !== "string") throw Error("Expected an offer");
+      answerer = await Peer.create();
+      if (closed) return cleanup();
       const grpcServer = new Server();
       grpcServer.addService(createEchoService(handlers));
       ws.send(JSON.stringify({ kind: "answer", sdp: answerer.handleOffer(msg.sdp) }));
       const endpoint = await answerer.connect();
+      if (closed) return;
       endpoint.onchannel = channel => {
         if (channel.label === "connect") serveGeneratedService(connectFrameChannel(channel), createEchoService(handlers));
         else grpcServer.serve(channel);
       };
-      ws.on("close", () => answerer.close());
+    } catch {
+      cleanup();
+      ws.socket.end();
     }
   });
 });

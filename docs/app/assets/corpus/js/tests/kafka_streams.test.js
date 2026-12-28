@@ -31,6 +31,7 @@ import {
   ConsumeRequest,
   CreateTopicsRequest,
   DeleteTopicsRequest,
+  MetadataRequest,
   NewTopic,
   ProduceRequest,
   Record,
@@ -679,7 +680,18 @@ test("kafka streams session window merges by gap", { skip: !PROXY_ADDR }, async 
     assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
   }
   const { Step, FetchWindowRequest } = await import("../src/kafka_streams_pb.js");
-  const T0 = 1_699_999_980_000n;
+  // CreateTopics may return before both leaders are visible to the
+  // topology task. Poll metadata without auto-creating a missing topic.
+  for (let attempt = 0; ; attempt++) {
+    const { topics } = await kafka.metadata(new MetadataRequest({ topics: [source, sink] }));
+    if ([source, sink].every(topic => topics.some(t => t.name === topic && t.errorCode === 0 &&
+        t.partitions.length === 1 && t.partitions[0].errorCode === 0 && t.partitions[0].leaderId >= 0))) break;
+    assert.ok(attempt < 49, "Kafka session fixture did not acquire both leaders");
+    await sleep(100);
+  }
+  // Preserve the exact event-time gaps without depending on retention of
+  // historical timestamps or the broker accepting future-dated records.
+  const T0 = BigInt(Date.now()) - 120_000n;
   const info = await streams.createTopology(new CreateTopologyRequest({
     topology: new Topology({
       name, sourceTopic: source, sinkTopic: sink,
@@ -709,10 +721,12 @@ test("kafka streams session window merges by gap", { skip: !PROXY_ADDR }, async 
       got = await streams.fetchWindow(new FetchWindowRequest({
         topology: name, key: "click", windowStartMs: start, windowEndMs: end,
       }));
-      if (got.found) break;
+      if (got.found) return got;
+      const state = await streams.describeTopology(new DescribeTopologyRequest({ name }));
+      assert.equal(state.state, "RUNNING", state.error || state.state);
       await sleep(250);
     }
-    return got;
+    assert.fail("Missing click session at offset " + (start - T0) + "ms");
   };
   const s1 = await fetchWin(T0, T0 + 10_001n);
   assert.equal(s1.found, true);

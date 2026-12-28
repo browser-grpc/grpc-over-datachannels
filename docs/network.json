@@ -1,6 +1,6 @@
 [
   {
-    "date": "2026-12-23",
+    "date": "2026-12-28",
     "engine": "Chromium 156.0.8078.4",
     "platform": "linux arm64",
     "bytes": 4096,
@@ -11,9 +11,9 @@
         "delay": 0,
         "loss": 0,
         "calls": 60,
-        "p50": 0.9,
-        "p95": 1.2,
-        "callsPerSecond": 1069.52,
+        "p50": 1.1,
+        "p95": 2.9,
+        "callsPerSecond": 749.06,
         "paths": [
           {
             "type": "prflx",
@@ -26,7 +26,277 @@
         ],
         "traffic": [
           {
+            "packets": 588,
+            "drops": 0
+          },
+          {
+            "packets": 590,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "direct",
+        "delay": 20,
+        "loss": 0,
+        "calls": 60,
+        "p50": 41.7,
+        "p95": 44.7,
+        "callsPerSecond": 23.71,
+        "paths": [
+          {
+            "type": "prflx",
+            "relay": null
+          },
+          {
+            "type": "host",
+            "relay": null
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 594,
+            "drops": 0
+          },
+          {
+            "packets": 588,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "direct",
+        "delay": 20,
+        "loss": 1,
+        "calls": 60,
+        "p50": 41.1,
+        "p95": 123,
+        "callsPerSecond": 14.65,
+        "paths": [
+          {
+            "type": "prflx",
+            "relay": null
+          },
+          {
+            "type": "host",
+            "relay": null
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 728,
+            "drops": 7
+          },
+          {
+            "packets": 742,
+            "drops": 6
+          }
+        ]
+      },
+      {
+        "route": "udp",
+        "delay": 0,
+        "loss": 0,
+        "calls": 60,
+        "p50": 0.5,
+        "p95": 0.7,
+        "callsPerSecond": 2027.03,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "udp"
+          },
+          {
+            "type": "relay",
+            "relay": "udp"
+          }
+        ],
+        "traffic": [
+          {
             "packets": 586,
+            "drops": 0
+          },
+          {
+            "packets": 586,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "udp",
+        "delay": 20,
+        "loss": 0,
+        "calls": 60,
+        "p50": 41.2,
+        "p95": 41.5,
+        "callsPerSecond": 24.28,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "udp"
+          },
+          {
+            "type": "relay",
+            "relay": "udp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 589,
+            "drops": 0
+          },
+          {
+            "packets": 586,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "udp",
+        "delay": 20,
+        "loss": 1,
+        "calls": 60,
+        "p50": 41.3,
+        "p95": 122.8,
+        "callsPerSecond": 14.3,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "udp"
+          },
+          {
+            "type": "relay",
+            "relay": "udp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 742,
+            "drops": 8
+          },
+          {
+            "packets": 744,
+            "drops": 9
+          }
+        ]
+      },
+      {
+        "route": "tcp",
+        "delay": 0,
+        "loss": 0,
+        "calls": 60,
+        "p50": 0.6,
+        "p95": 1.2,
+        "callsPerSecond": 1373,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "tcp"
+          },
+          {
+            "type": "relay",
+            "relay": "tcp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 732,
+            "drops": 0
+          },
+          {
+            "packets": 651,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "tcp",
+        "delay": 20,
+        "loss": 0,
+        "calls": 60,
+        "p50": 41.1,
+        "p95": 41.5,
+        "callsPerSecond": 24.29,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "tcp"
+          },
+          {
+            "type": "relay",
+            "relay": "tcp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 751,
+            "drops": 0
+          },
+          {
+            "packets": 652,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "tcp",
+        "delay": 20,
+        "loss": 1,
+        "calls": 60,
+        "p50": 80.9,
+        "p95": 82.1,
+        "callsPerSecond": 15.49,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "tcp"
+          },
+          {
+            "type": "relay",
+            "relay": "tcp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 753,
+            "drops": 8
+          },
+          {
+            "packets": 684,
+            "drops": 5
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "date": "2026-12-28",
+    "engine": "Chromium 156.0.8078.4",
+    "platform": "linux arm64",
+    "bytes": 4096,
+    "warmup": 5,
+    "rows": [
+      {
+        "route": "direct",
+        "delay": 0,
+        "loss": 0,
+        "calls": 60,
+        "p50": 0.6,
+        "p95": 1.1,
+        "callsPerSecond": 1538.46,
+        "paths": [
+          {
+            "type": "prflx",
+            "relay": null
+          },
+          {
+            "type": "host",
+            "relay": null
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 583,
             "drops": 0
           },
           {
@@ -40,9 +310,9 @@
         "delay": 20,
         "loss": 0,
         "calls": 60,
-        "p50": 41.3,
-        "p95": 41.8,
-        "callsPerSecond": 24.21,
+        "p50": 41.1,
+        "p95": 41.6,
+        "callsPerSecond": 24.31,
         "paths": [
           {
             "type": "prflx",
@@ -69,9 +339,9 @@
         "delay": 20,
         "loss": 1,
         "calls": 60,
-        "p50": 41.3,
-        "p95": 123,
-        "callsPerSecond": 14.73,
+        "p50": 41.5,
+        "p95": 163.4,
+        "callsPerSecond": 13.97,
         "paths": [
           {
             "type": "prflx",
@@ -83,555 +353,15 @@
           }
         ],
         "traffic": [
-          {
-            "packets": 728,
-            "drops": 8
-          },
-          {
-            "packets": 712,
-            "drops": 5
-          }
-        ]
-      },
-      {
-        "route": "udp",
-        "delay": 0,
-        "loss": 0,
-        "calls": 60,
-        "p50": 1,
-        "p95": 1.5,
-        "callsPerSecond": 898.2,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "udp"
-          },
-          {
-            "type": "relay",
-            "relay": "udp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 583,
-            "drops": 0
-          },
-          {
-            "packets": 586,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "udp",
-        "delay": 20,
-        "loss": 0,
-        "calls": 60,
-        "p50": 41.2,
-        "p95": 41.6,
-        "callsPerSecond": 24.24,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "udp"
-          },
-          {
-            "type": "relay",
-            "relay": "udp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 589,
-            "drops": 0
-          },
-          {
-            "packets": 586,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "udp",
-        "delay": 20,
-        "loss": 1,
-        "calls": 60,
-        "p50": 41.4,
-        "p95": 84.3,
-        "callsPerSecond": 17.5,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "udp"
-          },
-          {
-            "type": "relay",
-            "relay": "udp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 731,
-            "drops": 10
-          },
-          {
-            "packets": 751,
-            "drops": 2
-          }
-        ]
-      },
-      {
-        "route": "tcp",
-        "delay": 0,
-        "loss": 0,
-        "calls": 60,
-        "p50": 1,
-        "p95": 1.7,
-        "callsPerSecond": 937.5,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "tcp"
-          },
-          {
-            "type": "relay",
-            "relay": "tcp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 770,
-            "drops": 0
-          },
           {
             "packets": 733,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "tcp",
-        "delay": 20,
-        "loss": 0,
-        "calls": 60,
-        "p50": 41.4,
-        "p95": 44,
-        "callsPerSecond": 23.96,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "tcp"
+            "drops": 6
           },
           {
-            "type": "relay",
-            "relay": "tcp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 748,
-            "drops": 0
-          },
-          {
-            "packets": 668,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "tcp",
-        "delay": 20,
-        "loss": 1,
-        "calls": 60,
-        "p50": 41.3,
-        "p95": 81.6,
-        "callsPerSecond": 18.76,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "tcp"
-          },
-          {
-            "type": "relay",
-            "relay": "tcp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 797,
-            "drops": 4
-          },
-          {
-            "packets": 713,
-            "drops": 7
-          }
-        ]
-      }
-    ]
-  },
-  {
-    "date": "2026-12-23",
-    "engine": "Chromium 156.0.8078.4",
-    "platform": "linux arm64",
-    "bytes": 4096,
-    "warmup": 5,
-    "rows": [
-      {
-        "route": "direct",
-        "delay": 0,
-        "loss": 0,
-        "calls": 60,
-        "p50": 1,
-        "p95": 1.3,
-        "callsPerSecond": 1006.71,
-        "paths": [
-          {
-            "type": "prflx",
-            "relay": null
-          },
-          {
-            "type": "host",
-            "relay": null
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 588,
-            "drops": 0
-          },
-          {
-            "packets": 587,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "direct",
-        "delay": 20,
-        "loss": 0,
-        "calls": 60,
-        "p50": 41.3,
-        "p95": 41.8,
-        "callsPerSecond": 24.21,
-        "paths": [
-          {
-            "type": "prflx",
-            "relay": null
-          },
-          {
-            "type": "host",
-            "relay": null
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 594,
-            "drops": 0
-          },
-          {
-            "packets": 589,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "direct",
-        "delay": 20,
-        "loss": 1,
-        "calls": 60,
-        "p50": 41.3,
-        "p95": 82.1,
-        "callsPerSecond": 19.45,
-        "paths": [
-          {
-            "type": "prflx",
-            "relay": null
-          },
-          {
-            "type": "host",
-            "relay": null
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 780,
-            "drops": 9
-          },
-          {
-            "packets": 739,
-            "drops": 4
-          }
-        ]
-      },
-      {
-        "route": "udp",
-        "delay": 0,
-        "loss": 0,
-        "calls": 60,
-        "p50": 0.9,
-        "p95": 1.2,
-        "callsPerSecond": 1134.22,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "udp"
-          },
-          {
-            "type": "relay",
-            "relay": "udp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 584,
-            "drops": 0
-          },
-          {
-            "packets": 586,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "udp",
-        "delay": 20,
-        "loss": 0,
-        "calls": 60,
-        "p50": 41.4,
-        "p95": 41.9,
-        "callsPerSecond": 24.14,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "udp"
-          },
-          {
-            "type": "relay",
-            "relay": "udp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 589,
-            "drops": 0
-          },
-          {
-            "packets": 586,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "udp",
-        "delay": 20,
-        "loss": 1,
-        "calls": 60,
-        "p50": 41.6,
-        "p95": 493.6,
-        "callsPerSecond": 8.8,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "udp"
-          },
-          {
-            "type": "relay",
-            "relay": "udp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 766,
-            "drops": 13
-          },
-          {
-            "packets": 760,
-            "drops": 14
-          }
-        ]
-      },
-      {
-        "route": "tcp",
-        "delay": 0,
-        "loss": 0,
-        "calls": 60,
-        "p50": 0.8,
-        "p95": 1,
-        "callsPerSecond": 1252.61,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "tcp"
-          },
-          {
-            "type": "relay",
-            "relay": "tcp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 800,
-            "drops": 0
-          },
-          {
-            "packets": 761,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "tcp",
-        "delay": 20,
-        "loss": 0,
-        "calls": 60,
-        "p50": 41.4,
-        "p95": 42,
-        "callsPerSecond": 24.12,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "tcp"
-          },
-          {
-            "type": "relay",
-            "relay": "tcp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 769,
-            "drops": 0
-          },
-          {
-            "packets": 730,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "tcp",
-        "delay": 20,
-        "loss": 1,
-        "calls": 60,
-        "p50": 80.7,
-        "p95": 82.5,
-        "callsPerSecond": 14.93,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "tcp"
-          },
-          {
-            "type": "relay",
-            "relay": "tcp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 770,
-            "drops": 9
-          },
-          {
-            "packets": 739,
+            "packets": 694,
             "drops": 6
           }
         ]
-      }
-    ]
-  },
-  {
-    "date": "2026-12-23",
-    "engine": "Chromium 156.0.8078.4",
-    "platform": "linux arm64",
-    "bytes": 4096,
-    "warmup": 5,
-    "rows": [
-      {
-        "route": "direct",
-        "delay": 0,
-        "loss": 0,
-        "calls": 60,
-        "p50": 0.9,
-        "p95": 1.2,
-        "callsPerSecond": 1138.52,
-        "paths": [
-          {
-            "type": "prflx",
-            "relay": null
-          },
-          {
-            "type": "host",
-            "relay": null
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 586,
-            "drops": 0
-          },
-          {
-            "packets": 587,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "direct",
-        "delay": 20,
-        "loss": 0,
-        "calls": 60,
-        "p50": 41.2,
-        "p95": 41.6,
-        "callsPerSecond": 24.27,
-        "paths": [
-          {
-            "type": "prflx",
-            "relay": null
-          },
-          {
-            "type": "host",
-            "relay": null
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 594,
-            "drops": 0
-          },
-          {
-            "packets": 589,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "direct",
-        "delay": 20,
-        "loss": 1,
-        "calls": 60,
-        "p50": 41.3,
-        "p95": 41.8,
-        "callsPerSecond": 23.42,
-        "paths": [
-          {
-            "type": "prflx",
-            "relay": null
-          },
-          {
-            "type": "host",
-            "relay": null
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 590,
-            "drops": 7
-          },
-          {
-            "packets": 763,
-            "drops": 3
-          }
-        ]
       },
       {
         "route": "udp",
@@ -639,8 +369,8 @@
         "loss": 0,
         "calls": 60,
         "p50": 0.8,
-        "p95": 1.1,
-        "callsPerSecond": 1207.24,
+        "p95": 3,
+        "callsPerSecond": 857.14,
         "paths": [
           {
             "type": "relay",
@@ -653,7 +383,7 @@
         ],
         "traffic": [
           {
-            "packets": 579,
+            "packets": 586,
             "drops": 0
           },
           {
@@ -667,9 +397,9 @@
         "delay": 20,
         "loss": 0,
         "calls": 60,
-        "p50": 41.4,
-        "p95": 41.8,
-        "callsPerSecond": 24.13,
+        "p50": 41.1,
+        "p95": 42.6,
+        "callsPerSecond": 24.18,
         "paths": [
           {
             "type": "relay",
@@ -696,9 +426,9 @@
         "delay": 20,
         "loss": 1,
         "calls": 60,
-        "p50": 41.5,
-        "p95": 487.3,
-        "callsPerSecond": 12.89,
+        "p50": 41.3,
+        "p95": 82.2,
+        "callsPerSecond": 19.33,
         "paths": [
           {
             "type": "relay",
@@ -707,103 +437,373 @@
           {
             "type": "relay",
             "relay": "udp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 746,
-            "drops": 7
-          },
-          {
-            "packets": 707,
-            "drops": 5
-          }
-        ]
-      },
-      {
-        "route": "tcp",
-        "delay": 0,
-        "loss": 0,
-        "calls": 60,
-        "p50": 0.9,
-        "p95": 1.2,
-        "callsPerSecond": 1050.79,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "tcp"
-          },
-          {
-            "type": "relay",
-            "relay": "tcp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 785,
-            "drops": 0
-          },
-          {
-            "packets": 788,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "tcp",
-        "delay": 20,
-        "loss": 0,
-        "calls": 60,
-        "p50": 41.4,
-        "p95": 41.9,
-        "callsPerSecond": 24.07,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "tcp"
-          },
-          {
-            "type": "relay",
-            "relay": "tcp"
-          }
-        ],
-        "traffic": [
-          {
-            "packets": 771,
-            "drops": 0
-          },
-          {
-            "packets": 735,
-            "drops": 0
-          }
-        ]
-      },
-      {
-        "route": "tcp",
-        "delay": 20,
-        "loss": 1,
-        "calls": 60,
-        "p50": 81.2,
-        "p95": 121.4,
-        "callsPerSecond": 14.34,
-        "paths": [
-          {
-            "type": "relay",
-            "relay": "tcp"
-          },
-          {
-            "type": "relay",
-            "relay": "tcp"
           }
         ],
         "traffic": [
           {
             "packets": 773,
-            "drops": 12
+            "drops": 7
           },
           {
-            "packets": 728,
+            "packets": 682,
+            "drops": 6
+          }
+        ]
+      },
+      {
+        "route": "tcp",
+        "delay": 0,
+        "loss": 0,
+        "calls": 60,
+        "p50": 0.7,
+        "p95": 2,
+        "callsPerSecond": 1115.24,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "tcp"
+          },
+          {
+            "type": "relay",
+            "relay": "tcp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 717,
+            "drops": 0
+          },
+          {
+            "packets": 627,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "tcp",
+        "delay": 20,
+        "loss": 0,
+        "calls": 60,
+        "p50": 41.3,
+        "p95": 44.7,
+        "callsPerSecond": 23.92,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "tcp"
+          },
+          {
+            "type": "relay",
+            "relay": "tcp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 734,
+            "drops": 0
+          },
+          {
+            "packets": 617,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "tcp",
+        "delay": 20,
+        "loss": 1,
+        "calls": 60,
+        "p50": 41.5,
+        "p95": 81.6,
+        "callsPerSecond": 19.85,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "tcp"
+          },
+          {
+            "type": "relay",
+            "relay": "tcp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 729,
+            "drops": 4
+          },
+          {
+            "packets": 627,
+            "drops": 3
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "date": "2026-12-28",
+    "engine": "Chromium 156.0.8078.4",
+    "platform": "linux arm64",
+    "bytes": 4096,
+    "warmup": 5,
+    "rows": [
+      {
+        "route": "direct",
+        "delay": 0,
+        "loss": 0,
+        "calls": 60,
+        "p50": 0.5,
+        "p95": 1.3,
+        "callsPerSecond": 1503.76,
+        "paths": [
+          {
+            "type": "prflx",
+            "relay": null
+          },
+          {
+            "type": "host",
+            "relay": null
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 587,
+            "drops": 0
+          },
+          {
+            "packets": 587,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "direct",
+        "delay": 20,
+        "loss": 0,
+        "calls": 60,
+        "p50": 40.9,
+        "p95": 41.3,
+        "callsPerSecond": 24.4,
+        "paths": [
+          {
+            "type": "prflx",
+            "relay": null
+          },
+          {
+            "type": "host",
+            "relay": null
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 595,
+            "drops": 0
+          },
+          {
+            "packets": 590,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "direct",
+        "delay": 20,
+        "loss": 1,
+        "calls": 60,
+        "p50": 41.2,
+        "p95": 488.2,
+        "callsPerSecond": 11.18,
+        "paths": [
+          {
+            "type": "prflx",
+            "relay": null
+          },
+          {
+            "type": "host",
+            "relay": null
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 773,
+            "drops": 8
+          },
+          {
+            "packets": 768,
             "drops": 7
+          }
+        ]
+      },
+      {
+        "route": "udp",
+        "delay": 0,
+        "loss": 0,
+        "calls": 60,
+        "p50": 0.5,
+        "p95": 1,
+        "callsPerSecond": 1612.9,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "udp"
+          },
+          {
+            "type": "relay",
+            "relay": "udp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 586,
+            "drops": 0
+          },
+          {
+            "packets": 586,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "udp",
+        "delay": 20,
+        "loss": 0,
+        "calls": 60,
+        "p50": 41.2,
+        "p95": 41.9,
+        "callsPerSecond": 24.26,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "udp"
+          },
+          {
+            "type": "relay",
+            "relay": "udp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 589,
+            "drops": 0
+          },
+          {
+            "packets": 586,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "udp",
+        "delay": 20,
+        "loss": 1,
+        "calls": 60,
+        "p50": 41.2,
+        "p95": 483.9,
+        "callsPerSecond": 12.68,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "udp"
+          },
+          {
+            "type": "relay",
+            "relay": "udp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 771,
+            "drops": 8
+          },
+          {
+            "packets": 761,
+            "drops": 4
+          }
+        ]
+      },
+      {
+        "route": "tcp",
+        "delay": 0,
+        "loss": 0,
+        "calls": 60,
+        "p50": 0.4,
+        "p95": 0.6,
+        "callsPerSecond": 2272.73,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "tcp"
+          },
+          {
+            "type": "relay",
+            "relay": "tcp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 775,
+            "drops": 0
+          },
+          {
+            "packets": 723,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "tcp",
+        "delay": 20,
+        "loss": 0,
+        "calls": 60,
+        "p50": 41.3,
+        "p95": 46,
+        "callsPerSecond": 23.73,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "tcp"
+          },
+          {
+            "type": "relay",
+            "relay": "tcp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 725,
+            "drops": 0
+          },
+          {
+            "packets": 615,
+            "drops": 0
+          }
+        ]
+      },
+      {
+        "route": "tcp",
+        "delay": 20,
+        "loss": 1,
+        "calls": 60,
+        "p50": 41.3,
+        "p95": 83.2,
+        "callsPerSecond": 19.3,
+        "paths": [
+          {
+            "type": "relay",
+            "relay": "tcp"
+          },
+          {
+            "type": "relay",
+            "relay": "tcp"
+          }
+        ],
+        "traffic": [
+          {
+            "packets": 749,
+            "drops": 6
+          },
+          {
+            "packets": 656,
+            "drops": 4
           }
         ]
       }

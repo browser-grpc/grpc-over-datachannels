@@ -191,6 +191,7 @@ test("a dual invitation shares a pin and tries IPv6, IPv4, then consented return
   const link=await connectInvite(code,{two:true,turn,retries:0,onAttempt:(_,ms,name)=>order.push(name),
     open:async(d,opts)=>{
       assert.equal(d.fingerprint,descriptor.fingerprint);
+      if(d.host===v6.host) assert.equal(opts.timeoutMs,1200);
       if(opts.iceTransportPolicy!=="relay") {
         assert.ok(opts.iceServers.every(s=>s.urls.startsWith("stun:")));
         fail();
@@ -205,4 +206,39 @@ test("a dual invitation shares a pin and tries IPv6, IPv4, then consented return
   await assert.rejects(connectInvite(code,{retries:0,onAttempt:(_,ms,name)=>order.push(name),open:fail}));
   assert.deepEqual(order,["IPv6","IPv4"]);
   await assert.rejects(connectInvite(code,{turn:[{urls:"stun:127.0.0.1:3478"}]}),/TURN settings/);
+});
+
+test("LAN IPv6 fixture leases only an absent same-prefix Mac host route and restores it",async()=>{
+  const {leaseLanRoute}=await import("./invite-mac.mjs");
+  const host="2001:db9::1",address="2001:db9::2";
+  const probe={address,report:{toServer:12,returnRoute:{sameInterface:true}}};
+  let present=false,via=true;
+  const changes=[];
+  function run(file,args) {
+    if(file==="ip") return JSON.stringify(args.includes("get")?
+      [{dev:"eth0",gateway:via?"fe80::1":undefined}]:present?[{}]:[]);
+    assert.equal(file,"nmcli");
+    assert.deepEqual(args.slice(0,3),["device","modify","eth0"]);
+    assert.equal(args[4],address+"/128");
+    changes.push(args[3]);
+    present=args[3]==="+ipv6.routes";
+    via=!present;
+  }
+  assert.throws(()=>leaseLanRoute(host,{...probe,address:"2001:db9:1::1"},run));
+  present=true;
+  assert.throws(()=>leaseLanRoute(host,probe,run),/existing/);
+  via=false;
+  assert.equal(leaseLanRoute(host,probe,run),undefined);
+  assert.deepEqual(changes,[]);
+  present=false;via=true;
+  const restore=leaseLanRoute(host,probe,run);
+  assert.ok(present);
+  restore();restore();
+  assert.deepEqual(changes,["+ipv6.routes","-ipv6.routes"]);
+  assert.throws(()=>leaseLanRoute(host,probe,(file,args)=>{
+    const result=run(file,args);
+    via=true;
+    return result;
+  }),/did not take effect/);
+  assert.equal(present,false);
 });
