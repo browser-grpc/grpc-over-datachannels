@@ -12,6 +12,11 @@ header{background:#102f40;color:white}main,nav{max-width:1180px;margin:auto;padd
 strong{display:block;font-size:30px;letter-spacing:-1px;margin:5px 0}svg{display:block;width:100%;height:110px;background:repeating-linear-gradient(#fff,#fff 26px,#edf2f4 26px,#edf2f4 27px)}.scroll{overflow:auto}
 table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:14px}th,td{text-align:right;padding:11px 10px;border-bottom:1px solid #e9eff1}th{color:var(--dim);font-size:12px;font-weight:600;background:#f5f8f9}th:first-child,td:first-child{text-align:left}td:first-child,code{font:13px ui-monospace,monospace}tr:last-child td{border:0}.bad{color:#ad4117}p{margin:8px 0}a{color:var(--teal)}#rate{color:var(--teal)}@media(max-width:760px){.grid{grid-template-columns:1fr 1fr;gap:10px}.pair{grid-template-columns:1fr}main,nav{padding-left:14px;padding-right:14px}article,section{padding:14px}nav span{display:none}strong{font-size:25px}}
 #waterfall[hidden]{display:none}
+#legs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:20px}
+#legs summary{color:var(--teal);cursor:pointer;font-weight:600;overflow-wrap:anywhere}
+#legs summary small{display:block;margin:4px 0 4px 18px;font-weight:400}
+#legs dl{margin-bottom:0;display:grid;grid-template-columns:1fr auto;gap:5px;font-size:13px}
+#legs dt{color:var(--dim)}#legs dd{margin:0;text-align:right}
 #waterfall select{max-width:100%;font:13px monospace;color:#153847;padding:7px;border:1px solid #bbccd4;border-radius:6px;background:white}
 #waterfall .row{flex-wrap:wrap;gap:9px}
 #timeline{margin-top:14px}
@@ -40,6 +45,10 @@ table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:14px}th,t
 </div>
 <section><div class="row"><h2>RPC methods</h2><small>Latency in ms · last 256 calls per method</small></div><div class="scroll">
 <table><thead><tr><th>Method</th><th>Active</th><th>Calls</th><th>Errors</th><th>Cancelled</th><th>Deadlines</th><th>p50</th><th>p95</th><th>p99</th></tr></thead><tbody id="methods"></tbody></table></div></section>
+<section id="counters" hidden>
+<div class="row"><h2>Link measurements</h2><small>Latest sample · shared across calls</small></div>
+<div id="legs"></div>
+</section>
 <section id="waterfall" hidden>
 <div class="row"><h2>Trace waterfall</h2><label for="trace">Trace</label>
 <select id="trace"></select></div>
@@ -53,6 +62,29 @@ function table(id,rows,empty){
  const body=el(id);body.replaceChildren();
  if(!rows.length){const cell=body.insertRow().insertCell();cell.colSpan=9;cell.className='muted';cell.textContent=empty}
  for(const row of rows){const tr=body.insertRow();for(const value of row)tr.insertCell().textContent=value}
+}
+function drawLink(link){
+ const legs=el('legs');
+ el('counters').hidden=!link;
+ for(const [name,title,unit] of [['sctp','SCTP','packets'],['tcp','TCP','frames'],['http2','HTTP/2','frames']]){
+   const values=link?.[name];
+   let panel=el('leg-'+name);
+   if(!values){panel?.remove();continue}
+   if(!panel){
+     panel=document.createElement('details');panel.id='leg-'+name;
+     const summary=document.createElement('summary');summary.textContent=title;
+     summary.append(document.createElement('small'));
+     panel.append(summary,document.createElement('dl'));legs.append(panel);
+   }
+   const sent=values[unit+'_sent'];
+   panel.querySelector('small').textContent=sent.toLocaleString()+' '+(sent===1?unit.slice(0,-1):unit)+' sent · '+values[unit+'_received'].toLocaleString()+' received';
+   const counts=panel.querySelector('dl');counts.replaceChildren();
+   for(const [key,value] of Object.entries(values)){
+     const dt=document.createElement('dt'),dd=document.createElement('dd');
+     dt.textContent=key.replace(/^tcp_/,'').replaceAll('_',' ').replace('rtt ms','RTT (ms)');
+     dd.textContent=value.toLocaleString();counts.append(dt,dd);
+   }
+ }
 }
 let pinned="",latest=[];
 el("trace").onchange=()=>{pinned=el("trace").value;drawTrace(latest)};
@@ -100,7 +132,8 @@ events.onmessage=e=>{
  put('failed',s.Canceled+' cancelled · '+s.Deadlines+' deadlines');
  put('route',(s.ICE?'ICE '+s.ICE+' · ':'')+(t?t.Direct+' direct · '+t.Relayed+' relayed':'Route unavailable'));
  put('link',t?[(s.RTTUnknown?'RTT unavailable':t.RTTMS+' ms RTT'),t.LossPercent+'% loss',
-   ...(s.RetransmitsUnknown?[]:[t.Retransmits+' retransmits'])].join(' · '):'No transport telemetry');
+   ...(s.RetransmitsUnknown?[]:[t.Retransmits+' retransmits'])].join(' · '):s.Link?'See link measurements below':'No transport telemetry');
+ drawLink(s.Link);
  const mesh=s.Mesh;
  put('mesh',mesh?'Mesh '+mesh.State+' · '+mesh.Peers+' peers · '+mesh.Missed+' misses · '+mesh.Recoveries+' recoveries'+(mesh.UDP?' · UDP verified':'')+(mesh.TCP?' · TCP verified':'')+(mesh.Relay?' · TURN server':'')+(mesh.Allocation?' · TURN allocation':''):'');
  const r=s.Relay;

@@ -18,6 +18,7 @@ import 'dart:typed_data';
 import '../../dart/grpcdc/endpoint.dart';
 import '../../dart/grpcdc/server.dart';
 import '../../dart/grpcdc/status.dart';
+import '../../dart/grpcdc/rust_web.dart';
 import '../../dart/grpcdc/web_transport.dart';
 import '../../dart/examples/echo_grpc_dc.dart';
 import '../../dart/examples/echo_messages.dart';
@@ -38,6 +39,7 @@ class SlowEcho extends EchoServiceImpl {
 Server? _server;
 
 void runEchoServer(JSObject jsTransport) {
+  useRustWebControl();
   final server = Server();
   EchoGrpcDc.registerEchoServer(server, SlowEcho());
   server.serveTransport(WebTransport(jsTransport));

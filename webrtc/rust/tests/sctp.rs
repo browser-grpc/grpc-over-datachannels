@@ -297,23 +297,32 @@ fn shutdown_handshake() {
     let server_events = link.deliver_to_server(packets);
     assert!(server_events.contains(&Event::Closed));
     assert!(!link.client.is_established());
+    assert_eq!(link.client.stats().packets_sent, link.server.stats().packets_received);
+    assert_eq!(link.server.stats().packets_sent, link.client.stats().packets_received);
+    assert_eq!(link.client.stats().chunks_sent, 0);
 }
 
 #[test]
 fn stats_count_retransmits_and_duplicates() {
     let mut link = Link::new();
     link.handshake();
+    for end in [&link.client, &link.server] {
+        assert_eq!(end.stats().packets_sent, 2);
+        assert_eq!(end.stats().packets_received, 2);
+        assert_eq!(end.stats().chunks_sent, 0);
+    }
     let packets = link.client.send_data(0, 63, b"lost once", SendOptions::default(), link.now);
     assert!(!packets.is_empty());
     let sent = link.client.stats();
-    assert!(sent.chunks_sent >= 1 && sent.packets_sent >= 1, "{sent:?}");
+    assert_eq!((sent.chunks_sent, sent.packets_sent), (1, 3));
 
     // Drop the first transmission; RTO retransmit must count.
     link.now += 1500;
     let (retransmitted, _) = link.client.tick(link.now);
     assert!(!retransmitted.is_empty());
     let after_tick = link.client.stats();
-    assert!(after_tick.retransmits >= 1, "{after_tick:?}");
+    assert_eq!(after_tick.retransmits, 1);
+    assert_eq!((after_tick.chunks_sent, after_tick.packets_sent), (2, 4));
     assert_eq!(after_tick.fast_retransmits, 0, "timeout path is not fast retransmit: {after_tick:?}");
 
     // Deliver the retransmission, then the same packet again:
@@ -324,7 +333,10 @@ fn stats_count_retransmits_and_duplicates() {
     let server = link.server.stats();
     assert!(server.chunks_received >= 2, "{server:?}");
     assert!(server.dup_chunks >= 1, "duplicate delivery must count: {server:?}");
-    assert!(server.packets_received >= 1);
+    assert_eq!(server.packets_received, 4);
+    assert_eq!(server.packets_sent, 4); // INIT-ACK, COOKIE-ACK and two SACKs
+    assert_eq!(server.chunks_sent, 0);
+    assert_eq!(server.packets_sent, link.client.stats().packets_received);
 }
 
 #[test]
@@ -369,4 +381,62 @@ fn persistent_gap_allows_one_fast_retransmit_per_chunk_and_timeout_recovery() {
     }
     assert_eq!(link.client.stats().fast_retransmits, 2);
     assert_eq!(link.client.stats().retransmits, 3);
+}
+
+#[test]
+fn packet_lengths_exclude_alignment_and_retransmit_exact_bytes() {
+    for n in [0usize, 1, 2, 3, 4, 1149, 1150, 1151, 1152, 1153, 2304] {
+        let mut link = Link::new();
+        link.handshake();
+        let payload: Vec<_> = (0..n).map(|i| (i % 251) as u8).collect();
+        let sent = link.client.send_data(42, 53, &payload, SendOptions::default(), link.now);
+        assert_eq!(sent.len(), n.div_ceil(1152).max(1));
+        let mut offset = 0;
+        for (i, packet) in sent.iter().enumerate() {
+            let count = (n - offset).min(1152);
+            let last = i == sent.len() - 1;
+            assert_eq!(packet.len(), 28 + count.next_multiple_of(4));
+            assert_eq!(packet[12], 0);
+            assert_eq!(packet[13], (if i == 0 { 2 } else { 0 }) | u8::from(last));
+            assert_eq!(&packet[14..16], &((16 + count) as u16).to_be_bytes());
+            assert_eq!(&packet[20..28], &[0, 42, 0, 0, 0, 0, 0, 53]);
+            assert_eq!(&packet[28..28 + count], &payload[offset..offset + count]);
+            assert!(packet[28 + count..].iter().all(|&b| b == 0));
+            offset += count;
+        }
+        assert_eq!(offset, n);
+        link.now += 3000;
+        let (resent, _) = link.client.tick(link.now);
+        assert_eq!(resent, sent);
+        assert_eq!(link.deliver_to_server(resent), vec![Event::Data {stream: 42, ppid: 53, payload}]);
+    }
+}
+
+#[test]
+fn repeated_unordered_fragments_are_acked_and_delivered_only_once() {
+    for n in [1, 1152, 1153, 3459] {
+        let mut link = Link::new();
+        link.handshake();
+        let payload = vec![42; n];
+        let opts = SendOptions { unordered: true, ..Default::default() };
+        // Leave an earlier TSN outstanding to exercise both the gap table
+        // and the cumulative acknowledgement after the gap closes.
+        let gap = link.client.send_data(3, 53, b"gap", opts, link.now);
+        let sent = link.client.send_data(4, 53, &payload, opts, link.now);
+        // Hold the SACKs so a fast retransmit cannot fill the gap early.
+        let mut delivered = Vec::new();
+        for packet in &sent {
+            delivered.extend(link.server.handle_packet(packet, link.now).1);
+        }
+        assert_eq!(delivered, vec![Event::Data { stream: 4, ppid: 53, payload }]);
+        for i in 0..2 {
+            for packet in &sent {
+                let (acks, events) = link.server.handle_packet(packet, link.now);
+                assert!(!acks.is_empty());
+                assert!(events.is_empty(), "duplicated {n} bytes on pass {i}");
+            }
+            if i == 0 { assert_eq!(link.deliver_to_server(gap.clone()).len(), 1); }
+        }
+        assert_eq!(link.server.stats().dup_chunks, 2 * sent.len() as u64);
+    }
 }

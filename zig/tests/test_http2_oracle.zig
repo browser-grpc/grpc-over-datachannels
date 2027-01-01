@@ -8,13 +8,26 @@ const EchoRequest = examples.echo_messages.EchoRequest;
 
 /// HTTP/2 oracle: the generated grpcdc Http2Transport dials the
 /// official grpc-java OracleServer directly over TCP (no
-/// bridge). Skips when the oracle is unavailable. Mirrors
-/// java/tests/TestHttp2Oracle.java, except the TLS leg: the
-/// generated Zig transport has no stdlib TLS that can negotiate
-/// ALPN h2 here, so that leg reports a clear SKIP (dialTls
-/// returns error.TlsUnsupported; it never silently dials
-/// cleartext).
+/// bridge). The rustls fixture exercises all four modes over TLS.
 pub fn testHttp2Oracle(alloc: std.mem.Allocator) void {
+    @import("http2_tls_checks.zig").check(alloc);
+    if (std.process.getEnvVarOwned(alloc, "GRPC_DC_HTTP2_RESETS")) |text| {
+        defer alloc.free(text);
+        var cases = std.mem.splitScalar(u8, text, ',');
+        var transport = grpcdc.http2_transport.Http2Transport.dial(alloc, cases.next().?) catch @panic("reset dial");
+        defer transport.deinit();
+        var channel = grpcdc.channel.Channel.init(alloc, transport.transport());
+        defer channel.deinit();
+        var client = examples.echo_grpc_dc.EchoClient.init(&channel);
+        const req = EchoRequest{ .message = "reset", .count = 0 };
+        while (cases.next()) |want| {
+            const code = std.fmt.parseInt(i32, want, 10) catch unreachable;
+            switch (client.unary(&req, null, 5000)) {
+                .ok => util.check(false, "missing HTTP/2 reset"),
+                .status => |st| util.check(st.code == code, "HTTP/2 reset status"),
+            }
+        }
+    } else |err| if (err != error.EnvironmentVariableNotFound) @panic("read GRPC_DC_HTTP2_RESETS");
     const root_path = util.root(alloc);
     const cp = util.javaClasspath(alloc, root_path) orelse {
         std.debug.print("TestHttp2Oracle SKIP (java oracle not built)\n", .{});
@@ -110,7 +123,5 @@ pub fn testHttp2Oracle(alloc: std.mem.Allocator) void {
         defer alloc.free(back);
         util.check(std.mem.eql(u8, back, plain), "gzip roundtrip");
     }
-    // TLS leg: unavailable in the generated Zig transport.
-    std.debug.print("TestHttp2Oracle TLS SKIP (no stdlib TLS ALPN h2 for generated Zig transport)\n", .{});
     std.debug.print("TestHttp2Oracle OK\n", .{});
 }

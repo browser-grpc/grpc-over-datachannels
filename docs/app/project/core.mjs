@@ -1,16 +1,70 @@
 // Shared by the in-browser preview, browser app and Node entry points.
-import {rpcMethods, jsonCodec, httpClient} from "../assets/connect-web.js";
+import {rpcMethods, rpcKinds, jsonCodec, httpClient} from "../assets/connect-web.js";
 import {Channel} from "../assets/runtime/js/channel.js";
 import {Server} from "../assets/runtime/js/server.js";
 import {StatusError} from "../assets/runtime/js/codec.js";
 import {memoryDataChannelPair} from "../assets/runtime/js/loopback.js";
 import {connectFrameChannel, createConnectMuxChannel, serveGeneratedService} from "../assets/runtime/js/connectmux.js";
 
-export const inputStream = m => ["client_streaming","bidi_streaming"].includes(m.methodKind);
-export const outputStream = m => ["server_streaming","bidi_streaming"].includes(m.methodKind);
-const calls = {unary:"unary", server_streaming:"serverStream",client_streaming:"clientStream",bidi_streaming:"bidi"};
-const kinds = {unary:"unary", server_streaming:"server-streaming",client_streaming:"client-streaming",bidi_streaming:"bidi"};
+export const inputStream = m => rpcKinds[m.methodKind].input;
+export const outputStream = m => rpcKinds[m.methodKind].output;
 const id = n => [...crypto.getRandomValues(new Uint8Array(n))].map(x=>x.toString(16).padStart(2,"0")).join("");
+
+export const hasDataChannel = t => t.endsWith("-dc") || t.endsWith("local") || t.endsWith("stdio");
+
+export function configureCodec(select,info,transport) {
+  select.disabled=transport==="grpc-web";
+  if (select.disabled) select.value="protobuf";
+  info.hidden=!select.disabled && select.value!=="dcs1";
+  info.textContent=select.disabled ? "gRPC-Web uses protobuf." :
+    "DCS1 loads the shared Rust codec locally. Use matching method schemas at both ends.";
+}
+
+export function backendFiles(config) {
+  const rust = config.backend === "rust";
+  const cores = [];
+  if (rust || config.codec === "dcs1") cores.push("bridge");
+  if (config.rustControls || (rust && config.transport.startsWith("connect"))) cores.push("connect");
+  const files = cores.flatMap(name=>["dc_"+name+"_wasm.js","dc_"+name+"_wasm_bg.wasm"]);
+  return rust ? ["rust-bridge.mjs",...files] : files;
+}
+
+export function backendAssets(config) {
+  const files=backendFiles(config);
+  if (!files.length) return [];
+  const paths=files.map(name=>["assets/app/"+name,"assets/app/"+name]);
+  return [["assets/runtime/js/rust_backend.js","runtime/js/rust_backend.js"],...paths];
+}
+
+// Only the selected backend loads code. Use the native browser WebRTC
+// implementation in either case. No HTTP listener runs inside a page.
+export async function prepareBackend(app) {
+  const {config,methods}=app;
+  if (config.codec && !["protobuf","dcs1"].includes(config.codec)) throw Error("Unknown payload codec");
+  if (config.codec==="dcs1" && config.transport==="grpc-web") throw Error("gRPC-Web requires protobuf.");
+  if (config.backend && !["js","rust"].includes(config.backend)) throw Error("Unknown RPC backend");
+  if (config.backend==="rust" && !hasDataChannel(config.transport))
+    throw Error("Rust/WASM requires a DataChannel, local or stdio transport.");
+  if (!backendFiles(config).length) return app;
+  const {loadRustBackend,loadDcs1Schema,adaptDcs1DataChannel}=await import("../assets/runtime/js/rust_backend.js");
+  const base = new URL("../assets/app/",import.meta.url);
+  if (config.codec==="dcs1") {
+    app.dcs1 = await loadDcs1Schema(base,app.bytes);
+    app.wrap = dc => adaptDcs1DataChannel(dc,app.dcs1);
+  }
+  if (config.backend!=="rust") return app;
+  let binding;
+  if(config.transport.startsWith("connect")) {
+    binding={version:1,transport:"connect",methods:[...methods].map(([path,m])=>({path,kind:rpcKinds[m.methodKind].kind}))};
+    if(config.mesh?.clientAssist) {
+      const {createDiscoveryService}=await import("../examples/mesh/mesh_grpc_dc.js");
+      const {path,kind}=createDiscoveryService({}).methods.Sync;
+      binding.methods.push({path,kind});
+    }
+  }
+  app.backend=await loadRustBackend(base,binding,app.dcs1);
+  return app;
+}
 
 export function application(config, bytes) {
   const methods = rpcMethods(bytes);
@@ -18,7 +72,7 @@ export function application(config, bytes) {
     if (!Object.hasOwn(config.requests,path) || config.transport==="grpc-web" && inputStream(m)) methods.delete(path);
   }
   if (!methods.size) throw Error("No methods available. Check the selected service and protocol.");
-  return {config,methods};
+  return {config,methods,bytes};
 }
 
 export function callOptions(config, {token,metadata={},signal,timeoutMs=config.timeoutMs}={}) {
@@ -28,14 +82,24 @@ export function callOptions(config, {token,metadata={},signal,timeoutMs=config.t
   return {headers,signal,timeoutMs};
 }
 
-export function dataClient({config,methods},dc) {
-  const channel = config.transport.startsWith("connect")
-    ? createConnectMuxChannel(connectFrameChannel(dc)) : new Channel(dc);
+function schemaFor(app) {
+  if (app.config.codec!=="dcs1") return;
+  if (!app.dcs1) throw Error("Initialize the DCS1 codec first.");
+  return app.dcs1;
+}
+
+export function dataClient(app,dc) {
+  const {config,methods,backend}=app;
+  const dcs1=schemaFor(app);
+  if (config.backend==="rust" && !backend) throw Error("Initialize the Rust backend first.");
+  const channel = backend ? new Channel(dc,{backend}) : config.transport.startsWith("connect")
+    ? createConnectMuxChannel(connectFrameChannel(dc),{dcs1}) : new Channel(dcs1 ? app.wrap(dc) : dc);
   const call=async function* (path,requests,opts) {
     const m = methods.get(path);
     if (!m) throw Error("Unknown method: "+path);
-    const response = await channel[calls[m.methodKind]](path,inputStream(m)?requests:requests[0],
-      jsonCodec(m.input),jsonCodec(m.output),{metadata:opts.headers,timeout:opts.timeoutMs,signal:opts.signal});
+    const response = await channel[rpcKinds[m.methodKind].method](path,inputStream(m)?requests:requests[0],
+      jsonCodec(m.input),jsonCodec(m.output),{metadata:opts.headers,timeout:opts.timeoutMs,signal:opts.signal,
+        onHeaders:opts.onHeader,onTrailers:opts.onTrailer});
     if (outputStream(m)) yield* response;
     else yield response;
   };
@@ -50,8 +114,8 @@ export function dataClient({config,methods},dc) {
   return call;
 }
 
-export function webClient({config,methods}, base) {
-  const call = httpClient(methods,base,config.transport);
+export function webClient(app, base) {
+  const call = httpClient(app.methods,base,app.config.transport,schemaFor(app));
   return (path,requests,opts) => call(path,requests,opts,true);
 }
 
@@ -88,7 +152,7 @@ export function dataServer(app,dc,dispatch) {
   for (const [path,m] of app.methods) {
     const run=(input,ctx)=>dispatch(path,inputStream(m)?input:[input],ctx);
     definition.methods[path]={
-      path,kind:kinds[m.methodKind],requestType:jsonCodec(m.input),responseType:jsonCodec(m.output),
+      path,kind:rpcKinds[m.methodKind].kind,requestType:jsonCodec(m.input),responseType:jsonCodec(m.output),
       handler:outputStream(m)?run:async(input,ctx)=>{
         let value,seen=false;
         for await (const v of run(input,ctx)) {
@@ -106,10 +170,17 @@ export function dataServer(app,dc,dispatch) {
     if(definition.methods[method.path]) throw Error("Reserved mesh procedure");
     definition.methods[method.path]=method;
   }
-  if (app.config.transport.startsWith("connect")) return serveGeneratedService(connectFrameChannel(dc),definition);
+  return serveDefinition(app,dc,definition);
+}
+
+export function serveDefinition(app,dc,definition) {
+  if (app.config.backend==="rust" && !app.backend) throw Error("Initialize the Rust backend first.");
+  const dcs1=schemaFor(app);
+  if (!app.backend && app.config.transport.startsWith("connect")) return serveGeneratedService(connectFrameChannel(dc),definition,{dcs1});
+  if (dcs1 && !app.backend) dc=app.wrap(dc);
   const server=new Server();
   server.addService(definition);
-  server.serve(dc);
+  server.serve(dc,{backend:app.backend});
   return server;
 }
 

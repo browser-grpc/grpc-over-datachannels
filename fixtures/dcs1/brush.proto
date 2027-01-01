@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+package paint;
+
+import "colors.proto";
+
+message Stroke {
+  Color color = 1;
+}
+
+service Brush {
+  rpc Draw(Stroke) returns (Stroke);
+}

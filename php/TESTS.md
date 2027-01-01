@@ -54,6 +54,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`empty_grpc_dc.php`](examples/empty_grpc_dc.php) — Generated suite/example
 - [`empty_pb.php`](examples/empty_pb.php) — Generated suite/example
 - [`eventbus_demo.php`](examples/eventbus_demo.php) — Event bus end-to-end
+- [`grpc_dc_support.php`](examples/grpc_dc_support.php) — Generated suite/example
 - [`interop_server_stdio.php`](examples/interop_server_stdio.php) — Cross-language interop
 - [`interop_service_impl.php`](examples/interop_service_impl.php) — Cross-language interop
 - [`messages_grpc_dc.php`](examples/messages_grpc_dc.php) — Generated suite/example
@@ -70,7 +71,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

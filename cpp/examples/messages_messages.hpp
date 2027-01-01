@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "grpcdc/transport.hpp"
+#include "grpc_dc_protobuf.hpp"
 
 namespace grpc::testing {
 
@@ -47,51 +48,11 @@ enum class GrpclbRouteType : std::int32_t {
 
 namespace pb_messages {
 
-class Writer {
-    grpcdc::Bytes out_;
-public:
-    void Varint(std::uint64_t v) { while (v > 0x7f) { out_.push_back(static_cast<std::uint8_t>((v & 0x7f) | 0x80)); v >>= 7; } out_.push_back(static_cast<std::uint8_t>(v)); }
-    void Tag(int field, int wire) { Varint(static_cast<std::uint64_t>((field << 3) | wire)); }
-    void BytesField(int field, const grpcdc::Bytes& payload) { Tag(field, 2); Varint(payload.size()); out_.insert(out_.end(), payload.begin(), payload.end()); }
-    void StringField(int field, const std::string& value) { if (value.empty()) return; BytesField(field, grpcdc::Bytes(value.begin(), value.end())); }
-    void FixedInt32(std::int32_t v) { std::uint32_t u = static_cast<std::uint32_t>(v); for (int i = 0; i < 4; i++) out_.push_back(static_cast<std::uint8_t>((u >> (8 * i)) & 0xff)); }
-    void FixedInt64(std::int64_t v) { std::uint64_t u = static_cast<std::uint64_t>(v); for (int i = 0; i < 8; i++) out_.push_back(static_cast<std::uint8_t>((u >> (8 * i)) & 0xff)); }
-    void FixedFloat(float v) { std::uint32_t u; std::memcpy(&u, &v, 4); FixedInt32(static_cast<std::int32_t>(u)); }
-    void FixedDouble(double v) { std::uint64_t u; std::memcpy(&u, &v, 8); FixedInt64(static_cast<std::int64_t>(u)); }
-    void Raw(const grpcdc::Bytes& payload) { out_.insert(out_.end(), payload.begin(), payload.end()); }
-    grpcdc::Bytes ToBytes() const { return out_; }
-};
-
-inline float BitsToFloat(std::uint32_t u) { float v; std::memcpy(&v, &u, 4); return v; }
-inline double BitsToDouble(std::uint64_t u) { double v; std::memcpy(&v, &u, 8); return v; }
-
-struct Field {
-    int number = 0; int wire = 0; std::uint64_t varint = 0; grpcdc::Bytes bytes; std::uint64_t fixed = 0; grpcdc::Bytes raw;
-};
-
-class Reader {
-    grpcdc::Bytes buf_; std::size_t pos_ = 0;
-public:
-    explicit Reader(const grpcdc::Bytes& buf) : buf_(buf) {}
-    bool Done() const { return pos_ >= buf_.size(); }
-    std::uint64_t Varint() { std::uint64_t result = 0; int shift = 0; while (true) { if (pos_ >= buf_.size()) throw std::invalid_argument("truncated varint"); std::uint8_t b = buf_[pos_++]; result |= static_cast<std::uint64_t>(b & 0x7f) << shift; if ((b & 0x80) == 0) return result; shift += 7; if (shift >= 64) throw std::invalid_argument("varint too long"); } }
-    grpcdc::Bytes Take(std::size_t n) { if (pos_ + n > buf_.size()) throw std::invalid_argument("truncated field"); grpcdc::Bytes v(buf_.begin() + pos_, buf_.begin() + pos_ + n); pos_ += n; return v; }
-    std::uint32_t Fixed32() { auto b = Take(4); return static_cast<std::uint32_t>(b[0]) | (static_cast<std::uint32_t>(b[1]) << 8) | (static_cast<std::uint32_t>(b[2]) << 16) | (static_cast<std::uint32_t>(b[3]) << 24); }
-    std::uint64_t Fixed64() { auto b = Take(8); std::uint64_t v = 0; for (int i = 0; i < 8; i++) v |= static_cast<std::uint64_t>(b[i]) << (8 * i); return v; }
-    bool Next(Field& field) {
-        if (pos_ >= buf_.size()) return false;
-        std::size_t start = pos_;
-        std::uint64_t tag = Varint(); field.number = static_cast<int>(tag >> 3); field.wire = static_cast<int>(tag & 7);
-        switch (field.wire) {
-            case 0: field.varint = Varint(); field.raw.assign(buf_.begin() + start, buf_.begin() + pos_); return true;
-            case 2: { std::size_t n = static_cast<std::size_t>(Varint()); field.bytes = Take(n); field.raw.assign(buf_.begin() + start, buf_.begin() + pos_); return true; }
-            case 1: field.bytes = Take(8); field.fixed = 0; for (int i = 0; i < 8; i++) field.fixed |= static_cast<std::uint64_t>(field.bytes[i]) << (8 * i); field.raw.assign(buf_.begin() + start, buf_.begin() + pos_); return true;
-            case 5: field.bytes = Take(4); field.fixed = static_cast<std::uint32_t>(field.bytes[0]) | (static_cast<std::uint32_t>(field.bytes[1]) << 8) | (static_cast<std::uint32_t>(field.bytes[2]) << 16) | (static_cast<std::uint32_t>(field.bytes[3]) << 24); field.raw.assign(buf_.begin() + start, buf_.begin() + pos_); return true;
-            default: throw std::invalid_argument("bad wire type");
-        }
-    }
-};
-
+using ::grpcdc::protobuf::Writer;
+using ::grpcdc::protobuf::Reader;
+using ::grpcdc::protobuf::Field;
+using ::grpcdc::protobuf::BitsToFloat;
+using ::grpcdc::protobuf::BitsToDouble;
 }  // namespace pb_messages
 
 class BoolValue : public grpcdc::Marshaler, public grpcdc::Unmarshaler {
@@ -438,8 +399,8 @@ inline void BoolValue::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             value = pb_field.varint != 0;
             break;
         }
@@ -463,12 +424,12 @@ inline void Payload::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             type = static_cast<PayloadType>(static_cast<std::int32_t>(pb_field.varint));
             break;
         }
-        case 2: {
+        case 18: {
             body = pb_field.bytes;
             break;
         }
@@ -492,12 +453,12 @@ inline void EchoStatus::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 18: {
             message = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -529,29 +490,29 @@ inline void SimpleResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             payload.emplace();
             payload->UnmarshalDc(pb_field.bytes);
             break;
         }
-        case 2: {
+        case 18: {
             username = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 26: {
             oauth_scope = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 4: {
+        case 34: {
             server_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 5: {
+        case 40: {
             grpclb_route_type = static_cast<GrpclbRouteType>(static_cast<std::int32_t>(pb_field.varint));
             break;
         }
-        case 6: {
+        case 50: {
             hostname = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -575,13 +536,13 @@ inline void StreamingInputCallRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             payload.emplace();
             payload->UnmarshalDc(pb_field.bytes);
             break;
         }
-        case 2: {
+        case 18: {
             expect_compressed.emplace();
             expect_compressed->UnmarshalDc(pb_field.bytes);
             break;
@@ -604,8 +565,8 @@ inline void StreamingInputCallResponse::UnmarshalDc(const grpcdc::Bytes& pb_data
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             aggregated_payload_size = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -631,16 +592,16 @@ inline void ResponseParameters::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             size = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 16: {
             interval_us = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 26: {
             compressed.emplace();
             compressed->UnmarshalDc(pb_field.bytes);
             break;
@@ -663,8 +624,8 @@ inline void StreamingOutputCallResponse::UnmarshalDc(const grpcdc::Bytes& pb_dat
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             payload.emplace();
             payload->UnmarshalDc(pb_field.bytes);
             break;
@@ -687,8 +648,8 @@ inline void ReconnectParams::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             max_reconnect_backoff_ms = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -716,16 +677,17 @@ inline void ReconnectInfo::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             passed = pb_field.varint != 0;
             break;
         }
-        case 2: {
+        case 16: case 18: {
             if (pb_field.wire == 2) {
                 pb_messages::Reader pb_sub(pb_field.bytes);
                 while (!pb_sub.Done()) {
-                    backoff_ms.push_back(static_cast<std::int32_t>(pb_sub.Varint()));
+                    const auto pb_raw = pb_sub.Varint();
+                    backoff_ms.push_back(static_cast<std::int32_t>(pb_raw));
                 }
             } else {
                 backoff_ms.push_back(static_cast<std::int32_t>(pb_field.varint));
@@ -752,12 +714,12 @@ inline void LoadBalancerStatsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_)
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             num_rpcs = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 16: {
             timeout_sec = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -783,17 +745,17 @@ inline void LoadBalancerStatsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             auto pb_kv = pb_messages::LoadBalancerStatsResponseRpcsByPeerEntryDecode(pb_field.bytes);
             rpcs_by_peer[pb_kv.first] = pb_kv.second;
             break;
         }
-        case 2: {
+        case 16: {
             num_failures = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 26: {
             auto pb_kv = pb_messages::LoadBalancerStatsResponseRpcsByMethodEntryDecode(pb_field.bytes);
             rpcs_by_method[pb_kv.first] = pb_kv.second;
             break;
@@ -816,8 +778,8 @@ inline void LoadBalancerStatsResponse::RpcsByPeer::UnmarshalDc(const grpcdc::Byt
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             auto pb_kv = pb_messages::LoadBalancerStatsResponseRpcsByPeerRpcsByPeerEntryDecode(pb_field.bytes);
             rpcs_by_peer[pb_kv.first] = pb_kv.second;
             break;
@@ -838,7 +800,7 @@ inline void LoadBalancerAccumulatedStatsRequest::UnmarshalDc(const grpcdc::Bytes
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
         default: unknown_fields.insert(unknown_fields.end(), pb_field.raw.begin(), pb_field.raw.end()); break;
       }
     }
@@ -863,23 +825,23 @@ inline void LoadBalancerAccumulatedStatsResponse::UnmarshalDc(const grpcdc::Byte
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             auto pb_kv = pb_messages::LoadBalancerAccumulatedStatsResponseNumRpcsStartedByMethodEntryDecode(pb_field.bytes);
             num_rpcs_started_by_method[pb_kv.first] = pb_kv.second;
             break;
         }
-        case 2: {
+        case 18: {
             auto pb_kv = pb_messages::LoadBalancerAccumulatedStatsResponseNumRpcsSucceededByMethodEntryDecode(pb_field.bytes);
             num_rpcs_succeeded_by_method[pb_kv.first] = pb_kv.second;
             break;
         }
-        case 3: {
+        case 26: {
             auto pb_kv = pb_messages::LoadBalancerAccumulatedStatsResponseNumRpcsFailedByMethodEntryDecode(pb_field.bytes);
             num_rpcs_failed_by_method[pb_kv.first] = pb_kv.second;
             break;
         }
-        case 4: {
+        case 34: {
             auto pb_kv = pb_messages::LoadBalancerAccumulatedStatsResponseStatsPerMethodEntryDecode(pb_field.bytes);
             stats_per_method[pb_kv.first] = pb_kv.second;
             break;
@@ -904,12 +866,12 @@ inline void LoadBalancerAccumulatedStatsResponse::MethodStats::UnmarshalDc(const
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             rpcs_started = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 18: {
             auto pb_kv = pb_messages::LoadBalancerAccumulatedStatsResponseMethodStatsResultEntryDecode(pb_field.bytes);
             result[pb_kv.first] = pb_kv.second;
             break;
@@ -940,25 +902,26 @@ inline void ClientConfigureRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: case 10: {
             if (pb_field.wire == 2) {
                 pb_messages::Reader pb_sub(pb_field.bytes);
                 while (!pb_sub.Done()) {
-                    types.push_back(static_cast<RpcType>(static_cast<std::int32_t>(pb_sub.Varint())));
+                    const auto pb_raw = pb_sub.Varint();
+                    types.push_back(static_cast<RpcType>(static_cast<std::int32_t>(pb_raw)));
                 }
             } else {
                 types.push_back(static_cast<RpcType>(static_cast<std::int32_t>(pb_field.varint)));
             }
             break;
         }
-        case 2: {
+        case 18: {
             ClientConfigureRequest::Metadata pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             metadata.push_back(pb_item);
             break;
         }
-        case 3: {
+        case 24: {
             timeout_sec = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -984,16 +947,16 @@ inline void ClientConfigureRequest::Metadata::UnmarshalDc(const grpcdc::Bytes& p
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             type = static_cast<RpcType>(static_cast<std::int32_t>(pb_field.varint));
             break;
         }
-        case 2: {
+        case 18: {
             key = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 26: {
             value = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -1013,7 +976,7 @@ inline void ClientConfigureResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) 
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
         default: unknown_fields.insert(unknown_fields.end(), pb_field.raw.begin(), pb_field.raw.end()); break;
       }
     }
@@ -1038,21 +1001,21 @@ inline void TestOrcaReport::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 9: {
             cpu_utilization = pb_messages::BitsToDouble(pb_field.fixed);
             break;
         }
-        case 2: {
+        case 17: {
             memory_utilization = pb_messages::BitsToDouble(pb_field.fixed);
             break;
         }
-        case 3: {
+        case 26: {
             auto pb_kv = pb_messages::TestOrcaReportRequestCostEntryDecode(pb_field.bytes);
             request_cost[pb_kv.first] = pb_kv.second;
             break;
         }
-        case 4: {
+        case 34: {
             auto pb_kv = pb_messages::TestOrcaReportUtilizationEntryDecode(pb_field.bytes);
             utilization[pb_kv.first] = pb_kv.second;
             break;
@@ -1095,52 +1058,52 @@ inline void SimpleRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             response_type = static_cast<PayloadType>(static_cast<std::int32_t>(pb_field.varint));
             break;
         }
-        case 2: {
+        case 16: {
             response_size = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 26: {
             payload.emplace();
             payload->UnmarshalDc(pb_field.bytes);
             break;
         }
-        case 4: {
+        case 32: {
             fill_username = pb_field.varint != 0;
             break;
         }
-        case 5: {
+        case 40: {
             fill_oauth_scope = pb_field.varint != 0;
             break;
         }
-        case 6: {
+        case 50: {
             response_compressed.emplace();
             response_compressed->UnmarshalDc(pb_field.bytes);
             break;
         }
-        case 7: {
+        case 58: {
             response_status.emplace();
             response_status->UnmarshalDc(pb_field.bytes);
             break;
         }
-        case 8: {
+        case 66: {
             expect_compressed.emplace();
             expect_compressed->UnmarshalDc(pb_field.bytes);
             break;
         }
-        case 9: {
+        case 72: {
             fill_server_id = pb_field.varint != 0;
             break;
         }
-        case 10: {
+        case 80: {
             fill_grpclb_route_type = pb_field.varint != 0;
             break;
         }
-        case 11: {
+        case 90: {
             orca_per_query_report.emplace();
             orca_per_query_report->UnmarshalDc(pb_field.bytes);
             break;
@@ -1171,28 +1134,28 @@ inline void StreamingOutputCallRequest::UnmarshalDc(const grpcdc::Bytes& pb_data
     pb_messages::Reader pb_r(pb_data_);
     pb_messages::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             response_type = static_cast<PayloadType>(static_cast<std::int32_t>(pb_field.varint));
             break;
         }
-        case 2: {
+        case 18: {
             ResponseParameters pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             response_parameters.push_back(pb_item);
             break;
         }
-        case 3: {
+        case 26: {
             payload.emplace();
             payload->UnmarshalDc(pb_field.bytes);
             break;
         }
-        case 7: {
+        case 58: {
             response_status.emplace();
             response_status->UnmarshalDc(pb_field.bytes);
             break;
         }
-        case 8: {
+        case 66: {
             orca_oob_report.emplace();
             orca_oob_report->UnmarshalDc(pb_field.bytes);
             break;
@@ -1217,9 +1180,9 @@ inline std::pair<std::string, std::int32_t> LoadBalancerStatsResponseRpcsByPeerE
     Reader pb_r(bytes);
     Field pb_field;
     while (pb_r.Next(pb_field)) {
-        switch (pb_field.number) {
-            case 1: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
-            case 2: value = static_cast<std::int32_t>(pb_field.varint); break;
+        switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+            case 10: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
+            case 16: value = static_cast<std::int32_t>(pb_field.varint); break;
             default: break;
         }
     }
@@ -1239,9 +1202,9 @@ inline std::pair<std::string, LoadBalancerStatsResponse::RpcsByPeer> LoadBalance
     Reader pb_r(bytes);
     Field pb_field;
     while (pb_r.Next(pb_field)) {
-        switch (pb_field.number) {
-            case 1: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
-            case 2: value.UnmarshalDc(pb_field.bytes); break;
+        switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+            case 10: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
+            case 18: value.UnmarshalDc(pb_field.bytes); break;
             default: break;
         }
     }
@@ -1261,9 +1224,9 @@ inline std::pair<std::string, std::int32_t> LoadBalancerStatsResponseRpcsByPeerR
     Reader pb_r(bytes);
     Field pb_field;
     while (pb_r.Next(pb_field)) {
-        switch (pb_field.number) {
-            case 1: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
-            case 2: value = static_cast<std::int32_t>(pb_field.varint); break;
+        switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+            case 10: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
+            case 16: value = static_cast<std::int32_t>(pb_field.varint); break;
             default: break;
         }
     }
@@ -1283,9 +1246,9 @@ inline std::pair<std::string, std::int32_t> LoadBalancerAccumulatedStatsResponse
     Reader pb_r(bytes);
     Field pb_field;
     while (pb_r.Next(pb_field)) {
-        switch (pb_field.number) {
-            case 1: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
-            case 2: value = static_cast<std::int32_t>(pb_field.varint); break;
+        switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+            case 10: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
+            case 16: value = static_cast<std::int32_t>(pb_field.varint); break;
             default: break;
         }
     }
@@ -1305,9 +1268,9 @@ inline std::pair<std::string, std::int32_t> LoadBalancerAccumulatedStatsResponse
     Reader pb_r(bytes);
     Field pb_field;
     while (pb_r.Next(pb_field)) {
-        switch (pb_field.number) {
-            case 1: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
-            case 2: value = static_cast<std::int32_t>(pb_field.varint); break;
+        switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+            case 10: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
+            case 16: value = static_cast<std::int32_t>(pb_field.varint); break;
             default: break;
         }
     }
@@ -1327,9 +1290,9 @@ inline std::pair<std::string, std::int32_t> LoadBalancerAccumulatedStatsResponse
     Reader pb_r(bytes);
     Field pb_field;
     while (pb_r.Next(pb_field)) {
-        switch (pb_field.number) {
-            case 1: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
-            case 2: value = static_cast<std::int32_t>(pb_field.varint); break;
+        switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+            case 10: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
+            case 16: value = static_cast<std::int32_t>(pb_field.varint); break;
             default: break;
         }
     }
@@ -1349,9 +1312,9 @@ inline std::pair<std::string, LoadBalancerAccumulatedStatsResponse::MethodStats>
     Reader pb_r(bytes);
     Field pb_field;
     while (pb_r.Next(pb_field)) {
-        switch (pb_field.number) {
-            case 1: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
-            case 2: value.UnmarshalDc(pb_field.bytes); break;
+        switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+            case 10: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
+            case 18: value.UnmarshalDc(pb_field.bytes); break;
             default: break;
         }
     }
@@ -1371,9 +1334,9 @@ inline std::pair<std::int32_t, std::int32_t> LoadBalancerAccumulatedStatsRespons
     Reader pb_r(bytes);
     Field pb_field;
     while (pb_r.Next(pb_field)) {
-        switch (pb_field.number) {
-            case 1: key = static_cast<std::int32_t>(pb_field.varint); break;
-            case 2: value = static_cast<std::int32_t>(pb_field.varint); break;
+        switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+            case 8: key = static_cast<std::int32_t>(pb_field.varint); break;
+            case 16: value = static_cast<std::int32_t>(pb_field.varint); break;
             default: break;
         }
     }
@@ -1393,9 +1356,9 @@ inline std::pair<std::string, double> TestOrcaReportRequestCostEntryDecode(const
     Reader pb_r(bytes);
     Field pb_field;
     while (pb_r.Next(pb_field)) {
-        switch (pb_field.number) {
-            case 1: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
-            case 2: value = pb_messages::BitsToDouble(pb_field.fixed); break;
+        switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+            case 10: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
+            case 17: value = pb_messages::BitsToDouble(pb_field.fixed); break;
             default: break;
         }
     }
@@ -1415,9 +1378,9 @@ inline std::pair<std::string, double> TestOrcaReportUtilizationEntryDecode(const
     Reader pb_r(bytes);
     Field pb_field;
     while (pb_r.Next(pb_field)) {
-        switch (pb_field.number) {
-            case 1: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
-            case 2: value = pb_messages::BitsToDouble(pb_field.fixed); break;
+        switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+            case 10: key = std::string(pb_field.bytes.begin(), pb_field.bytes.end()); break;
+            case 17: value = pb_messages::BitsToDouble(pb_field.fixed); break;
             default: break;
         }
     }

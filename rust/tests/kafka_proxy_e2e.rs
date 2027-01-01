@@ -1362,16 +1362,27 @@ async fn kafka_proxy_transactional_consume_produce() {
     );
     let visible = drain_committed_window(&client, &sink).await;
     assert_eq!(visible, vec!["cp-out"]);
-    let fetched = client
-        .fetch_offset(pb::FetchOffsetRequest {
-            group_id: group.clone(),
-            topic: source.clone(),
-            partition: 0,
-            ..Default::default()
-        })
-        .await
-        .expect("fetch cp offset");
-    assert_eq!(fetched.error_code, 0);
+    // Redpanda can expose the sink record before the group coordinator
+    // publishes its offset. Only poll the unset offset for this fresh group.
+    // A broker error or an unexpected committed value is an immediate failure.
+    let request = pb::FetchOffsetRequest {
+        group_id: group.clone(),
+        topic: source.clone(),
+        partition: 0,
+        ..Default::default()
+    };
+    let fetched = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let reply = client.fetch_offset(request.clone()).await.expect("fetch cp offset");
+            assert_eq!(reply.error_code, 0, "{reply:?}");
+            if reply.committed_offset != -1 {
+                break reply;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("committed transaction offset did not become visible");
     assert_eq!(fetched.committed_offset, 2, "offset not committed with txn: {fetched:?}");
 
     // Aborted path: staged offset must not persist.

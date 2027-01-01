@@ -5,148 +5,33 @@
 package v1
 
 import (
-	"encoding/binary"
-	"errors"
-	"math"
+	pbwire "github.com/browser-grpc/grpc-over-datachannels/go/protobuf"
 )
 
-func KafkaStreamsPbBoolToUint64(b bool) uint64 {
-	if b {
-		return 1
-	}
-	return 0
-}
+type KafkaStreamsPbReader = pbwire.Reader
+type KafkaStreamsPbValue = pbwire.Value
 
-func KafkaStreamsPbFixed32Bytes(v uint32) []byte {
-	var b [4]byte
-	binary.LittleEndian.PutUint32(b[:], v)
-	return b[:]
-}
-
-func KafkaStreamsPbFixed64Bytes(v uint64) []byte {
-	var b [8]byte
-	binary.LittleEndian.PutUint64(b[:], v)
-	return b[:]
-}
-
-func KafkaStreamsPbFloat32Bits(f float32) uint32 { return math.Float32bits(f) }
-
-func KafkaStreamsPbFloat32FromBits(u uint32) float32 { return math.Float32frombits(u) }
-
-func KafkaStreamsPbFloat64Bits(f float64) uint64 { return math.Float64bits(f) }
-
-func KafkaStreamsPbFloat64FromBits(u uint64) float64 { return math.Float64frombits(u) }
-
-func KafkaStreamsPbAppendVarint(out []byte, v uint64) []byte {
-	for v > 0x7f {
-		out = append(out, byte(v&0x7f)|0x80)
-		v >>= 7
-	}
-	return append(out, byte(v))
-}
-
+func KafkaStreamsPbBoolToUint64(b bool) uint64               { return pbwire.BoolToUint64(b) }
+func KafkaStreamsPbFixed32Bytes(v uint32) []byte             { return pbwire.Fixed32Bytes(v) }
+func KafkaStreamsPbFixed64Bytes(v uint64) []byte             { return pbwire.Fixed64Bytes(v) }
+func KafkaStreamsPbFloat32Bits(f float32) uint32             { return pbwire.Float32Bits(f) }
+func KafkaStreamsPbFloat32FromBits(u uint32) float32         { return pbwire.Float32FromBits(u) }
+func KafkaStreamsPbFloat64Bits(f float64) uint64             { return pbwire.Float64Bits(f) }
+func KafkaStreamsPbFloat64FromBits(u uint64) float64         { return pbwire.Float64FromBits(u) }
+func KafkaStreamsPbAppendVarint(out []byte, v uint64) []byte { return pbwire.AppendVarint(out, v) }
 func KafkaStreamsPbAppendTag(out []byte, field int, wire int) []byte {
-	return KafkaStreamsPbAppendVarint(out, uint64(field<<3|wire))
+	return pbwire.AppendTag(out, field, wire)
 }
-
 func KafkaStreamsPbAppendBytesField(out []byte, field int, payload []byte) []byte {
-	out = KafkaStreamsPbAppendTag(out, field, 2)
-	out = KafkaStreamsPbAppendVarint(out, uint64(len(payload)))
-	return append(out, payload...)
+	return pbwire.AppendBytesField(out, field, payload)
 }
-
 func KafkaStreamsPbAppendStringField(out []byte, field int, value string) []byte {
-	if value == "" {
-		return out
-	}
-	return KafkaStreamsPbAppendBytesField(out, field, []byte(value))
+	return pbwire.AppendStringField(out, field, value)
 }
-
-func KafkaStreamsPbZz32(v int32) uint64 { return uint64(uint32((v << 1) ^ (v >> 31))) }
-
-func KafkaStreamsPbZz64(v int64) uint64 { return uint64((v << 1) ^ (v >> 63)) }
-
-func KafkaStreamsPbUnzz32(v uint64) int32 { return int32(uint32(v>>1) ^ uint32(-int32(v&1))) }
-
-func KafkaStreamsPbUnzz64(v uint64) int64 { return int64(v>>1) ^ -int64(v&1) }
-
-type KafkaStreamsPbReader struct {
-	buf []byte
-	pos int
-}
-
-func (r *KafkaStreamsPbReader) varint() (uint64, error) {
-	var result uint64
-	var shift uint
-	for {
-		if r.pos >= len(r.buf) {
-			return 0, errors.New("truncated varint")
-		}
-		b := r.buf[r.pos]
-		r.pos++
-		if shift == 63 && b > 1 {
-			return 0, errors.New("varint overflow")
-		}
-		result |= uint64(b&0x7f) << shift
-		if b&0x80 == 0 {
-			return result, nil
-		}
-		shift += 7
-		if shift >= 64 {
-			return 0, errors.New("varint too long")
-		}
-	}
-}
-
-func (r *KafkaStreamsPbReader) take(n int) ([]byte, error) {
-	if n < 0 || n > len(r.buf)-r.pos {
-		return nil, errors.New("truncated field")
-	}
-	v := r.buf[r.pos : r.pos+n]
-	r.pos += n
-	return v, nil
-}
-
-// field returns (number, value, done, error); value is uint64 for
-// varints and []byte for length-delimited/fixed fields.
-type KafkaStreamsPbValue struct {
-	integer uint64
-	data    []byte
-}
-
-func (r *KafkaStreamsPbReader) field() (int, int, KafkaStreamsPbValue, []byte, bool, error) {
-	var value KafkaStreamsPbValue
-	if r.pos >= len(r.buf) {
-		return 0, 0, value, nil, true, nil
-	}
-	start := r.pos
-	tag, err := r.varint()
-	if err != nil {
-		return 0, 0, value, nil, false, err
-	}
-	num := int(tag >> 3)
-	wire := int(tag & 7)
-	switch wire {
-	case 0:
-		value.integer, err = r.varint()
-	case 2:
-		var n uint64
-		n, err = r.varint()
-		if err == nil {
-			if n > uint64(len(r.buf)-r.pos) {
-				return 0, 0, value, nil, false, errors.New("truncated field")
-			}
-			value.data, err = r.take(int(n))
-		}
-	case 1:
-		value.data, err = r.take(8)
-	case 5:
-		value.data, err = r.take(4)
-	default:
-		err = errors.New("bad wire type")
-	}
-	return num, wire, value, r.buf[start:r.pos], false, err
-}
+func KafkaStreamsPbZz32(v int32) uint64   { return pbwire.Zz32(v) }
+func KafkaStreamsPbZz64(v int64) uint64   { return pbwire.Zz64(v) }
+func KafkaStreamsPbUnzz32(v uint64) int32 { return pbwire.Unzz32(v) }
+func KafkaStreamsPbUnzz64(v uint64) int64 { return pbwire.Unzz64(v) }
 
 type Operator int32
 
@@ -240,44 +125,30 @@ func (m *Step) MarshalDC() []byte {
 
 func (m *Step) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.Operator = Operator(int32(v))
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Param = string(b)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.Aggregator = Aggregator(int32(v))
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.WindowSizeMs = int64(v)
-			}
-		case 5:
-			if v := value.integer; wire == 0 {
-				m.WindowAdvanceMs = int64(v)
-			}
-		case 6:
-			if v := value.integer; wire == 0 {
-				m.GraceMs = int64(v)
-			}
-		case 7:
-			if v := value.integer; wire == 0 {
-				m.GapMs = int64(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.Operator = Operator(int32(value.Integer))
+		case 18:
+			m.Param = string(value.Data)
+		case 24:
+			m.Aggregator = Aggregator(int32(value.Integer))
+		case 32:
+			m.WindowSizeMs = int64(value.Integer)
+		case 40:
+			m.WindowAdvanceMs = int64(value.Integer)
+		case 48:
+			m.GraceMs = int64(value.Integer)
+		case 56:
+			m.GapMs = int64(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -342,81 +213,57 @@ func (m *Topology) MarshalDC() []byte {
 
 func (m *Topology) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Name = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.ApplicationId = string(b)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.SourceTopic = string(b)
-			}
-		case 4:
-			if b := value.data; wire != 0 {
-				m.SinkTopic = string(b)
-			}
-		case 5:
-			switch wire {
-			case 0:
-				value := value.integer
-				m.Operators = append(m.Operators, Operator(int32(value)))
-			case 2:
-				sub := &KafkaStreamsPbReader{buf: value.data}
-				for sub.pos < len(sub.buf) {
-					v, err := sub.varint()
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Name = string(value.Data)
+		case 18:
+			m.ApplicationId = string(value.Data)
+		case 26:
+			m.SourceTopic = string(value.Data)
+		case 34:
+			m.SinkTopic = string(value.Data)
+		case 40, 42:
+			if wire == 0 {
+				m.Operators = append(m.Operators, Operator(int32(value.Integer)))
+			} else {
+				sub := &KafkaStreamsPbReader{Buf: value.Data}
+				for sub.Pos < len(sub.Buf) {
+					v, err := sub.Varint()
 					if err != nil {
 						return err
 					}
 					m.Operators = append(m.Operators, Operator(int32(v)))
 				}
 			}
-		case 6:
-			if b := value.data; wire != 0 {
-				var tmpv *Step
-				tmp6 := new(Step)
-				if err := tmp6.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp6
-				m.Steps = append(m.Steps, tmpv)
+		case 50:
+			var tmpv *Step
+			tmp6 := new(Step)
+			if err := tmp6.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 7:
-			if v := value.integer; wire == 0 {
-				m.ProcessingGuarantee = ProcessingGuarantee(int32(v))
-			}
-		case 8:
-			if b := value.data; wire != 0 {
-				m.TableTopic = string(b)
-			}
-		case 9:
-			if b := value.data; wire != 0 {
-				m.CogroupSources = append(m.CogroupSources, string(b))
-			}
-		case 10:
-			if b := value.data; wire != 0 {
-				m.StateDir = string(b)
-			}
-		case 11:
-			if b := value.data; wire != 0 {
-				m.JoinTopic = string(b)
-			}
-		case 12:
-			if v := value.integer; wire == 0 {
-				m.StandbyReplicas = int32(v)
-			}
+			tmpv = tmp6
+			m.Steps = append(m.Steps, tmpv)
+		case 56:
+			m.ProcessingGuarantee = ProcessingGuarantee(int32(value.Integer))
+		case 66:
+			m.TableTopic = string(value.Data)
+		case 74:
+			m.CogroupSources = append(m.CogroupSources, string(value.Data))
+		case 82:
+			m.StateDir = string(value.Data)
+		case 90:
+			m.JoinTopic = string(value.Data)
+		case 96:
+			m.StandbyReplicas = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -473,67 +320,47 @@ func (m *TopologyInfo) MarshalDC() []byte {
 
 func (m *TopologyInfo) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Name = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.ApplicationId = string(b)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.SourceTopic = string(b)
-			}
-		case 4:
-			if b := value.data; wire != 0 {
-				m.SinkTopic = string(b)
-			}
-		case 5:
-			if b := value.data; wire != 0 {
-				m.State = string(b)
-			}
-		case 6:
-			if v := value.integer; wire == 0 {
-				m.RecordsProcessed = int64(v)
-			}
-		case 7:
-			if b := value.data; wire != 0 {
-				m.Error = string(b)
-			}
-		case 8:
-			switch wire {
-			case 0:
-				value := value.integer
-				m.AssignedPartitions = append(m.AssignedPartitions, int32(value))
-			case 2:
-				sub := &KafkaStreamsPbReader{buf: value.data}
-				for sub.pos < len(sub.buf) {
-					v, err := sub.varint()
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Name = string(value.Data)
+		case 18:
+			m.ApplicationId = string(value.Data)
+		case 26:
+			m.SourceTopic = string(value.Data)
+		case 34:
+			m.SinkTopic = string(value.Data)
+		case 42:
+			m.State = string(value.Data)
+		case 48:
+			m.RecordsProcessed = int64(value.Integer)
+		case 58:
+			m.Error = string(value.Data)
+		case 64, 66:
+			if wire == 0 {
+				m.AssignedPartitions = append(m.AssignedPartitions, int32(value.Integer))
+			} else {
+				sub := &KafkaStreamsPbReader{Buf: value.Data}
+				for sub.Pos < len(sub.Buf) {
+					v, err := sub.Varint()
 					if err != nil {
 						return err
 					}
 					m.AssignedPartitions = append(m.AssignedPartitions, int32(v))
 				}
 			}
-		case 9:
-			if v := value.integer; wire == 0 {
-				m.GenerationId = int32(v)
-			}
-		case 10:
-			if b := value.data; wire != 0 {
-				m.Role = string(b)
-			}
+		case 72:
+			m.GenerationId = int32(value.Integer)
+		case 82:
+			m.Role = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -562,24 +389,22 @@ func (m *CreateTopologyRequest) MarshalDC() []byte {
 
 func (m *CreateTopologyRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				tmp1 := new(Topology)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				m.Topology = tmp1
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			tmp1 := new(Topology)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			m.Topology = tmp1
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -606,20 +431,18 @@ func (m *DescribeTopologyRequest) MarshalDC() []byte {
 
 func (m *DescribeTopologyRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Name = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Name = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -644,16 +467,16 @@ func (m *ListTopologiesRequest) MarshalDC() []byte {
 
 func (m *ListTopologiesRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, _, _, raw, done, err := r.field()
+		num, wire, _, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
+		switch uint32(num)<<3 | uint32(wire) {
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -682,26 +505,24 @@ func (m *ListTopologiesResponse) MarshalDC() []byte {
 
 func (m *ListTopologiesResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *TopologyInfo
-				tmp1 := new(TopologyInfo)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Topologies = append(m.Topologies, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *TopologyInfo
+			tmp1 := new(TopologyInfo)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			tmpv = tmp1
+			m.Topologies = append(m.Topologies, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -728,20 +549,18 @@ func (m *DeleteTopologyRequest) MarshalDC() []byte {
 
 func (m *DeleteTopologyRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Name = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Name = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -766,16 +585,16 @@ func (m *DeleteTopologyResponse) MarshalDC() []byte {
 
 func (m *DeleteTopologyResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, _, _, raw, done, err := r.field()
+		num, wire, _, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
+		switch uint32(num)<<3 | uint32(wire) {
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -804,24 +623,20 @@ func (m *GetStoreValueRequest) MarshalDC() []byte {
 
 func (m *GetStoreValueRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topology = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Key = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topology = string(value.Data)
+		case 18:
+			m.Key = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -858,28 +673,22 @@ func (m *GetStoreValueResponse) MarshalDC() []byte {
 
 func (m *GetStoreValueResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.Found = v != 0
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Key = string(b)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.Value = int64(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.Found = value.Integer != 0
+		case 18:
+			m.Key = string(value.Data)
+		case 24:
+			m.Value = int64(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -918,32 +727,24 @@ func (m *FetchWindowRequest) MarshalDC() []byte {
 
 func (m *FetchWindowRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topology = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Key = string(b)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.WindowStartMs = int64(v)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.WindowEndMs = int64(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topology = string(value.Data)
+		case 18:
+			m.Key = string(value.Data)
+		case 24:
+			m.WindowStartMs = int64(value.Integer)
+		case 32:
+			m.WindowEndMs = int64(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -990,36 +791,26 @@ func (m *FetchWindowResponse) MarshalDC() []byte {
 
 func (m *FetchWindowResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.Found = v != 0
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Key = string(b)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.WindowStartMs = int64(v)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.WindowEndMs = int64(v)
-			}
-		case 5:
-			if v := value.integer; wire == 0 {
-				m.Value = int64(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.Found = value.Integer != 0
+		case 18:
+			m.Key = string(value.Data)
+		case 24:
+			m.WindowStartMs = int64(value.Integer)
+		case 32:
+			m.WindowEndMs = int64(value.Integer)
+		case 40:
+			m.Value = int64(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1061,32 +852,24 @@ func (m *StoreEntry) MarshalDC() []byte {
 
 func (m *StoreEntry) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Key = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.Value = int64(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.WindowStartMs = int64(v)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.WindowEndMs = int64(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Key = string(value.Data)
+		case 16:
+			m.Value = int64(value.Integer)
+		case 24:
+			m.WindowStartMs = int64(value.Integer)
+		case 32:
+			m.WindowEndMs = int64(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1120,28 +903,22 @@ func (m *FetchRangeRequest) MarshalDC() []byte {
 
 func (m *FetchRangeRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topology = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Prefix = string(b)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.Limit = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topology = string(value.Data)
+		case 18:
+			m.Prefix = string(value.Data)
+		case 24:
+			m.Limit = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1170,26 +947,24 @@ func (m *FetchRangeResponse) MarshalDC() []byte {
 
 func (m *FetchRangeResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *StoreEntry
-				tmp1 := new(StoreEntry)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Entries = append(m.Entries, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *StoreEntry
+			tmp1 := new(StoreEntry)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			tmpv = tmp1
+			m.Entries = append(m.Entries, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1228,32 +1003,24 @@ func (m *FetchWindowRangeRequest) MarshalDC() []byte {
 
 func (m *FetchWindowRangeRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topology = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Key = string(b)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.FromMs = int64(v)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.ToMs = int64(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topology = string(value.Data)
+		case 18:
+			m.Key = string(value.Data)
+		case 24:
+			m.FromMs = int64(value.Integer)
+		case 32:
+			m.ToMs = int64(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1282,26 +1049,24 @@ func (m *FetchWindowRangeResponse) MarshalDC() []byte {
 
 func (m *FetchWindowRangeResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaStreamsPbReader{buf: data}
+	r := &KafkaStreamsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *StoreEntry
-				tmp1 := new(StoreEntry)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Entries = append(m.Entries, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *StoreEntry
+			tmp1 := new(StoreEntry)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			tmpv = tmp1
+			m.Entries = append(m.Entries, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}

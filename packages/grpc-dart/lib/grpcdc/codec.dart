@@ -55,35 +55,62 @@ class Codec {
       throw StatusException(Wire.codeInvalidArgument,
           'frame shorter than 9-byte header: ${data.length} bytes');
     }
-    final length = getU32(data, 5);
-    if (length != data.length - headerLen) {
-      throw StatusException(Wire.codeInvalidArgument,
-          'payload length $length does not match message size ${data.length}');
+    final core = rpcControl;
+    final length = data.length - headerLen;
+    final int tag;
+    if (core is RpcFrameControl) {
+      tag = core.readFrame(data, headerLen);
+    } else if (getU32(data, 5) != length) {
+      tag = -2;
+    } else if (data[0] == Wire.frameData && length > maxDataPayload) {
+      tag = -3;
+    } else {
+      tag = data[0] * 0x100000000 + getU32(data, 1);
     }
-    if (data[0] == Wire.frameData && length > maxDataPayload) {
+    if (tag == -3) {
       throw StatusException(Wire.codeResourceExhausted, "DATA payload exceeds 16 MiB");
     }
+    if (tag < 0) {
+      throw StatusException(Wire.codeInvalidArgument,
+          'payload length ${getU32(data, 5)} does not match message size ${data.length}');
+    }
+    // Dart compiled to JS uses 32-bit bitwise operations.
     return (
-      type: data[0],
-      streamId: getU32(data, 1),
+      type: tag ~/ 0x100000000,
+      streamId: tag % 0x100000000,
       payload: Uint8List.sublistView(data, headerLen),
     );
   }
 
   /// Build one DataChannel message: header + payload.
   static Uint8List encodeFrame(int frameType, int streamId, List<int> payload) {
-    if (!Wire.isFrameType(frameType)) {
-      throw StatusException(
-          Wire.codeInvalidArgument, 'unknown frame type $frameType');
+    final core = rpcControl;
+    final header = Uint8List(headerLen);
+    final int result;
+    if (core is RpcFrameControl) {
+      result = core.writeFrame(frameType, streamId, payload.length, header);
+    } else if (!Wire.isFrameType(frameType)) {
+      result = -4;
+    } else if (frameType == Wire.frameData && payload.length > maxDataPayload) {
+      result = -3;
+    } else if (payload.length > 0xffffffff) {
+      result = -5;
+    } else {
+      header[0] = frameType;
+      putU32(header, 1, streamId);
+      putU32(header, 5, payload.length);
+      result = headerLen;
     }
-    if (frameType == Wire.frameData && payload.length > maxDataPayload) {
+    if (result == -3) {
       throw StatusException(
           Wire.codeResourceExhausted, 'DATA payload exceeds 16 MiB');
     }
+    if (result != headerLen) {
+      throw StatusException(Wire.codeInvalidArgument,
+          result == -4 ? 'unknown frame type $frameType' : 'payload length exceeds wire range');
+    }
     final out = Uint8List(headerLen + payload.length);
-    out[0] = frameType;
-    putU32(out, 1, streamId);
-    putU32(out, 5, payload.length);
+    out.setAll(0, header);
     out.setRange(headerLen, out.length, payload);
     return out;
   }
@@ -105,6 +132,11 @@ class Codec {
   static Headers parseHeaders(List<int> payload) {
     Object? root;
     try {
+      final core = rpcControl;
+      if (core is RpcJsonControl) {
+        final h = core.readJson(Wire.frameHeaders, payload);
+        return (path: h.tag == 1 ? h.text : null, metadata: h.metadata);
+      }
       root = jsonDecode(utf8.decode(payload));
     } catch (e) {
       throw StatusException(
@@ -127,6 +159,11 @@ class Codec {
 
   static Uint8List headersFrame(
       int streamId, String? path, Map<String, String>? metadata) {
+    final core = rpcControl;
+    if (core is RpcJsonControl) {
+      return encodeFrame(Wire.frameHeaders, streamId,
+          core.writeJson(Wire.frameHeaders, path == null ? 0 : 1, path ?? '', metadata));
+    }
     final body = <String, Object?>{};
     if (path != null) {
       body['path'] = path;
@@ -144,6 +181,8 @@ class Codec {
   static String encodeTimeout(Duration timeout) {
     if (timeout <= Duration.zero) return '0m';
     var value = (timeout.inMicroseconds - 1) ~/ 1000 + 1;
+    final core = rpcControl;
+    if (core != null) return core.encodeTimeout(value);
     for (final unit in const ['m', 'S', 'M', 'H']) {
       if (value <= 99999999) return '$value$unit';
       value = (value - 1) ~/ (unit == 'm' ? 1000 : 60) + 1;
@@ -154,9 +193,14 @@ class Codec {
   /// Decoded grpc-timeout, or null when malformed/absent.
   static Duration? parseTimeout(String? text) {
     if (text == null || text.length < 2 || text.length > 9) return null;
-    final digits = text.substring(0, text.length - 1);
-    final n = int.tryParse(digits);
-    if (n == null) return null;
+    final core = rpcControl;
+    if (core != null) return core.parseTimeout(text);
+    var n = 0;
+    for (var i = 0; i < text.length - 1; i++) {
+      final digit = text.codeUnitAt(i) - 48;
+      if (digit < 0 || digit > 9) return null;
+      n = n * 10 + digit;
+    }
     switch (text[text.length - 1]) {
       case 'H':
         return Duration(hours: n);
@@ -177,6 +221,11 @@ class Codec {
 
   static Uint8List statusFrame(
       int frameType, int streamId, StatusException status) {
+    final core = rpcControl;
+    if (core is RpcJsonControl) {
+      return encodeFrame(frameType, streamId,
+          core.writeJson(Wire.frameTrailers, status.code, status.message, status.trailers));
+    }
     final body = jsonEncode({
       'code': status.code,
       'message': status.message,
@@ -187,6 +236,11 @@ class Codec {
 
   static StatusException parseStatus(List<int> payload) {
     try {
+      final core = rpcControl;
+      if (core is RpcJsonControl) {
+        final s = core.readJson(Wire.frameTrailers, payload);
+        return StatusException(s.tag, s.text)..trailers = s.metadata;
+      }
       final root = jsonDecode(utf8.decode(payload));
       if (root is Map && root['code'] is num) {
         final status = StatusException(

@@ -103,6 +103,6 @@ class WasmDtlsConnection {
 }
 
 export async function loadDtlsWasm(wasmBytes) {
-  await init(wasmBytes);
+  await init({ module_or_path: wasmBytes });
   return { DtlsConnection: WasmDtlsConnection };
 }

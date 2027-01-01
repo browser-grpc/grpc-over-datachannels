@@ -14,24 +14,22 @@ public final class DescribeAclsRequest implements grpcdc.Marshaler, grpcdc.Unmar
     public byte[] marshalDc() {
         KafkaPb.Writer pbW = new KafkaPb.Writer();
         if (filter != null) pbW.bytesField(1, filter.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         filter = null;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     filter = new Acl();
                     filter.unmarshalDc(pbField.bytesValue);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

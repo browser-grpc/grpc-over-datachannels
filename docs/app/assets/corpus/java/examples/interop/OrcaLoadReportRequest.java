@@ -9,19 +9,14 @@ public final class OrcaLoadReportRequest implements grpcdc.Marshaler, grpcdc.Unm
     @Override
     public byte[] marshalDc() {
         OrcaPb.Writer pbW = new OrcaPb.Writer();
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
-        OrcaPb.Reader pbR = new OrcaPb.Reader(data);
-        OrcaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                default -> { unknownFields = OrcaPb.concatBytes(unknownFields, pbField.rawValue); }
-            }
-        }
+        unknownFields = OrcaPb.readFields(data, pbField -> {
+            return false;
+        });
     }
 }

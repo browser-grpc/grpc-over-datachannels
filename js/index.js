@@ -46,6 +46,7 @@ export { createGrpcDcBridge, createGrpcDcServerBridge } from "./src/wasm_bridge.
 export {
   SIGNAL_PATH,
   httpSignalingChannel,
+  openHttpTransport,
   signalCandidateViaHttp,
   signalRestartViaHttp,
   signalSessionViaHttp,
@@ -57,6 +58,7 @@ export {
   fetchRendezvousDescriptor,
   issueRendezvousToken,
   rendezvousChannel,
+  openRendezvousTransport,
   synthesizeRendezvousOffer,
   verifyRendezvousToken,
 } from "./src/rendezvous.js";

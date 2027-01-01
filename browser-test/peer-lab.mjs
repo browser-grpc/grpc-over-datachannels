@@ -5,21 +5,21 @@ import { fakeTurnServer, USER, PASS } from "../webrtc/js/test/fake_turn.js";
 export async function checkPeerLab(page) {
   // Some hosted runners cannot resolve their own mDNS ICE candidates.
   // Offer a loopback relay alongside direct ICE in the lab's two tabs.
-  if (process.env.GITHUB_ACTIONS !== "true") return exercisePeerLab(page);
-  const turn = await fakeTurnServer();
+  const turn = process.env.GITHUB_ACTIONS === "true" ? await fakeTurnServer() : null;
   try {
     await page.context().addInitScript(server => {
       if (!location.pathname.endsWith("/lab.html")) return;
       window.RTCPeerConnection = class extends RTCPeerConnection {
         constructor(options) {
-          super({ ...options, iceServers: [...(options?.iceServers ?? []), server] });
+          super(server ? { ...options, iceServers: [...(options?.iceServers ?? []), server] } : options);
+          this.addEventListener("datachannel", event => window.labChannel = event.channel);
         }
       };
-    }, { urls: "turn:" + turn.server, username: USER, credential: PASS });
+    }, turn && { urls: "turn:" + turn.server, username: USER, credential: PASS });
     await exercisePeerLab(page);
-    console.log("Peer lab TURN ChannelData packets", turn.stats.chanData);
+    if (turn) console.log("Peer lab TURN ChannelData packets", turn.stats.chanData);
   } finally {
-    turn.close();
+    turn?.close();
   }
 }
 
@@ -40,6 +40,10 @@ async function exercisePeerLab(page) {
       console.error(await page.innerText("#state"), await peer.innerText("#state"));
       throw e;
     }
+    // Chromium can deliver a second open event on the receiving peer.
+    // It must still have one service and one connection monitor.
+    await peer.evaluate(() => window.labChannel.dispatchEvent(new Event("open")));
+    assert.equal(await peer.locator("#activity").getByText(/^Transport · /).count(), 1);
     return peer;
   }
   for (const protocol of ["grpc-dc", "connect"]) {

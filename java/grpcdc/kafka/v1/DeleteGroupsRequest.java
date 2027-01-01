@@ -14,23 +14,21 @@ public final class DeleteGroupsRequest implements grpcdc.Marshaler, grpcdc.Unmar
     public byte[] marshalDc() {
         KafkaPb.Writer pbW = new KafkaPb.Writer();
         if (groupIds != null) for (String pbX : groupIds) pbW.bytesField(1, pbX.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         groupIds = new java.util.ArrayList<>();
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     groupIds.add(new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8));
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

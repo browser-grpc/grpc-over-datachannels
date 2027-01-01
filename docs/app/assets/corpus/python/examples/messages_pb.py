@@ -4,109 +4,10 @@
 
 """Generated protobuf messages (dependency-free wire format)."""
 
-import struct as _struct
-
-
-def _append_varint(out, value):
-    v = value & 0xFFFFFFFFFFFFFFFF
-    while v > 0x7F:
-        out.append((v & 0x7F) | 0x80)
-        v >>= 7
-    out.append(v)
-    return out
-
-
-def _append_tag(out, field, wire):
-    return _append_varint(out, (field << 3) | wire)
-
-
-def _append_varint_field(out, field, value):
-    if value == 0:
-        return out
-    out = _append_tag(out, field, 0)
-    return _append_varint(out, value)
-
-
-def _append_bytes_field(out, field, data):
-    out = _append_tag(out, field, 2)
-    out = _append_varint(out, len(data))
-    out.extend(data)
-    return out
-
-
-def _append_string_field(out, field, value):
-    if value == "":
-        return out
-    return _append_bytes_field(out, field, value.encode("utf-8"))
-
-
-def _append_fixed_field(out, field, payload):
-    out = _append_tag(out, field, 1 if len(payload) == 8 else 5)
-    out.extend(payload)
-    return out
-
-
-class _Reader:
-    def __init__(self, buf):
-        self.buf = bytes(buf)
-        self.pos = 0
-
-    def varint(self):
-        result = 0
-        shift = 0
-        while True:
-            if self.pos >= len(self.buf):
-                raise ValueError("truncated varint")
-            b = self.buf[self.pos]
-            self.pos += 1
-            result |= (b & 0x7F) << shift
-            if not (b & 0x80):
-                return result
-            shift += 7
-            if shift >= 64:
-                raise ValueError("varint too long")
-
-    def take(self, n):
-        if self.pos + n > len(self.buf):
-            raise ValueError("truncated field")
-        value = self.buf[self.pos:self.pos + n]
-        self.pos += n
-        return value
-
-    def field(self):
-        if self.pos >= len(self.buf):
-            return None
-        start = self.pos
-        tag = self.varint()
-        num, wire = tag >> 3, tag & 7
-        if wire == 0:
-            return num, wire, self.varint(), self.buf[start:self.pos]
-        if wire == 2:
-            return num, wire, self.take(self.varint()), self.buf[start:self.pos]
-        if wire == 1:
-            return num, wire, self.take(8), self.buf[start:self.pos]
-        if wire == 5:
-            return num, wire, self.take(4), self.buf[start:self.pos]
-        raise ValueError("bad wire type")
-
-
-def _as_int32(value):
-    return ((value & 0xFFFFFFFF) ^ 0x80000000) - 0x80000000
-
-
-def _as_int64(value):
-    return ((value & 0xFFFFFFFFFFFFFFFF) ^ 0x8000000000000000) - 0x8000000000000000
-
-
-def _unzz32(value):
-    v = value & 0xFFFFFFFF
-    return (v >> 1) ^ -(v & 1)
-
-
-def _unzz64(value):
-    v = value & 0xFFFFFFFFFFFFFFFF
-    return (v >> 1) ^ -(v & 1)
-
+if __package__:
+    from .grpc_dc_support import _struct, _pb_core, _append_varint, _append_tag, _append_varint_field, _append_bytes_field, _append_string_field, _append_fixed_field, _Reader, _as_int32, _as_int64, _unzz32, _unzz64
+else:
+    from grpc_dc_support import _struct, _pb_core, _append_varint, _append_tag, _append_varint_field, _append_bytes_field, _append_string_field, _append_fixed_field, _Reader, _as_int32, _as_int64, _unzz32, _unzz64
 
 class ClientConfigureRequest_RpcType:
     """Enum grpc.testing.ClientConfigureRequest.RpcType."""
@@ -142,9 +43,10 @@ def _decode_LoadBalancerStatsResponse_RpcsByPeerEntryEntry(data):
         if item is None:
             return key, value
         num, wire, raw, _raw_bytes = item
-        if num == 1:
+        tag = num << 3 | wire
+        if tag == 10:
             key = raw.decode("utf-8")
-        elif num == 2:
+        elif tag == 16:
             value = _as_int32(raw)
 
 def _encode_LoadBalancerStatsResponse_RpcsByMethodEntryEntry(key, value):
@@ -163,9 +65,10 @@ def _decode_LoadBalancerStatsResponse_RpcsByMethodEntryEntry(data):
         if item is None:
             return key, value
         num, wire, raw, _raw_bytes = item
-        if num == 1:
+        tag = num << 3 | wire
+        if tag == 10:
             key = raw.decode("utf-8")
-        elif num == 2:
+        elif tag == 18:
             tmp = LoadBalancerStatsResponse_RpcsByPeer()
             tmp.unmarshal_dc(raw)
             value = tmp
@@ -186,9 +89,10 @@ def _decode_LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntryEntry(data):
         if item is None:
             return key, value
         num, wire, raw, _raw_bytes = item
-        if num == 1:
+        tag = num << 3 | wire
+        if tag == 10:
             key = raw.decode("utf-8")
-        elif num == 2:
+        elif tag == 16:
             value = _as_int32(raw)
 
 def _encode_LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntryEntry(key, value):
@@ -207,9 +111,10 @@ def _decode_LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntryEntr
         if item is None:
             return key, value
         num, wire, raw, _raw_bytes = item
-        if num == 1:
+        tag = num << 3 | wire
+        if tag == 10:
             key = raw.decode("utf-8")
-        elif num == 2:
+        elif tag == 16:
             value = _as_int32(raw)
 
 def _encode_LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntryEntry(key, value):
@@ -228,9 +133,10 @@ def _decode_LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntryEn
         if item is None:
             return key, value
         num, wire, raw, _raw_bytes = item
-        if num == 1:
+        tag = num << 3 | wire
+        if tag == 10:
             key = raw.decode("utf-8")
-        elif num == 2:
+        elif tag == 16:
             value = _as_int32(raw)
 
 def _encode_LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntryEntry(key, value):
@@ -249,9 +155,10 @@ def _decode_LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntryEntry
         if item is None:
             return key, value
         num, wire, raw, _raw_bytes = item
-        if num == 1:
+        tag = num << 3 | wire
+        if tag == 10:
             key = raw.decode("utf-8")
-        elif num == 2:
+        elif tag == 16:
             value = _as_int32(raw)
 
 def _encode_LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntryEntry(key, value):
@@ -270,9 +177,10 @@ def _decode_LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntryEntry(data):
         if item is None:
             return key, value
         num, wire, raw, _raw_bytes = item
-        if num == 1:
+        tag = num << 3 | wire
+        if tag == 10:
             key = raw.decode("utf-8")
-        elif num == 2:
+        elif tag == 18:
             tmp = LoadBalancerAccumulatedStatsResponse_MethodStats()
             tmp.unmarshal_dc(raw)
             value = tmp
@@ -293,9 +201,10 @@ def _decode_LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntryEntry(da
         if item is None:
             return key, value
         num, wire, raw, _raw_bytes = item
-        if num == 1:
+        tag = num << 3 | wire
+        if tag == 8:
             key = _as_int32(raw)
-        elif num == 2:
+        elif tag == 16:
             value = _as_int32(raw)
 
 def _encode_TestOrcaReport_RequestCostEntryEntry(key, value):
@@ -314,9 +223,10 @@ def _decode_TestOrcaReport_RequestCostEntryEntry(data):
         if item is None:
             return key, value
         num, wire, raw, _raw_bytes = item
-        if num == 1:
+        tag = num << 3 | wire
+        if tag == 10:
             key = raw.decode("utf-8")
-        elif num == 2:
+        elif tag == 17:
             value = _struct.unpack("<d", raw)[0]
 
 def _encode_TestOrcaReport_UtilizationEntryEntry(key, value):
@@ -335,9 +245,10 @@ def _decode_TestOrcaReport_UtilizationEntryEntry(data):
         if item is None:
             return key, value
         num, wire, raw, _raw_bytes = item
-        if num == 1:
+        tag = num << 3 | wire
+        if tag == 10:
             key = raw.decode("utf-8")
-        elif num == 2:
+        elif tag == 17:
             value = _struct.unpack("<d", raw)[0]
 
 class BoolValue:
@@ -354,18 +265,20 @@ class BoolValue:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.value = False
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.value = (value != 0)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, BoolValue) and self.__dict__ == other.__dict__
@@ -390,21 +303,23 @@ class Payload:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.type = 0
         self.body = b""
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.type = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 self.body = bytes(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, Payload) and self.__dict__ == other.__dict__
@@ -429,21 +344,23 @@ class EchoStatus:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.code = 0
         self.message = ""
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.code = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 self.message = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, EchoStatus) and self.__dict__ == other.__dict__
@@ -486,7 +403,7 @@ class SimpleRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.response_type = 0
         self.response_size = 0
         self.payload = None
@@ -502,42 +419,44 @@ class SimpleRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.response_type = _as_int32(value)
-            elif num == 2:
+            elif tag == 16:
                 self.response_size = _as_int32(value)
-            elif num == 3:
+            elif tag == 26:
                 tmp = Payload()
                 tmp.unmarshal_dc(value)
                 self.payload = tmp
-            elif num == 4:
+            elif tag == 32:
                 self.fill_username = (value != 0)
-            elif num == 5:
+            elif tag == 40:
                 self.fill_oauth_scope = (value != 0)
-            elif num == 6:
+            elif tag == 50:
                 tmp = BoolValue()
                 tmp.unmarshal_dc(value)
                 self.response_compressed = tmp
-            elif num == 7:
+            elif tag == 58:
                 tmp = EchoStatus()
                 tmp.unmarshal_dc(value)
                 self.response_status = tmp
-            elif num == 8:
+            elif tag == 66:
                 tmp = BoolValue()
                 tmp.unmarshal_dc(value)
                 self.expect_compressed = tmp
-            elif num == 9:
+            elif tag == 72:
                 self.fill_server_id = (value != 0)
-            elif num == 10:
+            elif tag == 80:
                 self.fill_grpclb_route_type = (value != 0)
-            elif num == 11:
+            elif tag == 90:
                 tmp = TestOrcaReport()
                 tmp.unmarshal_dc(value)
                 self.orca_per_query_report = tmp
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, SimpleRequest) and self.__dict__ == other.__dict__
@@ -570,7 +489,7 @@ class SimpleResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.payload = None
         self.username = ""
         self.oauth_scope = ""
@@ -581,24 +500,26 @@ class SimpleResponse:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = Payload()
                 tmp.unmarshal_dc(value)
                 self.payload = tmp
-            elif num == 2:
+            elif tag == 18:
                 self.username = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 26:
                 self.oauth_scope = value.decode("utf-8")
-            elif num == 4:
+            elif tag == 34:
                 self.server_id = value.decode("utf-8")
-            elif num == 5:
+            elif tag == 40:
                 self.grpclb_route_type = _as_int32(value)
-            elif num == 6:
+            elif tag == 50:
                 self.hostname = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, SimpleResponse) and self.__dict__ == other.__dict__
@@ -623,25 +544,27 @@ class StreamingInputCallRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.payload = None
         self.expect_compressed = None
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = Payload()
                 tmp.unmarshal_dc(value)
                 self.payload = tmp
-            elif num == 2:
+            elif tag == 18:
                 tmp = BoolValue()
                 tmp.unmarshal_dc(value)
                 self.expect_compressed = tmp
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, StreamingInputCallRequest) and self.__dict__ == other.__dict__
@@ -664,18 +587,20 @@ class StreamingInputCallResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.aggregated_payload_size = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.aggregated_payload_size = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, StreamingInputCallResponse) and self.__dict__ == other.__dict__
@@ -702,7 +627,7 @@ class ResponseParameters:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.size = 0
         self.interval_us = 0
         self.compressed = None
@@ -710,18 +635,20 @@ class ResponseParameters:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.size = _as_int32(value)
-            elif num == 2:
+            elif tag == 16:
                 self.interval_us = _as_int32(value)
-            elif num == 3:
+            elif tag == 26:
                 tmp = BoolValue()
                 tmp.unmarshal_dc(value)
                 self.compressed = tmp
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ResponseParameters) and self.__dict__ == other.__dict__
@@ -753,7 +680,7 @@ class StreamingOutputCallRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.response_type = 0
         self.response_parameters = []
         self.payload = None
@@ -763,29 +690,31 @@ class StreamingOutputCallRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.response_type = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 tmp = ResponseParameters()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.response_parameters.append(tmp2)
-            elif num == 3:
+            elif tag == 26:
                 tmp = Payload()
                 tmp.unmarshal_dc(value)
                 self.payload = tmp
-            elif num == 7:
+            elif tag == 58:
                 tmp = EchoStatus()
                 tmp.unmarshal_dc(value)
                 self.response_status = tmp
-            elif num == 8:
+            elif tag == 66:
                 tmp = TestOrcaReport()
                 tmp.unmarshal_dc(value)
                 self.orca_oob_report = tmp
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, StreamingOutputCallRequest) and self.__dict__ == other.__dict__
@@ -808,20 +737,22 @@ class StreamingOutputCallResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.payload = None
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = Payload()
                 tmp.unmarshal_dc(value)
                 self.payload = tmp
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, StreamingOutputCallResponse) and self.__dict__ == other.__dict__
@@ -844,18 +775,20 @@ class ReconnectParams:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.max_reconnect_backoff_ms = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.max_reconnect_backoff_ms = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ReconnectParams) and self.__dict__ == other.__dict__
@@ -884,18 +817,20 @@ class ReconnectInfo:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.passed = False
         self.backoff_ms = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.passed = (value != 0)
-            elif num == 2:
+            elif tag == 16 or tag == 18:
                 if wire == 2:
                     sub = _Reader(value)
                     while sub.pos < len(sub.buf):
@@ -903,7 +838,7 @@ class ReconnectInfo:
                 else:
                     self.backoff_ms.append(_as_int32(value))
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ReconnectInfo) and self.__dict__ == other.__dict__
@@ -928,21 +863,23 @@ class LoadBalancerStatsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.num_rpcs = 0
         self.timeout_sec = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.num_rpcs = _as_int32(value)
-            elif num == 2:
+            elif tag == 16:
                 self.timeout_sec = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, LoadBalancerStatsRequest) and self.__dict__ == other.__dict__
@@ -973,7 +910,7 @@ class LoadBalancerStatsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.rpcs_by_peer = {}
         self.num_failures = 0
         self.rpcs_by_method = {}
@@ -981,18 +918,20 @@ class LoadBalancerStatsResponse:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 k, val = _decode_LoadBalancerStatsResponse_RpcsByPeerEntryEntry(value)
                 self.rpcs_by_peer[k] = val
-            elif num == 2:
+            elif tag == 16:
                 self.num_failures = _as_int32(value)
-            elif num == 3:
+            elif tag == 26:
                 k, val = _decode_LoadBalancerStatsResponse_RpcsByMethodEntryEntry(value)
                 self.rpcs_by_method[k] = val
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, LoadBalancerStatsResponse) and self.__dict__ == other.__dict__
@@ -1017,19 +956,21 @@ class LoadBalancerStatsResponse_RpcsByPeer:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.rpcs_by_peer = {}
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 k, val = _decode_LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntryEntry(value)
                 self.rpcs_by_peer[k] = val
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, LoadBalancerStatsResponse_RpcsByPeer) and self.__dict__ == other.__dict__
@@ -1050,13 +991,15 @@ class LoadBalancerAccumulatedStatsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
+            unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, LoadBalancerAccumulatedStatsRequest) and self.__dict__ == other.__dict__
@@ -1093,7 +1036,7 @@ class LoadBalancerAccumulatedStatsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.num_rpcs_started_by_method = {}
         self.num_rpcs_succeeded_by_method = {}
         self.num_rpcs_failed_by_method = {}
@@ -1102,22 +1045,24 @@ class LoadBalancerAccumulatedStatsResponse:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 k, val = _decode_LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntryEntry(value)
                 self.num_rpcs_started_by_method[k] = val
-            elif num == 2:
+            elif tag == 18:
                 k, val = _decode_LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntryEntry(value)
                 self.num_rpcs_succeeded_by_method[k] = val
-            elif num == 3:
+            elif tag == 26:
                 k, val = _decode_LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntryEntry(value)
                 self.num_rpcs_failed_by_method[k] = val
-            elif num == 4:
+            elif tag == 34:
                 k, val = _decode_LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntryEntry(value)
                 self.stats_per_method[k] = val
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, LoadBalancerAccumulatedStatsResponse) and self.__dict__ == other.__dict__
@@ -1144,22 +1089,24 @@ class LoadBalancerAccumulatedStatsResponse_MethodStats:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.rpcs_started = 0
         self.result = {}
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.rpcs_started = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 k, val = _decode_LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntryEntry(value)
                 self.result[k] = val
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, LoadBalancerAccumulatedStatsResponse_MethodStats) and self.__dict__ == other.__dict__
@@ -1191,7 +1138,7 @@ class ClientConfigureRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.types = []
         self.metadata = []
         self.timeout_sec = 0
@@ -1199,24 +1146,26 @@ class ClientConfigureRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8 or tag == 10:
                 if wire == 2:
                     sub = _Reader(value)
                     while sub.pos < len(sub.buf):
                         self.types.append(_as_int32(sub.varint()))
                 else:
                     self.types.append(_as_int32(value))
-            elif num == 2:
+            elif tag == 18:
                 tmp = ClientConfigureRequest_Metadata()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.metadata.append(tmp2)
-            elif num == 3:
+            elif tag == 24:
                 self.timeout_sec = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ClientConfigureRequest) and self.__dict__ == other.__dict__
@@ -1243,7 +1192,7 @@ class ClientConfigureRequest_Metadata:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.type = 0
         self.key = ""
         self.value = ""
@@ -1251,16 +1200,18 @@ class ClientConfigureRequest_Metadata:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.type = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 self.key = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 26:
                 self.value = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ClientConfigureRequest_Metadata) and self.__dict__ == other.__dict__
@@ -1281,13 +1232,15 @@ class ClientConfigureResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
+            unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ClientConfigureResponse) and self.__dict__ == other.__dict__
@@ -1320,7 +1273,7 @@ class TestOrcaReport:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.cpu_utilization = 0.0
         self.memory_utilization = 0.0
         self.request_cost = {}
@@ -1329,20 +1282,22 @@ class TestOrcaReport:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 9:
                 self.cpu_utilization = _struct.unpack("<d", value)[0]
-            elif num == 2:
+            elif tag == 17:
                 self.memory_utilization = _struct.unpack("<d", value)[0]
-            elif num == 3:
+            elif tag == 26:
                 k, val = _decode_TestOrcaReport_RequestCostEntryEntry(value)
                 self.request_cost[k] = val
-            elif num == 4:
+            elif tag == 34:
                 k, val = _decode_TestOrcaReport_UtilizationEntryEntry(value)
                 self.utilization[k] = val
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, TestOrcaReport) and self.__dict__ == other.__dict__

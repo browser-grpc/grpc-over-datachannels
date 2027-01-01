@@ -1030,206 +1030,6 @@ var $d_J = new $TypeData().initPrim(null, "J", "long", $ac_J, (void 0));
 var $d_F = new $TypeData().initPrim(0.0, "F", "float", $ac_F, Float32Array);
 var $d_D = new $TypeData().initPrim(0.0, "D", "double", $ac_D, Float64Array);
 /** @constructor */
-function $c_Lecho_EchoPb$Field(number, wire, varintValue, bytesValue, fixedValue, rawValue) {
-  this.Lecho_EchoPb$Field__f_number = 0;
-  this.Lecho_EchoPb$Field__f_varintValue = $L0;
-  this.Lecho_EchoPb$Field__f_bytesValue = null;
-  this.Lecho_EchoPb$Field__f_rawValue = null;
-  this.Lecho_EchoPb$Field__f_number = number;
-  this.Lecho_EchoPb$Field__f_varintValue = varintValue;
-  this.Lecho_EchoPb$Field__f_bytesValue = bytesValue;
-  this.Lecho_EchoPb$Field__f_rawValue = rawValue;
-}
-$c_Lecho_EchoPb$Field.prototype = new $h_O();
-$c_Lecho_EchoPb$Field.prototype.constructor = $c_Lecho_EchoPb$Field;
-/** @constructor */
-function $h_Lecho_EchoPb$Field() {
-}
-$h_Lecho_EchoPb$Field.prototype = $c_Lecho_EchoPb$Field.prototype;
-var $d_Lecho_EchoPb$Field = new $TypeData().initClass($c_Lecho_EchoPb$Field, "echo.EchoPb$Field", ({
-  Lecho_EchoPb$Field: 1
-}));
-/** @constructor */
-function $c_Lecho_EchoPb$Reader(buf) {
-  this.Lecho_EchoPb$Reader__f_buf = null;
-  this.Lecho_EchoPb$Reader__f_pos = 0;
-  this.Lecho_EchoPb$Reader__f_buf = buf;
-  this.Lecho_EchoPb$Reader__f_pos = 0;
-}
-$c_Lecho_EchoPb$Reader.prototype = new $h_O();
-$c_Lecho_EchoPb$Reader.prototype.constructor = $c_Lecho_EchoPb$Reader;
-/** @constructor */
-function $h_Lecho_EchoPb$Reader() {
-}
-$h_Lecho_EchoPb$Reader.prototype = $c_Lecho_EchoPb$Reader.prototype;
-$c_Lecho_EchoPb$Reader.prototype.done__Z = (function() {
-  return (this.Lecho_EchoPb$Reader__f_pos >= $n(this.Lecho_EchoPb$Reader__f_buf).u.length);
-});
-$c_Lecho_EchoPb$Reader.prototype.varint__J = (function() {
-  var result__lo = 0;
-  var result__hi = 0;
-  var shift = 0;
-  while (true) {
-    if ((this.Lecho_EchoPb$Reader__f_pos >= $n(this.Lecho_EchoPb$Reader__f_buf).u.length)) {
-      throw $ct_jl_IllegalArgumentException__T__(new $c_jl_IllegalArgumentException(), "truncated varint");
-    }
-    var b = (255 & $n(this.Lecho_EchoPb$Reader__f_buf).get(this.Lecho_EchoPb$Reader__f_pos));
-    this.Lecho_EchoPb$Reader__f_pos = ((1 + this.Lecho_EchoPb$Reader__f_pos) | 0);
-    var a__lo = result__lo;
-    var a__hi = result__hi;
-    var value = (127 & b);
-    var hi = (value >> 31);
-    var n = shift;
-    var lo = (((32 & n) === 0) ? (value << n) : 0);
-    var hi$1 = (((32 & n) === 0) ? (((((value >>> 1) | 0) >>> ((31 - n) | 0)) | 0) | (hi << n)) : (value << n));
-    var lo$1 = (a__lo | lo);
-    var hi$2 = (a__hi | hi$1);
-    var $x_1__lo = lo$1;
-    var $x_1__hi = hi$2;
-    result__lo = $x_1__lo;
-    result__hi = $x_1__hi;
-    if (((128 & b) === 0)) {
-      return new $c_RTLong(result__lo, result__hi);
-    }
-    shift = ((7 + shift) | 0);
-    if ((shift >= 70)) {
-      throw $ct_jl_IllegalArgumentException__T__(new $c_jl_IllegalArgumentException(), "varint too long");
-    }
-  }
-});
-$c_Lecho_EchoPb$Reader.prototype.take__I__AB = (function(n) {
-  if ((((this.Lecho_EchoPb$Reader__f_pos + n) | 0) > $n(this.Lecho_EchoPb$Reader__f_buf).u.length)) {
-    throw $ct_jl_IllegalArgumentException__T__(new $c_jl_IllegalArgumentException(), "truncated field");
-  }
-  var xs = this.Lecho_EchoPb$Reader__f_buf;
-  var value = $asArrayOf_B($m_sc_ArrayOps$().slice$extension__O__I__I__O(xs, this.Lecho_EchoPb$Reader__f_pos, ((this.Lecho_EchoPb$Reader__f_pos + n) | 0)), 1);
-  this.Lecho_EchoPb$Reader__f_pos = ((this.Lecho_EchoPb$Reader__f_pos + n) | 0);
-  return value;
-});
-$c_Lecho_EchoPb$Reader.prototype.next__Lecho_EchoPb$Field = (function() {
-  if (this.done__Z()) {
-    return null;
-  }
-  var start = this.Lecho_EchoPb$Reader__f_pos;
-  var t = this.varint__J();
-  var lo = t.RTLong__f_lo;
-  var hi = t.RTLong__f_hi;
-  var lo$1 = (((lo >>> 3) | 0) | (hi << 29));
-  var lo$2 = (7 & lo);
-  switch (lo$2) {
-    case 0: {
-      var t$1 = this.varint__J();
-      var lo$3 = t$1.RTLong__f_lo;
-      var hi$2 = t$1.RTLong__f_hi;
-      var $x_1 = new $c_RTLong(lo$3, hi$2);
-      var xs = this.Lecho_EchoPb$Reader__f_buf;
-      return new $c_Lecho_EchoPb$Field(lo$1, lo$2, $x_1, new $ac_B(0), new $ac_B(0), $asArrayOf_B($m_sc_ArrayOps$().slice$extension__O__I__I__O(xs, start, this.Lecho_EchoPb$Reader__f_pos), 1));
-      break;
-    }
-    case 2: {
-      var a = this.varint__J();
-      var n = a.RTLong__f_lo;
-      var $x_2 = this.take__I__AB(n);
-      var xs$1 = this.Lecho_EchoPb$Reader__f_buf;
-      return new $c_Lecho_EchoPb$Field(lo$1, lo$2, $L0, $x_2, new $ac_B(0), $asArrayOf_B($m_sc_ArrayOps$().slice$extension__O__I__I__O(xs$1, start, this.Lecho_EchoPb$Reader__f_pos), 1));
-      break;
-    }
-    case 1: {
-      var $x_3 = this.take__I__AB(8);
-      var xs$2 = this.Lecho_EchoPb$Reader__f_buf;
-      return new $c_Lecho_EchoPb$Field(lo$1, lo$2, $L0, new $ac_B(0), $x_3, $asArrayOf_B($m_sc_ArrayOps$().slice$extension__O__I__I__O(xs$2, start, this.Lecho_EchoPb$Reader__f_pos), 1));
-      break;
-    }
-    case 5: {
-      var $x_4 = this.take__I__AB(4);
-      var xs$3 = this.Lecho_EchoPb$Reader__f_buf;
-      return new $c_Lecho_EchoPb$Field(lo$1, lo$2, $L0, new $ac_B(0), $x_4, $asArrayOf_B($m_sc_ArrayOps$().slice$extension__O__I__I__O(xs$3, start, this.Lecho_EchoPb$Reader__f_pos), 1));
-      break;
-    }
-    default: {
-      throw $ct_jl_IllegalArgumentException__T__(new $c_jl_IllegalArgumentException(), "bad wire type");
-    }
-  }
-});
-var $d_Lecho_EchoPb$Reader = new $TypeData().initClass($c_Lecho_EchoPb$Reader, "echo.EchoPb$Reader", ({
-  Lecho_EchoPb$Reader: 1
-}));
-/** @constructor */
-function $c_Lecho_EchoPb$Writer() {
-  this.Lecho_EchoPb$Writer__f_out = null;
-  this.Lecho_EchoPb$Writer__f_out = $ct_Ljava_io_ByteArrayOutputStream__(new $c_Ljava_io_ByteArrayOutputStream());
-}
-$c_Lecho_EchoPb$Writer.prototype = new $h_O();
-$c_Lecho_EchoPb$Writer.prototype.constructor = $c_Lecho_EchoPb$Writer;
-/** @constructor */
-function $h_Lecho_EchoPb$Writer() {
-}
-$h_Lecho_EchoPb$Writer.prototype = $c_Lecho_EchoPb$Writer.prototype;
-$c_Lecho_EchoPb$Writer.prototype.varint__J__V = (function(value) {
-  var lo = value.RTLong__f_lo;
-  var hi = value.RTLong__f_hi;
-  var v__lo = lo;
-  var v__hi = hi;
-  while (true) {
-    var b__lo = v__lo;
-    var b__hi = v__hi;
-    var lo$1 = ((-128) & b__lo);
-    var hi$1 = b__hi;
-    if ((!((lo$1 === 0) && (hi$1 === 0)))) {
-      var $x_1 = $n(this.Lecho_EchoPb$Writer__f_out);
-      var b$1__lo = v__lo;
-      var b$1__hi = v__hi;
-      var lo$2 = (127 & b$1__lo);
-      var lo$3 = (128 | lo$2);
-      $x_1.write__I__V(lo$3);
-      var a__lo = v__lo;
-      var a__hi = v__hi;
-      var hi$2 = a__hi;
-      var lo$4 = (((a__lo >>> 7) | 0) | (hi$2 << 25));
-      var hi$3 = ((hi$2 >>> 7) | 0);
-      var $x_2__lo = lo$4;
-      var $x_2__hi = hi$3;
-      v__lo = $x_2__lo;
-      v__hi = $x_2__hi;
-    } else {
-      break;
-    }
-  }
-  var $x_3 = $n(this.Lecho_EchoPb$Writer__f_out);
-  var a$1__lo = v__lo;
-  var a$1__hi = v__hi;
-  $x_3.write__I__V(a$1__lo);
-});
-$c_Lecho_EchoPb$Writer.prototype.tag__I__I__V = (function(field, wire) {
-  var value = ((field << 3) | wire);
-  var hi = (value >> 31);
-  this.varint__J__V(new $c_RTLong(value, hi));
-});
-$c_Lecho_EchoPb$Writer.prototype.bytesField__I__AB__V = (function(field, payload) {
-  this.tag__I__I__V(field, 2);
-  var value = $n(payload).u.length;
-  var hi = (value >> 31);
-  this.varint__J__V(new $c_RTLong(value, hi));
-  var this$2 = $n(this.Lecho_EchoPb$Writer__f_out);
-  this$2.write__AB__I__I__V(payload, 0, $n(payload).u.length);
-});
-$c_Lecho_EchoPb$Writer.prototype.stringField__I__T__V = (function(field, value) {
-  var this$3 = $n(value);
-  if ((!(this$3 === ""))) {
-    this.bytesField__I__AB__V(field, $f_T__getBytes__Ljava_nio_charset_Charset__AB($n(value), $m_Ljava_nio_charset_UTF\uff3f8$()));
-  }
-});
-$c_Lecho_EchoPb$Writer.prototype.raw__AB__V = (function(payload) {
-  var this$1 = $n(this.Lecho_EchoPb$Writer__f_out);
-  this$1.write__AB__I__I__V(payload, 0, $n(payload).u.length);
-});
-$c_Lecho_EchoPb$Writer.prototype.toBytes__AB = (function() {
-  return $n(this.Lecho_EchoPb$Writer__f_out).toByteArray__AB();
-});
-var $d_Lecho_EchoPb$Writer = new $TypeData().initClass($c_Lecho_EchoPb$Writer, "echo.EchoPb$Writer", ({
-  Lecho_EchoPb$Writer: 1
-}));
-/** @constructor */
 function $c_Lecho_EchoScalaJsGrpcDc$EchoClient(bridge) {
   this.Lecho_EchoScalaJsGrpcDc$EchoClient__f_bridge = null;
   this.Lecho_EchoScalaJsGrpcDc$EchoClient__f_bridge = bridge;
@@ -1565,12 +1365,383 @@ function $m_Lecho_ScalaJsEchoClientEntry$() {
   }
   return $n_Lecho_ScalaJsEchoClientEntry$;
 }
+function $f_Lgrpcdc_GrpcDcProtobuf__toInt32LE__AB__I__I($thiz, bytes, off) {
+  return ((((255 & $n(bytes).get(off)) | ((255 & $n(bytes).get(((1 + off) | 0))) << 8)) | ((255 & $n(bytes).get(((2 + off) | 0))) << 16)) | ($n(bytes).get(((3 + off) | 0)) << 24));
+}
+function $f_Lgrpcdc_GrpcDcProtobuf__toInt64LE__AB__I__J($thiz, bytes, off) {
+  var result__lo = 0;
+  var result__hi = 0;
+  var i = 0;
+  while ((i < 8)) {
+    var a__lo = result__lo;
+    var a__hi = result__hi;
+    var value = $n(bytes).get(((off + i) | 0));
+    var lo = (255 & value);
+    var n = (i << 3);
+    var lo$1 = (((32 & n) === 0) ? (lo << n) : 0);
+    var hi$1 = (((32 & n) === 0) ? ((((lo >>> 1) | 0) >>> ((31 - n) | 0)) | 0) : (lo << n));
+    var lo$2 = (a__lo | lo$1);
+    var hi$2 = (a__hi | hi$1);
+    var $x_1__lo = lo$2;
+    var $x_1__hi = hi$2;
+    result__lo = $x_1__lo;
+    result__hi = $x_1__hi;
+    i = ((1 + i) | 0);
+  }
+  return new $c_RTLong(result__lo, result__hi);
+}
+/** @constructor */
+function $c_Lgrpcdc_GrpcDcProtobuf$Field(outer, number, wire, varintValue, bytesValue, fixedValue, rawValue) {
+  this.Lgrpcdc_GrpcDcProtobuf$Field__f_number = 0;
+  this.Lgrpcdc_GrpcDcProtobuf$Field__f_wire = 0;
+  this.Lgrpcdc_GrpcDcProtobuf$Field__f_varintValue = $L0;
+  this.Lgrpcdc_GrpcDcProtobuf$Field__f_bytesValue = null;
+  this.Lgrpcdc_GrpcDcProtobuf$Field__f_rawValue = null;
+  this.Lgrpcdc_GrpcDcProtobuf$Field__f_number = number;
+  this.Lgrpcdc_GrpcDcProtobuf$Field__f_wire = wire;
+  this.Lgrpcdc_GrpcDcProtobuf$Field__f_varintValue = varintValue;
+  this.Lgrpcdc_GrpcDcProtobuf$Field__f_bytesValue = bytesValue;
+  this.Lgrpcdc_GrpcDcProtobuf$Field__f_rawValue = rawValue;
+  if ((outer === null)) {
+    throw $ct_jl_NullPointerException__(new $c_jl_NullPointerException());
+  }
+}
+$c_Lgrpcdc_GrpcDcProtobuf$Field.prototype = new $h_O();
+$c_Lgrpcdc_GrpcDcProtobuf$Field.prototype.constructor = $c_Lgrpcdc_GrpcDcProtobuf$Field;
+/** @constructor */
+function $h_Lgrpcdc_GrpcDcProtobuf$Field() {
+}
+$h_Lgrpcdc_GrpcDcProtobuf$Field.prototype = $c_Lgrpcdc_GrpcDcProtobuf$Field.prototype;
+var $d_Lgrpcdc_GrpcDcProtobuf$Field = new $TypeData().initClass($c_Lgrpcdc_GrpcDcProtobuf$Field, "grpcdc.GrpcDcProtobuf$Field", ({
+  Lgrpcdc_GrpcDcProtobuf$Field: 1
+}));
+function $p_Lgrpcdc_GrpcDcProtobuf$Reader__scan__I__J($thiz, wire) {
+  var n = $n($thiz.Lgrpcdc_GrpcDcProtobuf$Reader__f_core).pbScan__AB__I__I__AB__I($thiz.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf, $thiz.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos, wire, $thiz.Lgrpcdc_GrpcDcProtobuf$Reader__f_prefix);
+  var requirement = (n > 0);
+  if ((!requirement)) {
+    throw $ct_jl_IllegalArgumentException__T__(new $c_jl_IllegalArgumentException(), "requirement failed: invalid protobuf field");
+  }
+  $thiz.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos = (($thiz.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos + n) | 0);
+  var this$2 = $n($thiz.Lgrpcdc_GrpcDcProtobuf$Reader__f_$outer);
+  var bytes = $thiz.Lgrpcdc_GrpcDcProtobuf$Reader__f_prefix;
+  return $f_Lgrpcdc_GrpcDcProtobuf__toInt64LE__AB__I__J(this$2, bytes, 8);
+}
+/** @constructor */
+function $c_Lgrpcdc_GrpcDcProtobuf$Reader(outer, buf) {
+  this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf = null;
+  this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos = 0;
+  this.Lgrpcdc_GrpcDcProtobuf$Reader__f_core = null;
+  this.Lgrpcdc_GrpcDcProtobuf$Reader__f_prefix = null;
+  this.Lgrpcdc_GrpcDcProtobuf$Reader__f_$outer = null;
+  this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf = buf;
+  if ((outer === null)) {
+    throw $ct_jl_NullPointerException__(new $c_jl_NullPointerException());
+  }
+  this.Lgrpcdc_GrpcDcProtobuf$Reader__f_$outer = outer;
+  this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos = 0;
+  this.Lgrpcdc_GrpcDcProtobuf$Reader__f_core = $m_Lgrpcdc_Tracing$().protobuf__Lgrpcdc_Tracing$WireControl();
+  if ((this.Lgrpcdc_GrpcDcProtobuf$Reader__f_core === null)) {
+    var $x_1 = null;
+  } else {
+    var dimensions = new $ac_I(new Int32Array([16]));
+    var $x_1 = $asArrayOf_B($m_jl_reflect_Array$().newInstance__jl_Class__AI__O($d_B.getClassOf(), dimensions), 1);
+  }
+  this.Lgrpcdc_GrpcDcProtobuf$Reader__f_prefix = $x_1;
+}
+$c_Lgrpcdc_GrpcDcProtobuf$Reader.prototype = new $h_O();
+$c_Lgrpcdc_GrpcDcProtobuf$Reader.prototype.constructor = $c_Lgrpcdc_GrpcDcProtobuf$Reader;
+/** @constructor */
+function $h_Lgrpcdc_GrpcDcProtobuf$Reader() {
+}
+$h_Lgrpcdc_GrpcDcProtobuf$Reader.prototype = $c_Lgrpcdc_GrpcDcProtobuf$Reader.prototype;
+$c_Lgrpcdc_GrpcDcProtobuf$Reader.prototype.done__Z = (function() {
+  return (this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos >= $n(this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf).u.length);
+});
+$c_Lgrpcdc_GrpcDcProtobuf$Reader.prototype.varint__J = (function() {
+  if ((this.Lgrpcdc_GrpcDcProtobuf$Reader__f_core !== null)) {
+    return $p_Lgrpcdc_GrpcDcProtobuf$Reader__scan__I__J(this, 0);
+  }
+  var result__lo = 0;
+  var result__hi = 0;
+  var shift = 0;
+  while (true) {
+    if ((this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos >= $n(this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf).u.length)) {
+      throw $ct_jl_IllegalArgumentException__T__(new $c_jl_IllegalArgumentException(), "truncated varint");
+    }
+    var b = (255 & $n(this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf).get(this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos));
+    this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos = ((1 + this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos) | 0);
+    if (((shift === 63) && (b > 1))) {
+      throw $ct_jl_IllegalArgumentException__T__(new $c_jl_IllegalArgumentException(), "varint too long");
+    }
+    var a__lo = result__lo;
+    var a__hi = result__hi;
+    var value = (127 & b);
+    var hi = (value >> 31);
+    var n = shift;
+    var lo = (((32 & n) === 0) ? (value << n) : 0);
+    var hi$1 = (((32 & n) === 0) ? (((((value >>> 1) | 0) >>> ((31 - n) | 0)) | 0) | (hi << n)) : (value << n));
+    var lo$1 = (a__lo | lo);
+    var hi$2 = (a__hi | hi$1);
+    var $x_1__lo = lo$1;
+    var $x_1__hi = hi$2;
+    result__lo = $x_1__lo;
+    result__hi = $x_1__hi;
+    if (((128 & b) === 0)) {
+      return new $c_RTLong(result__lo, result__hi);
+    }
+    shift = ((7 + shift) | 0);
+  }
+});
+$c_Lgrpcdc_GrpcDcProtobuf$Reader.prototype.take__I__AB = (function(n) {
+  if (((n < 0) || (n > (($n(this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf).u.length - this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos) | 0)))) {
+    throw $ct_jl_IllegalArgumentException__T__(new $c_jl_IllegalArgumentException(), "truncated field");
+  }
+  var xs = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf;
+  var value = $asArrayOf_B($m_sc_ArrayOps$().slice$extension__O__I__I__O(xs, this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos, ((this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos + n) | 0)), 1);
+  this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos = ((this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos + n) | 0);
+  return value;
+});
+$c_Lgrpcdc_GrpcDcProtobuf$Reader.prototype.next__Lgrpcdc_GrpcDcProtobuf$Field = (function() {
+  if (this.done__Z()) {
+    return null;
+  }
+  var start = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos;
+  if ((this.Lgrpcdc_GrpcDcProtobuf$Reader__f_core !== null)) {
+    var t = $p_Lgrpcdc_GrpcDcProtobuf$Reader__scan__I__J(this, (-1));
+    var lo = t.RTLong__f_lo;
+    var hi = t.RTLong__f_hi;
+    var this$1 = $n(this.Lgrpcdc_GrpcDcProtobuf$Reader__f_$outer);
+    var bytes = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_prefix;
+    var tag = $f_Lgrpcdc_GrpcDcProtobuf__toInt32LE__AB__I__I(this$1, bytes, 0);
+    var wire = (7 & tag);
+    if ((wire === 0)) {
+      var bytes$1 = new $ac_B(0);
+    } else {
+      var xs = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf;
+      var bytes$1 = $asArrayOf_B($m_sc_ArrayOps$().slice$extension__O__I__I__O(xs, ((start + $n(this.Lgrpcdc_GrpcDcProtobuf$Reader__f_prefix).get(4)) | 0), this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos), 1);
+    }
+    var $x_4 = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_$outer;
+    var $x_3 = ((wire === 0) ? new $c_RTLong(lo, hi) : $L0);
+    var $x_2 = ((wire === 2) ? bytes$1 : new $ac_B(0));
+    var $x_1 = (((wire === 1) || (wire === 5)) ? bytes$1 : new $ac_B(0));
+    var xs$1 = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf;
+    return new $c_Lgrpcdc_GrpcDcProtobuf$Field($x_4, ((tag >>> 3) | 0), wire, $x_3, $x_2, $x_1, $asArrayOf_B($m_sc_ArrayOps$().slice$extension__O__I__I__O(xs$1, start, this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos), 1));
+  }
+  var t$1 = this.varint__J();
+  var lo$1 = t$1.RTLong__f_lo;
+  var hi$1 = t$1.RTLong__f_hi;
+  var requirement = (((hi$1 === 0) ? ((lo$1 >>> 0) >= 8) : (hi$1 > 0)) && (hi$1 <= 0));
+  if ((!requirement)) {
+    throw $ct_jl_IllegalArgumentException__T__(new $c_jl_IllegalArgumentException(), "requirement failed: invalid field tag");
+  }
+  var lo$2 = (((lo$1 >>> 3) | 0) | (hi$1 << 29));
+  var lo$3 = (7 & lo$1);
+  switch (lo$3) {
+    case 0: {
+      var t$2 = this.varint__J();
+      var lo$4 = t$2.RTLong__f_lo;
+      var hi$3 = t$2.RTLong__f_hi;
+      var $x_6 = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_$outer;
+      var $x_5 = new $c_RTLong(lo$4, hi$3);
+      var xs$2 = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf;
+      return new $c_Lgrpcdc_GrpcDcProtobuf$Field($x_6, lo$2, lo$3, $x_5, new $ac_B(0), new $ac_B(0), $asArrayOf_B($m_sc_ArrayOps$().slice$extension__O__I__I__O(xs$2, start, this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos), 1));
+      break;
+    }
+    case 2: {
+      var t$3 = this.varint__J();
+      var lo$5 = t$3.RTLong__f_lo;
+      var hi$4 = t$3.RTLong__f_hi;
+      if ((hi$4 >= 0)) {
+        var value = (($n(this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf).u.length - this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos) | 0);
+        var hi$5 = (value >> 31);
+        var requirement$1 = ((hi$4 === hi$5) ? ((lo$5 >>> 0) <= (value >>> 0)) : (hi$4 < hi$5));
+      } else {
+        var requirement$1 = false;
+      }
+      if ((!requirement$1)) {
+        throw $ct_jl_IllegalArgumentException__T__(new $c_jl_IllegalArgumentException(), "requirement failed: truncated field");
+      }
+      var $x_8 = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_$outer;
+      var $x_7 = this.take__I__AB(lo$5);
+      var xs$3 = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf;
+      return new $c_Lgrpcdc_GrpcDcProtobuf$Field($x_8, lo$2, lo$3, $L0, $x_7, new $ac_B(0), $asArrayOf_B($m_sc_ArrayOps$().slice$extension__O__I__I__O(xs$3, start, this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos), 1));
+      break;
+    }
+    case 1: {
+      var $x_10 = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_$outer;
+      var $x_9 = this.take__I__AB(8);
+      var xs$4 = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf;
+      return new $c_Lgrpcdc_GrpcDcProtobuf$Field($x_10, lo$2, lo$3, $L0, new $ac_B(0), $x_9, $asArrayOf_B($m_sc_ArrayOps$().slice$extension__O__I__I__O(xs$4, start, this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos), 1));
+      break;
+    }
+    case 5: {
+      var $x_12 = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_$outer;
+      var $x_11 = this.take__I__AB(4);
+      var xs$5 = this.Lgrpcdc_GrpcDcProtobuf$Reader__f_buf;
+      return new $c_Lgrpcdc_GrpcDcProtobuf$Field($x_12, lo$2, lo$3, $L0, new $ac_B(0), $x_11, $asArrayOf_B($m_sc_ArrayOps$().slice$extension__O__I__I__O(xs$5, start, this.Lgrpcdc_GrpcDcProtobuf$Reader__f_pos), 1));
+      break;
+    }
+    default: {
+      throw $ct_jl_IllegalArgumentException__T__(new $c_jl_IllegalArgumentException(), "bad wire type");
+    }
+  }
+});
+var $d_Lgrpcdc_GrpcDcProtobuf$Reader = new $TypeData().initClass($c_Lgrpcdc_GrpcDcProtobuf$Reader, "grpcdc.GrpcDcProtobuf$Reader", ({
+  Lgrpcdc_GrpcDcProtobuf$Reader: 1
+}));
+/** @constructor */
+function $c_Lgrpcdc_GrpcDcProtobuf$Writer(outer) {
+  this.Lgrpcdc_GrpcDcProtobuf$Writer__f_out = null;
+  this.Lgrpcdc_GrpcDcProtobuf$Writer__f_core = null;
+  this.Lgrpcdc_GrpcDcProtobuf$Writer__f_encoded = null;
+  if ((outer === null)) {
+    throw $ct_jl_NullPointerException__(new $c_jl_NullPointerException());
+  }
+  this.Lgrpcdc_GrpcDcProtobuf$Writer__f_out = $ct_Ljava_io_ByteArrayOutputStream__(new $c_Ljava_io_ByteArrayOutputStream());
+  this.Lgrpcdc_GrpcDcProtobuf$Writer__f_core = $m_Lgrpcdc_Tracing$().protobuf__Lgrpcdc_Tracing$WireControl();
+  if ((this.Lgrpcdc_GrpcDcProtobuf$Writer__f_core === null)) {
+    var $x_1 = null;
+  } else {
+    var dimensions = new $ac_I(new Int32Array([10]));
+    var $x_1 = $asArrayOf_B($m_jl_reflect_Array$().newInstance__jl_Class__AI__O($d_B.getClassOf(), dimensions), 1);
+  }
+  this.Lgrpcdc_GrpcDcProtobuf$Writer__f_encoded = $x_1;
+}
+$c_Lgrpcdc_GrpcDcProtobuf$Writer.prototype = new $h_O();
+$c_Lgrpcdc_GrpcDcProtobuf$Writer.prototype.constructor = $c_Lgrpcdc_GrpcDcProtobuf$Writer;
+/** @constructor */
+function $h_Lgrpcdc_GrpcDcProtobuf$Writer() {
+}
+$h_Lgrpcdc_GrpcDcProtobuf$Writer.prototype = $c_Lgrpcdc_GrpcDcProtobuf$Writer.prototype;
+$c_Lgrpcdc_GrpcDcProtobuf$Writer.prototype.varint__J__V = (function(value) {
+  if ((this.Lgrpcdc_GrpcDcProtobuf$Writer__f_core !== null)) {
+    var n = $n(this.Lgrpcdc_GrpcDcProtobuf$Writer__f_core).pbWrite__J__AB__I(value, this.Lgrpcdc_GrpcDcProtobuf$Writer__f_encoded);
+    $n(this.Lgrpcdc_GrpcDcProtobuf$Writer__f_out).write__AB__I__I__V(this.Lgrpcdc_GrpcDcProtobuf$Writer__f_encoded, 0, n);
+    return (void 0);
+  }
+  var lo = value.RTLong__f_lo;
+  var hi = value.RTLong__f_hi;
+  var v__lo = lo;
+  var v__hi = hi;
+  while (true) {
+    var b__lo = v__lo;
+    var b__hi = v__hi;
+    var lo$1 = ((-128) & b__lo);
+    var hi$1 = b__hi;
+    if ((!((lo$1 === 0) && (hi$1 === 0)))) {
+      var $x_1 = $n(this.Lgrpcdc_GrpcDcProtobuf$Writer__f_out);
+      var b$1__lo = v__lo;
+      var b$1__hi = v__hi;
+      var lo$2 = (127 & b$1__lo);
+      var lo$3 = (128 | lo$2);
+      $x_1.write__I__V(lo$3);
+      var a__lo = v__lo;
+      var a__hi = v__hi;
+      var hi$2 = a__hi;
+      var lo$4 = (((a__lo >>> 7) | 0) | (hi$2 << 25));
+      var hi$3 = ((hi$2 >>> 7) | 0);
+      var $x_2__lo = lo$4;
+      var $x_2__hi = hi$3;
+      v__lo = $x_2__lo;
+      v__hi = $x_2__hi;
+    } else {
+      break;
+    }
+  }
+  var $x_3 = $n(this.Lgrpcdc_GrpcDcProtobuf$Writer__f_out);
+  var a$1__lo = v__lo;
+  var a$1__hi = v__hi;
+  $x_3.write__I__V(a$1__lo);
+});
+$c_Lgrpcdc_GrpcDcProtobuf$Writer.prototype.tag__I__I__V = (function(field, wire) {
+  var hi = (field >> 31);
+  var lo = (field << 3);
+  var hi$1 = (((field >>> 29) | 0) | (hi << 3));
+  var hi$2 = (wire >> 31);
+  var lo$1 = (lo | wire);
+  var hi$3 = (hi$1 | hi$2);
+  this.varint__J__V(new $c_RTLong(lo$1, hi$3));
+});
+$c_Lgrpcdc_GrpcDcProtobuf$Writer.prototype.bytesField__I__AB__V = (function(field, payload) {
+  this.tag__I__I__V(field, 2);
+  var value = $n(payload).u.length;
+  var hi = (value >> 31);
+  this.varint__J__V(new $c_RTLong(value, hi));
+  var this$2 = $n(this.Lgrpcdc_GrpcDcProtobuf$Writer__f_out);
+  this$2.write__AB__I__I__V(payload, 0, $n(payload).u.length);
+});
+$c_Lgrpcdc_GrpcDcProtobuf$Writer.prototype.stringField__I__T__V = (function(field, value) {
+  var this$3 = $n(value);
+  if ((!(this$3 === ""))) {
+    this.bytesField__I__AB__V(field, $f_T__getBytes__Ljava_nio_charset_Charset__AB($n(value), $m_Ljava_nio_charset_UTF\uff3f8$()));
+  }
+});
+$c_Lgrpcdc_GrpcDcProtobuf$Writer.prototype.raw__AB__V = (function(payload) {
+  var this$1 = $n(this.Lgrpcdc_GrpcDcProtobuf$Writer__f_out);
+  this$1.write__AB__I__I__V(payload, 0, $n(payload).u.length);
+});
+$c_Lgrpcdc_GrpcDcProtobuf$Writer.prototype.toBytes__AB = (function() {
+  return $n(this.Lgrpcdc_GrpcDcProtobuf$Writer__f_out).toByteArray__AB();
+});
+var $d_Lgrpcdc_GrpcDcProtobuf$Writer = new $TypeData().initClass($c_Lgrpcdc_GrpcDcProtobuf$Writer, "grpcdc.GrpcDcProtobuf$Writer", ({
+  Lgrpcdc_GrpcDcProtobuf$Writer: 1
+}));
+/** @constructor */
+function $c_Lgrpcdc_RustWire$() {
+}
+$c_Lgrpcdc_RustWire$.prototype = new $h_O();
+$c_Lgrpcdc_RustWire$.prototype.constructor = $c_Lgrpcdc_RustWire$;
+/** @constructor */
+function $h_Lgrpcdc_RustWire$() {
+}
+$h_Lgrpcdc_RustWire$.prototype = $c_Lgrpcdc_RustWire$.prototype;
+$c_Lgrpcdc_RustWire$.prototype.install__sjs_js_Dynamic__O__V = (function(host, struct) {
+  $m_Lgrpcdc_Tracing$().Lgrpcdc_Tracing$__f_browserWire = new $c_Lgrpcdc_RustWire$$anon$1(host);
+});
+var $d_Lgrpcdc_RustWire$ = new $TypeData().initClass($c_Lgrpcdc_RustWire$, "grpcdc.RustWire$", ({
+  Lgrpcdc_RustWire$: 1
+}));
+var $n_Lgrpcdc_RustWire$;
+function $m_Lgrpcdc_RustWire$() {
+  if ((!$n_Lgrpcdc_RustWire$)) {
+    $n_Lgrpcdc_RustWire$ = new $c_Lgrpcdc_RustWire$();
+  }
+  return $n_Lgrpcdc_RustWire$;
+}
+/** @constructor */
+function $c_Lgrpcdc_Tracing$() {
+  this.Lgrpcdc_Tracing$__f_control = null;
+  this.Lgrpcdc_Tracing$__f_browserWire = null;
+  this.Lgrpcdc_Tracing$__f_control = null;
+  this.Lgrpcdc_Tracing$__f_browserWire = null;
+}
+$c_Lgrpcdc_Tracing$.prototype = new $h_O();
+$c_Lgrpcdc_Tracing$.prototype.constructor = $c_Lgrpcdc_Tracing$;
+/** @constructor */
+function $h_Lgrpcdc_Tracing$() {
+}
+$h_Lgrpcdc_Tracing$.prototype = $c_Lgrpcdc_Tracing$.prototype;
+$c_Lgrpcdc_Tracing$.prototype.protobuf__Lgrpcdc_Tracing$WireControl = (function() {
+  return ((this.Lgrpcdc_Tracing$__f_control === null) ? this.Lgrpcdc_Tracing$__f_browserWire : this.Lgrpcdc_Tracing$__f_control);
+});
+var $d_Lgrpcdc_Tracing$ = new $TypeData().initClass($c_Lgrpcdc_Tracing$, "grpcdc.Tracing$", ({
+  Lgrpcdc_Tracing$: 1
+}));
+var $n_Lgrpcdc_Tracing$;
+function $m_Lgrpcdc_Tracing$() {
+  if ((!$n_Lgrpcdc_Tracing$)) {
+    $n_Lgrpcdc_Tracing$ = new $c_Lgrpcdc_Tracing$();
+  }
+  return $n_Lgrpcdc_Tracing$;
+}
 /** @constructor */
 function $c_Lgrpcdc_Wire$() {
   this.Lgrpcdc_Wire$__f_CODE_UNKNOWN = 0;
+  this.Lgrpcdc_Wire$__f_CODE_INVALID_ARGUMENT = 0;
   this.Lgrpcdc_Wire$__f_STATUS_NAMES = null;
   $n_Lgrpcdc_Wire$ = this;
   this.Lgrpcdc_Wire$__f_CODE_UNKNOWN = 2;
+  this.Lgrpcdc_Wire$__f_CODE_INVALID_ARGUMENT = 3;
   var this$11 = $m_sci_Map$();
   var elems = $m_sr_ScalaRunTime$().wrapRefArray__AO__sci_ArraySeq(new ($d_T2.getArrayOf().constr)([new $c_T2("HEADERS", 1), new $c_T2("DATA", 2), new $c_T2("TRAILERS", 3), new $c_T2("HALF-CLOSE", 4), new $c_T2("RST", 5)]));
   this$11.from__sc_IterableOnce__sci_Map(elems);
@@ -2522,6 +2693,52 @@ function $m_Ljava_nio_ByteBuffer$() {
   return $n_Ljava_nio_ByteBuffer$;
 }
 /** @constructor */
+function $c_Ljava_nio_ByteOrder(name) {
+  this.Ljava_nio_ByteOrder__f_name = null;
+  this.Ljava_nio_ByteOrder__f_name = name;
+}
+$c_Ljava_nio_ByteOrder.prototype = new $h_O();
+$c_Ljava_nio_ByteOrder.prototype.constructor = $c_Ljava_nio_ByteOrder;
+/** @constructor */
+function $h_Ljava_nio_ByteOrder() {
+}
+$h_Ljava_nio_ByteOrder.prototype = $c_Ljava_nio_ByteOrder.prototype;
+$c_Ljava_nio_ByteOrder.prototype.toString__T = (function() {
+  return this.Ljava_nio_ByteOrder__f_name;
+});
+var $d_Ljava_nio_ByteOrder = new $TypeData().initClass($c_Ljava_nio_ByteOrder, "java.nio.ByteOrder", ({
+  Ljava_nio_ByteOrder: 1
+}));
+/** @constructor */
+function $c_Ljava_nio_ByteOrder$() {
+  this.Ljava_nio_ByteOrder$__f_BIG_ENDIAN = null;
+  this.Ljava_nio_ByteOrder$__f_LITTLE_ENDIAN = null;
+  $n_Ljava_nio_ByteOrder$ = this;
+  this.Ljava_nio_ByteOrder$__f_BIG_ENDIAN = new $c_Ljava_nio_ByteOrder("BIG_ENDIAN");
+  this.Ljava_nio_ByteOrder$__f_LITTLE_ENDIAN = new $c_Ljava_nio_ByteOrder("LITTLE_ENDIAN");
+  if (($as_T((typeof Int32Array)) !== "undefined")) {
+    var arrayBuffer = new ArrayBuffer(4);
+    new Int32Array(arrayBuffer)[0] = 16909060;
+    $uB(new Int8Array(arrayBuffer)[0]);
+  }
+}
+$c_Ljava_nio_ByteOrder$.prototype = new $h_O();
+$c_Ljava_nio_ByteOrder$.prototype.constructor = $c_Ljava_nio_ByteOrder$;
+/** @constructor */
+function $h_Ljava_nio_ByteOrder$() {
+}
+$h_Ljava_nio_ByteOrder$.prototype = $c_Ljava_nio_ByteOrder$.prototype;
+var $d_Ljava_nio_ByteOrder$ = new $TypeData().initClass($c_Ljava_nio_ByteOrder$, "java.nio.ByteOrder$", ({
+  Ljava_nio_ByteOrder$: 1
+}));
+var $n_Ljava_nio_ByteOrder$;
+function $m_Ljava_nio_ByteOrder$() {
+  if ((!$n_Ljava_nio_ByteOrder$)) {
+    $n_Ljava_nio_ByteOrder$ = new $c_Ljava_nio_ByteOrder$();
+  }
+  return $n_Ljava_nio_ByteOrder$;
+}
+/** @constructor */
 function $c_Ljava_nio_CharBuffer$() {
 }
 $c_Ljava_nio_CharBuffer$.prototype = new $h_O();
@@ -3191,6 +3408,11 @@ function $c_Ljava_nio_charset_CoderResult$() {
   this.Ljava_nio_charset_CoderResult$__f_java$nio$charset$CoderResult$$Malformed3 = null;
   this.Ljava_nio_charset_CoderResult$__f_java$nio$charset$CoderResult$$Malformed4 = null;
   this.Ljava_nio_charset_CoderResult$__f_uniqueMalformed = null;
+  this.Ljava_nio_charset_CoderResult$__f_java$nio$charset$CoderResult$$Unmappable1 = null;
+  this.Ljava_nio_charset_CoderResult$__f_java$nio$charset$CoderResult$$Unmappable2 = null;
+  this.Ljava_nio_charset_CoderResult$__f_java$nio$charset$CoderResult$$Unmappable3 = null;
+  this.Ljava_nio_charset_CoderResult$__f_java$nio$charset$CoderResult$$Unmappable4 = null;
+  this.Ljava_nio_charset_CoderResult$__f_uniqueUnmappable = null;
   $n_Ljava_nio_charset_CoderResult$ = this;
   this.Ljava_nio_charset_CoderResult$__f_OVERFLOW = new $c_Ljava_nio_charset_CoderResult(1, (-1));
   this.Ljava_nio_charset_CoderResult$__f_UNDERFLOW = new $c_Ljava_nio_charset_CoderResult(0, (-1));
@@ -3199,6 +3421,11 @@ function $c_Ljava_nio_charset_CoderResult$() {
   this.Ljava_nio_charset_CoderResult$__f_java$nio$charset$CoderResult$$Malformed3 = new $c_Ljava_nio_charset_CoderResult(2, 3);
   this.Ljava_nio_charset_CoderResult$__f_java$nio$charset$CoderResult$$Malformed4 = new $c_Ljava_nio_charset_CoderResult(2, 4);
   this.Ljava_nio_charset_CoderResult$__f_uniqueMalformed = [];
+  this.Ljava_nio_charset_CoderResult$__f_java$nio$charset$CoderResult$$Unmappable1 = new $c_Ljava_nio_charset_CoderResult(3, 1);
+  this.Ljava_nio_charset_CoderResult$__f_java$nio$charset$CoderResult$$Unmappable2 = new $c_Ljava_nio_charset_CoderResult(3, 2);
+  this.Ljava_nio_charset_CoderResult$__f_java$nio$charset$CoderResult$$Unmappable3 = new $c_Ljava_nio_charset_CoderResult(3, 3);
+  this.Ljava_nio_charset_CoderResult$__f_java$nio$charset$CoderResult$$Unmappable4 = new $c_Ljava_nio_charset_CoderResult(3, 4);
+  this.Ljava_nio_charset_CoderResult$__f_uniqueUnmappable = [];
 }
 $c_Ljava_nio_charset_CoderResult$.prototype = new $h_O();
 $c_Ljava_nio_charset_CoderResult$.prototype.constructor = $c_Ljava_nio_charset_CoderResult$;
@@ -3495,15 +3722,6 @@ $c_ju_Arrays$.prototype.equals__AF__AF__Z = (function(a, b) {
   }
   return true;
 });
-$c_ju_Arrays$.prototype.fill__AO__O__V = (function(a, value) {
-  var toIndex = $n(a).u.length;
-  var i = 0;
-  while ((i !== toIndex)) {
-    var i$1 = i;
-    $n(a).set(i$1, value);
-    i = ((1 + i) | 0);
-  }
-});
 $c_ju_Arrays$.prototype.copyOf__AO__I__AO = (function(original, newLength) {
   if ((newLength < 0)) {
     throw new $c_jl_NegativeArraySizeException();
@@ -3515,86 +3733,6 @@ $c_ju_Arrays$.prototype.copyOf__AO__I__AO = (function(original, newLength) {
   var componentType = clazz.data.getComponentType();
   var ret = $asArrayOf_O($n(componentType).data.newArray(newLength), 1);
   $systemArraycopyRefs($n(original), 0, $n(ret), 0, copyLength);
-  return ret;
-});
-$c_ju_Arrays$.prototype.copyOf__AB__I__AB = (function(original, newLength) {
-  if ((newLength < 0)) {
-    throw new $c_jl_NegativeArraySizeException();
-  }
-  var b = $n(original).u.length;
-  var copyLength = ((newLength < b) ? newLength : b);
-  var ret = new $ac_B(newLength);
-  $systemArraycopy($n(original), 0, ret, 0, copyLength);
-  return ret;
-});
-$c_ju_Arrays$.prototype.copyOf__AS__I__AS = (function(original, newLength) {
-  if ((newLength < 0)) {
-    throw new $c_jl_NegativeArraySizeException();
-  }
-  var b = $n(original).u.length;
-  var copyLength = ((newLength < b) ? newLength : b);
-  var ret = new $ac_S(newLength);
-  $systemArraycopy($n(original), 0, ret, 0, copyLength);
-  return ret;
-});
-$c_ju_Arrays$.prototype.copyOf__AI__I__AI = (function(original, newLength) {
-  if ((newLength < 0)) {
-    throw new $c_jl_NegativeArraySizeException();
-  }
-  var b = $n(original).u.length;
-  var copyLength = ((newLength < b) ? newLength : b);
-  var ret = new $ac_I(newLength);
-  $systemArraycopy($n(original), 0, ret, 0, copyLength);
-  return ret;
-});
-$c_ju_Arrays$.prototype.copyOf__AJ__I__AJ = (function(original, newLength) {
-  if ((newLength < 0)) {
-    throw new $c_jl_NegativeArraySizeException();
-  }
-  var b = $n(original).u.length;
-  var copyLength = ((newLength < b) ? newLength : b);
-  var ret = new $ac_J(newLength);
-  $systemArraycopy($n(original), 0, ret, 0, copyLength);
-  return ret;
-});
-$c_ju_Arrays$.prototype.copyOf__AC__I__AC = (function(original, newLength) {
-  if ((newLength < 0)) {
-    throw new $c_jl_NegativeArraySizeException();
-  }
-  var b = $n(original).u.length;
-  var copyLength = ((newLength < b) ? newLength : b);
-  var ret = new $ac_C(newLength);
-  $systemArraycopy($n(original), 0, ret, 0, copyLength);
-  return ret;
-});
-$c_ju_Arrays$.prototype.copyOf__AF__I__AF = (function(original, newLength) {
-  if ((newLength < 0)) {
-    throw new $c_jl_NegativeArraySizeException();
-  }
-  var b = $n(original).u.length;
-  var copyLength = ((newLength < b) ? newLength : b);
-  var ret = new $ac_F(newLength);
-  $systemArraycopy($n(original), 0, ret, 0, copyLength);
-  return ret;
-});
-$c_ju_Arrays$.prototype.copyOf__AD__I__AD = (function(original, newLength) {
-  if ((newLength < 0)) {
-    throw new $c_jl_NegativeArraySizeException();
-  }
-  var b = $n(original).u.length;
-  var copyLength = ((newLength < b) ? newLength : b);
-  var ret = new $ac_D(newLength);
-  $systemArraycopy($n(original), 0, ret, 0, copyLength);
-  return ret;
-});
-$c_ju_Arrays$.prototype.copyOf__AZ__I__AZ = (function(original, newLength) {
-  if ((newLength < 0)) {
-    throw new $c_jl_NegativeArraySizeException();
-  }
-  var b = $n(original).u.length;
-  var copyLength = ((newLength < b) ? newLength : b);
-  var ret = new $ac_Z(newLength);
-  $systemArraycopy($n(original), 0, ret, 0, copyLength);
   return ret;
 });
 $c_ju_Arrays$.prototype.copyOfRange__AO__I__I__AO = (function(original, from, to) {
@@ -4408,6 +4546,18 @@ $c_sc_ArrayOps$.prototype.slice$extension__O__I__I__O = (function(this$, from, u
     var this$6 = $n($objectGetClass(this$5));
     return $n($x_1.apply__jl_Class__s_reflect_ClassTag(this$6.data.getComponentType())).newArray__I__O(0);
   }
+});
+$c_sc_ArrayOps$.prototype.copyToArray$extension__O__O__I__I__I = (function(this$, xs, start, len) {
+  var srcLen = $m_jl_reflect_Array$().getLength__O__I(this$);
+  var destLen = $m_jl_reflect_Array$().getLength__O__I(xs);
+  var x = ((len < srcLen) ? len : srcLen);
+  var y = ((destLen - start) | 0);
+  var x$1 = ((x < y) ? x : y);
+  var copied = ((x$1 > 0) ? x$1 : 0);
+  if ((copied > 0)) {
+    $m_s_Array$().copy__O__I__O__I__I__V(this$, 0, xs, start, copied);
+  }
+  return copied;
 });
 var $d_sc_ArrayOps$ = new $TypeData().initClass($c_sc_ArrayOps$, "scala.collection.ArrayOps$", ({
   sc_ArrayOps$: 1
@@ -6195,6 +6345,26 @@ $c_s_util_hashing_MurmurHash3.prototype.arrayHash$mVc$sp__Ajl_Void__I__I = (func
   }
 });
 /** @constructor */
+function $c_Lecho_EchoPb$() {
+}
+$c_Lecho_EchoPb$.prototype = new $h_O();
+$c_Lecho_EchoPb$.prototype.constructor = $c_Lecho_EchoPb$;
+/** @constructor */
+function $h_Lecho_EchoPb$() {
+}
+$h_Lecho_EchoPb$.prototype = $c_Lecho_EchoPb$.prototype;
+var $d_Lecho_EchoPb$ = new $TypeData().initClass($c_Lecho_EchoPb$, "echo.EchoPb$", ({
+  Lecho_EchoPb$: 1,
+  Lgrpcdc_GrpcDcProtobuf: 1
+}));
+var $n_Lecho_EchoPb$;
+function $m_Lecho_EchoPb$() {
+  if ((!$n_Lecho_EchoPb$)) {
+    $n_Lecho_EchoPb$ = new $c_Lecho_EchoPb$();
+  }
+  return $n_Lecho_EchoPb$;
+}
+/** @constructor */
 function $c_Lecho_EchoScalaJsGrpcDc$EchoClient$EchoBidiStream(outer, call) {
   this.Lecho_EchoScalaJsGrpcDc$EchoRecvStream__f_buffer = null;
   this.Lecho_EchoScalaJsGrpcDc$EchoRecvStream__f_finished = false;
@@ -6253,6 +6423,44 @@ function $asArrayOf_Lecho_EchoScalaJsGrpcDc$EchoClient$EchoServerStreamStream(ob
 var $d_Lecho_EchoScalaJsGrpcDc$EchoClient$EchoServerStreamStream = new $TypeData().initClass($c_Lecho_EchoScalaJsGrpcDc$EchoClient$EchoServerStreamStream, "echo.EchoScalaJsGrpcDc$EchoClient$EchoServerStreamStream", ({
   Lecho_EchoScalaJsGrpcDc$EchoClient$EchoServerStreamStream: 1,
   Lecho_EchoScalaJsGrpcDc$EchoRecvStream: 1
+}));
+/** @constructor */
+function $c_Lgrpcdc_RustWire$$anon$1(host$2) {
+  this.Lgrpcdc_RustWire$$anon$1__f_host$1 = null;
+  this.Lgrpcdc_RustWire$$anon$1__f_host$1 = host$2;
+}
+$c_Lgrpcdc_RustWire$$anon$1.prototype = new $h_O();
+$c_Lgrpcdc_RustWire$$anon$1.prototype.constructor = $c_Lgrpcdc_RustWire$$anon$1;
+/** @constructor */
+function $h_Lgrpcdc_RustWire$$anon$1() {
+}
+$h_Lgrpcdc_RustWire$$anon$1.prototype = $c_Lgrpcdc_RustWire$$anon$1.prototype;
+$c_Lgrpcdc_RustWire$$anon$1.prototype.pbWrite__J__AB__I = (function(value, output) {
+  var $x_1 = this.Lgrpcdc_RustWire$$anon$1__f_host$1;
+  var value$1 = value.RTLong__f_lo;
+  var hi = value.RTLong__f_hi;
+  var bytes = $x_1.pbWrite(value$1, hi);
+  var xs = $m_Lgrpcdcscalajs_ScalaJsBridge$().uint8ToBytes__sjs_js_typedarray_Uint8Array__AB(bytes);
+  $m_sc_ArrayOps$().copyToArray$extension__O__O__I__I__I(xs, output, 0, 2147483647);
+  return $uI(bytes.length);
+});
+$c_Lgrpcdc_RustWire$$anon$1.prototype.pbScan__AB__I__I__AB__I = (function(data, pos, wire, output) {
+  var total = (($n(data).u.length - pos) | 0);
+  var prefix = $m_Lgrpcdcscalajs_ScalaJsBridge$().bytesToUint8__AB__sjs_js_typedarray_Uint8Array($asArrayOf_B($m_sc_ArrayOps$().slice$extension__O__I__I__O(data, pos, ((pos + ((total < 20) ? total : 20)) | 0)), 1));
+  var bytes = this.Lgrpcdc_RustWire$$anon$1__f_host$1.pbScan(prefix, total, wire);
+  var array = $m_Lgrpcdcscalajs_ScalaJsBridge$().uint8ToBytes__sjs_js_typedarray_Uint8Array__AB(bytes);
+  var length = $n(array).u.length;
+  var result = $n($m_Ljava_nio_HeapByteBuffer$().wrap__AB__I__I__I__I__Z__Ljava_nio_ByteBuffer(array, 0, $n(array).u.length, 0, length, false)).order__Ljava_nio_ByteOrder__Ljava_nio_ByteBuffer($m_Ljava_nio_ByteOrder$().Ljava_nio_ByteOrder$__f_LITTLE_ENDIAN);
+  var n = $n(result).getInt__I();
+  if ((n > 0)) {
+    var this$7 = $n(result);
+    this$7.get__AB__I__I__Ljava_nio_ByteBuffer(output, 0, $n(output).u.length);
+  }
+  return n;
+});
+var $d_Lgrpcdc_RustWire$$anon$1 = new $TypeData().initClass($c_Lgrpcdc_RustWire$$anon$1, "grpcdc.RustWire$$anon$1", ({
+  Lgrpcdc_RustWire$$anon$1: 1,
+  Lgrpcdc_Tracing$WireControl: 1
 }));
 function $p_jl_Character$__nonASCIIZeroDigitCodePoints$lzycompute__AI($thiz) {
   if (((((32 & $thiz.jl_Character$__f_bitmap$0) << 24) >> 24) === 0)) {
@@ -6653,7 +6861,7 @@ function $asArrayOf_jl_Throwable(obj, depth) {
 }
 function $p_Ljava_nio_charset_Charset__cachedDecoder$lzycompute__Ljava_nio_charset_CharsetDecoder($thiz) {
   if (((((2 & $thiz.Ljava_nio_charset_Charset__f_bitmap$0) << 24) >> 24) === 0)) {
-    $thiz.Ljava_nio_charset_Charset__f_cachedDecoder = $n(new $c_Ljava_nio_charset_UTF\uff3f8$Decoder().onMalformedInput__Ljava_nio_charset_CodingErrorAction__Ljava_nio_charset_CharsetDecoder($m_Ljava_nio_charset_CodingErrorAction$().Ljava_nio_charset_CodingErrorAction$__f_REPLACE)).onUnmappableCharacter__Ljava_nio_charset_CodingErrorAction__Ljava_nio_charset_CharsetDecoder($m_Ljava_nio_charset_CodingErrorAction$().Ljava_nio_charset_CodingErrorAction$__f_REPLACE);
+    $thiz.Ljava_nio_charset_Charset__f_cachedDecoder = $n($n($thiz.newDecoder__Ljava_nio_charset_CharsetDecoder()).onMalformedInput__Ljava_nio_charset_CodingErrorAction__Ljava_nio_charset_CharsetDecoder($m_Ljava_nio_charset_CodingErrorAction$().Ljava_nio_charset_CodingErrorAction$__f_REPLACE)).onUnmappableCharacter__Ljava_nio_charset_CodingErrorAction__Ljava_nio_charset_CharsetDecoder($m_Ljava_nio_charset_CodingErrorAction$().Ljava_nio_charset_CodingErrorAction$__f_REPLACE);
     $thiz.Ljava_nio_charset_Charset__f_bitmap$0 = (((2 | $thiz.Ljava_nio_charset_Charset__f_bitmap$0) << 24) >> 24);
   }
   return $thiz.Ljava_nio_charset_Charset__f_cachedDecoder;
@@ -6663,7 +6871,7 @@ function $p_Ljava_nio_charset_Charset__cachedDecoder__Ljava_nio_charset_CharsetD
 }
 function $p_Ljava_nio_charset_Charset__cachedEncoder$lzycompute__Ljava_nio_charset_CharsetEncoder($thiz) {
   if (((((4 & $thiz.Ljava_nio_charset_Charset__f_bitmap$0) << 24) >> 24) === 0)) {
-    $thiz.Ljava_nio_charset_Charset__f_cachedEncoder = $n(new $c_Ljava_nio_charset_UTF\uff3f8$Encoder().onMalformedInput__Ljava_nio_charset_CodingErrorAction__Ljava_nio_charset_CharsetEncoder($m_Ljava_nio_charset_CodingErrorAction$().Ljava_nio_charset_CodingErrorAction$__f_REPLACE)).onUnmappableCharacter__Ljava_nio_charset_CodingErrorAction__Ljava_nio_charset_CharsetEncoder($m_Ljava_nio_charset_CodingErrorAction$().Ljava_nio_charset_CodingErrorAction$__f_REPLACE);
+    $thiz.Ljava_nio_charset_Charset__f_cachedEncoder = $n($n($thiz.newEncoder__Ljava_nio_charset_CharsetEncoder()).onMalformedInput__Ljava_nio_charset_CodingErrorAction__Ljava_nio_charset_CharsetEncoder($m_Ljava_nio_charset_CodingErrorAction$().Ljava_nio_charset_CodingErrorAction$__f_REPLACE)).onUnmappableCharacter__Ljava_nio_charset_CodingErrorAction__Ljava_nio_charset_CharsetEncoder($m_Ljava_nio_charset_CodingErrorAction$().Ljava_nio_charset_CodingErrorAction$__f_REPLACE);
     $thiz.Ljava_nio_charset_Charset__f_bitmap$0 = (((4 | $thiz.Ljava_nio_charset_Charset__f_bitmap$0) << 24) >> 24);
   }
   return $thiz.Ljava_nio_charset_Charset__f_cachedEncoder;
@@ -7529,11 +7737,6 @@ function $p_s_Array$__slowcopy__O__I__O__I__I__V($thiz, src, srcPos, dest, destP
     j = ((1 + j) | 0);
   }
 }
-function $p_s_Array$__newUnitArray__I__Ajl_Void($thiz, len) {
-  var result = new ($d_jl_Void.getArrayOf().constr)(len);
-  $m_ju_Arrays$().fill__AO__O__V(result, (void 0));
-  return result;
-}
 /** @constructor */
 function $c_s_Array$() {
 }
@@ -7588,40 +7791,6 @@ $c_s_Array$.prototype.copy__O__I__O__I__I__V = (function(src, srcPos, dest, dest
     $systemArraycopyFull($n(src), srcPos, $n(dest), destPos, length);
   } else {
     $p_s_Array$__slowcopy__O__I__O__I__I__V(this, src, srcPos, dest, destPos, length);
-  }
-});
-$c_s_Array$.prototype.copyOf__O__I__O = (function(original, newLength) {
-  if ($isArrayOf_jl_Void(original, 1)) {
-    return $p_s_Array$__newUnitArray__I__Ajl_Void(this, newLength);
-  } else if ((original instanceof $ac_O)) {
-    var x3 = $asArrayOf_O(original, 1);
-    return $m_ju_Arrays$().copyOf__AO__I__AO(x3, newLength);
-  } else if ((original instanceof $ac_I)) {
-    var x4 = $asArrayOf_I(original, 1);
-    return $m_ju_Arrays$().copyOf__AI__I__AI(x4, newLength);
-  } else if ((original instanceof $ac_D)) {
-    var x5 = $asArrayOf_D(original, 1);
-    return $m_ju_Arrays$().copyOf__AD__I__AD(x5, newLength);
-  } else if ((original instanceof $ac_J)) {
-    var x6 = $asArrayOf_J(original, 1);
-    return $m_ju_Arrays$().copyOf__AJ__I__AJ(x6, newLength);
-  } else if ((original instanceof $ac_F)) {
-    var x7 = $asArrayOf_F(original, 1);
-    return $m_ju_Arrays$().copyOf__AF__I__AF(x7, newLength);
-  } else if ((original instanceof $ac_C)) {
-    var x8 = $asArrayOf_C(original, 1);
-    return $m_ju_Arrays$().copyOf__AC__I__AC(x8, newLength);
-  } else if ((original instanceof $ac_B)) {
-    var x9 = $asArrayOf_B(original, 1);
-    return $m_ju_Arrays$().copyOf__AB__I__AB(x9, newLength);
-  } else if ((original instanceof $ac_S)) {
-    var x10 = $asArrayOf_S(original, 1);
-    return $m_ju_Arrays$().copyOf__AS__I__AS(x10, newLength);
-  } else if ((original instanceof $ac_Z)) {
-    var x11 = $asArrayOf_Z(original, 1);
-    return $m_ju_Arrays$().copyOf__AZ__I__AZ(x11, newLength);
-  } else {
-    throw new $c_s_MatchError(original);
   }
 });
 $c_s_Array$.prototype.equals__AO__AO__Z = (function(xs, ys) {
@@ -8057,7 +8226,7 @@ function $h_Lecho_EchoRequest() {
 }
 $h_Lecho_EchoRequest.prototype = $c_Lecho_EchoRequest.prototype;
 $c_Lecho_EchoRequest.prototype.marshalDc__AB = (function() {
-  var pbW = new $c_Lecho_EchoPb$Writer();
+  var pbW = new $c_Lgrpcdc_GrpcDcProtobuf$Writer($m_Lecho_EchoPb$());
   pbW.stringField__I__T__V(1, this.Lecho_EchoRequest__f_message);
   if ((this.Lecho_EchoRequest__f_count !== 0)) {
     pbW.tag__I__I__V(2, 0);
@@ -8092,10 +8261,8 @@ var $d_Lecho_EchoRequest = new $TypeData().initClass($c_Lecho_EchoRequest, "echo
 function $c_Lecho_EchoResponse(message, index) {
   this.Lecho_EchoResponse__f_message = null;
   this.Lecho_EchoResponse__f_index = 0;
-  this.Lecho_EchoResponse__f_unknownFields = null;
   this.Lecho_EchoResponse__f_message = message;
   this.Lecho_EchoResponse__f_index = index;
-  this.Lecho_EchoResponse__f_unknownFields = new $ac_B(0);
 }
 $c_Lecho_EchoResponse.prototype = new $h_O();
 $c_Lecho_EchoResponse.prototype.constructor = $c_Lecho_EchoResponse;
@@ -8104,44 +8271,37 @@ function $h_Lecho_EchoResponse() {
 }
 $h_Lecho_EchoResponse.prototype = $c_Lecho_EchoResponse.prototype;
 $c_Lecho_EchoResponse.prototype.unmarshalDc__AB__V = (function(data) {
-  this.Lecho_EchoResponse__f_unknownFields = new $ac_B(0);
+  var pbUnknown = new $c_Lgrpcdc_GrpcDcProtobuf$Writer($m_Lecho_EchoPb$());
   this.Lecho_EchoResponse__f_message = "";
   this.Lecho_EchoResponse__f_index = 0;
-  var pbR = new $c_Lecho_EchoPb$Reader(data);
-  var pbField = pbR.next__Lecho_EchoPb$Field();
+  var pbR = new $c_Lgrpcdc_GrpcDcProtobuf$Reader($m_Lecho_EchoPb$(), data);
+  var pbField = pbR.next__Lgrpcdc_GrpcDcProtobuf$Field();
   while ((pbField !== null)) {
-    matchResult3: {
-      var x3 = $n(pbField).Lecho_EchoPb$Field__f_number;
-      if ((x3 === 1)) {
-        var bytes = $n(pbField).Lecho_EchoPb$Field__f_bytesValue;
+    matchResult2: {
+      var value = $n(pbField).Lgrpcdc_GrpcDcProtobuf$Field__f_number;
+      var hi = (value >> 31);
+      var lo = (value << 3);
+      var hi$1 = (((value >>> 29) | 0) | (hi << 3));
+      var value$1 = $n(pbField).Lgrpcdc_GrpcDcProtobuf$Field__f_wire;
+      var hi$2 = (value$1 >> 31);
+      var lo$1 = (lo | value$1);
+      var hi$3 = (hi$1 | hi$2);
+      if (((lo$1 === 10) && (hi$3 === 0))) {
+        var bytes = $n(pbField).Lgrpcdc_GrpcDcProtobuf$Field__f_bytesValue;
         var charset = $m_Ljava_nio_charset_UTF\uff3f8$();
         this.Lecho_EchoResponse__f_message = $m_jl_String$().new__AB__Ljava_nio_charset_Charset__T(bytes, charset);
-        break matchResult3;
+        break matchResult2;
       }
-      if ((x3 === 2)) {
-        var a = $n(pbField).Lecho_EchoPb$Field__f_varintValue;
+      if (((lo$1 === 16) && (hi$3 === 0))) {
+        var a = $n(pbField).Lgrpcdc_GrpcDcProtobuf$Field__f_varintValue;
         this.Lecho_EchoResponse__f_index = a.RTLong__f_lo;
-        break matchResult3;
+        break matchResult2;
       }
-      var xs = this.Lecho_EchoResponse__f_unknownFields;
-      var xs$1 = $n(pbField).Lecho_EchoPb$Field__f_rawValue;
-      var this$9 = $m_s_Array$();
-      var newLength = (($n(xs).u.length + $n(xs$1).u.length) | 0);
-      var this$10 = $n(xs);
-      var this$11 = $objectGetClass(this$10);
-      var that = this$11.data.getComponentType();
-      if ($d_B.isAssignableFrom($n(that).data)) {
-        var dest$1 = this$9.copyOf__O__I__O(xs, newLength);
-      } else {
-        var dest = new $ac_B(newLength);
-        $m_s_Array$().copy__O__I__O__I__I__V(xs, 0, dest, 0, $n(xs).u.length);
-        var dest$1 = dest;
-      }
-      $m_s_Array$().copy__O__I__O__I__I__V(xs$1, 0, dest$1, $n(xs).u.length, $n(xs$1).u.length);
-      this.Lecho_EchoResponse__f_unknownFields = $asArrayOf_B(dest$1, 1);
+      pbUnknown.raw__AB__V($n(pbField).Lgrpcdc_GrpcDcProtobuf$Field__f_rawValue);
     }
-    pbField = pbR.next__Lecho_EchoPb$Field();
+    pbField = pbR.next__Lgrpcdc_GrpcDcProtobuf$Field();
   }
+  pbUnknown.toBytes__AB();
 });
 function $as_Lecho_EchoResponse(obj) {
   return (((obj instanceof $c_Lecho_EchoResponse) || (obj === null)) ? obj : $throwClassCastException(obj, "echo.EchoResponse"));
@@ -8197,6 +8357,7 @@ function $ct_Ljava_nio_ByteBuffer__I__AB__I__($thiz, _capacity, _array, _arrayOf
   $thiz.Ljava_nio_ByteBuffer__f__array = _array;
   $thiz.Ljava_nio_ByteBuffer__f__arrayOffset = _arrayOffset;
   $ct_Ljava_nio_Buffer__I__($thiz, _capacity);
+  $thiz.Ljava_nio_ByteBuffer__f__isBigEndian = true;
   return $thiz;
 }
 /** @constructor */
@@ -8207,6 +8368,7 @@ function $c_Ljava_nio_ByteBuffer() {
   this.Ljava_nio_Buffer__f__mark = 0;
   this.Ljava_nio_ByteBuffer__f__array = null;
   this.Ljava_nio_ByteBuffer__f__arrayOffset = 0;
+  this.Ljava_nio_ByteBuffer__f__isBigEndian = false;
 }
 $c_Ljava_nio_ByteBuffer.prototype = new $h_Ljava_nio_Buffer();
 $c_Ljava_nio_ByteBuffer.prototype.constructor = $c_Ljava_nio_ByteBuffer;
@@ -8316,6 +8478,20 @@ $c_Ljava_nio_ByteBuffer.prototype.compareTo__Ljava_nio_ByteBuffer__I = (function
     return ((thisRemaining === thatRemaining) ? 0 : ((thisRemaining < thatRemaining) ? (-1) : 1));
   }
 });
+$c_Ljava_nio_ByteBuffer.prototype.order__Ljava_nio_ByteOrder__Ljava_nio_ByteBuffer = (function(bo) {
+  if ((bo === null)) {
+    throw $ct_jl_NullPointerException__(new $c_jl_NullPointerException());
+  }
+  var x$2 = $m_Ljava_nio_ByteOrder$().Ljava_nio_ByteOrder$__f_BIG_ENDIAN;
+  if ((bo === null)) {
+    var $x_1 = (x$2 === null);
+  } else {
+    var this$1 = $n(bo);
+    var $x_1 = (this$1 === x$2);
+  }
+  this.Ljava_nio_ByteBuffer__f__isBigEndian = $x_1;
+  return this;
+});
 function $as_Ljava_nio_ByteBuffer(obj) {
   return (((obj instanceof $c_Ljava_nio_ByteBuffer) || (obj === null)) ? obj : $throwClassCastException(obj, "java.nio.ByteBuffer"));
 }
@@ -8342,6 +8518,12 @@ $c_Ljava_nio_charset_UTF\uff3f8$.prototype.constructor = $c_Ljava_nio_charset_UT
 function $h_Ljava_nio_charset_UTF\uff3f8$() {
 }
 $h_Ljava_nio_charset_UTF\uff3f8$.prototype = $c_Ljava_nio_charset_UTF\uff3f8$.prototype;
+$c_Ljava_nio_charset_UTF\uff3f8$.prototype.newDecoder__Ljava_nio_charset_CharsetDecoder = (function() {
+  return new $c_Ljava_nio_charset_UTF\uff3f8$Decoder();
+});
+$c_Ljava_nio_charset_UTF\uff3f8$.prototype.newEncoder__Ljava_nio_charset_CharsetEncoder = (function() {
+  return new $c_Ljava_nio_charset_UTF\uff3f8$Encoder();
+});
 var $d_Ljava_nio_charset_UTF\uff3f8$ = new $TypeData().initClass($c_Ljava_nio_charset_UTF\uff3f8$, "java.nio.charset.UTF_8$", ({
   Ljava_nio_charset_UTF\uff3f8$: 1,
   Ljava_nio_charset_Charset: 1,
@@ -9593,6 +9775,7 @@ function $c_Ljava_nio_HeapByteBuffer(_capacity, _array0, _arrayOffset0, _initial
   this.Ljava_nio_Buffer__f__mark = 0;
   this.Ljava_nio_ByteBuffer__f__array = null;
   this.Ljava_nio_ByteBuffer__f__arrayOffset = 0;
+  this.Ljava_nio_ByteBuffer__f__isBigEndian = false;
   this.Ljava_nio_HeapByteBuffer__f__readOnly = false;
   this.Ljava_nio_HeapByteBuffer__f__readOnly = _readOnly;
   $ct_Ljava_nio_ByteBuffer__I__AB__I__(this, _capacity, _array0, _arrayOffset0);
@@ -9661,6 +9844,23 @@ $c_Ljava_nio_HeapByteBuffer.prototype.put__AB__I__I__Ljava_nio_ByteBuffer = (fun
   var x3 = ((this.Ljava_nio_ByteBuffer__f__arrayOffset + p) | 0);
   $systemArraycopy($n(src), offset, $n(x2), x3, length);
   return this;
+});
+$c_Ljava_nio_HeapByteBuffer.prototype.getInt__I = (function() {
+  var array = this.Ljava_nio_ByteBuffer__f__array;
+  var arrayOffset = this.Ljava_nio_ByteBuffer__f__arrayOffset;
+  var isBigEndian = this.Ljava_nio_ByteBuffer__f__isBigEndian;
+  var p = this.Ljava_nio_Buffer__f_java$nio$Buffer$$_position;
+  var newPos = ((4 + p) | 0);
+  if ((newPos > this.Ljava_nio_Buffer__f__limit)) {
+    throw new $c_Ljava_nio_BufferUnderflowException();
+  }
+  this.Ljava_nio_Buffer__f_java$nio$Buffer$$_position = newPos;
+  var idx = ((p + arrayOffset) | 0);
+  var _1 = $n(array).get(idx);
+  var _2 = $n(array).get(((1 + idx) | 0));
+  var _3 = $n(array).get(((2 + idx) | 0));
+  var _4 = $n(array).get(((3 + idx) | 0));
+  return (isBigEndian ? ((((_1 << 24) | ((255 & _2) << 16)) | ((255 & _3) << 8)) | (255 & _4)) : ((((_4 << 24) | ((255 & _3) << 16)) | ((255 & _2) << 8)) | (255 & _1)));
 });
 var $d_Ljava_nio_HeapByteBuffer = new $TypeData().initClass($c_Ljava_nio_HeapByteBuffer, "java.nio.HeapByteBuffer", ({
   Ljava_nio_HeapByteBuffer: 1,
@@ -11428,9 +11628,11 @@ $c_sci_HashMapBuilder.prototype.addAll__sc_IterableOnce__sci_HashMapBuilder = (f
     var iter = $n(x3).nodeIterator__sc_Iterator();
     while ($n(iter).hasNext__Z()) {
       var next = $as_scm_HashMap$Node($n(iter).next__O());
-      var originalHash = $n(x3).unimproveHash__I__I($n(next).hash__I());
+      $n(x3);
+      var improvedHash = $n(next).scm_HashMap$Node__f__hash;
+      var originalHash = (improvedHash ^ ((improvedHash >>> 16) | 0));
       var hash = $m_sc_Hashing$().improve__I__I(originalHash);
-      this.update__sci_MapNode__O__O__I__I__I__V(this.sci_HashMapBuilder__f_scala$collection$immutable$HashMapBuilder$$rootNode, $n(next).key__O(), $n(next).value__O(), originalHash, hash, 0);
+      this.update__sci_MapNode__O__O__I__I__I__V(this.sci_HashMapBuilder__f_scala$collection$immutable$HashMapBuilder$$rootNode, $n(next).scm_HashMap$Node__f__key, $n(next).scm_HashMap$Node__f__value, originalHash, hash, 0);
     }
   } else if (false) {
     var x4 = $as_scm_LinkedHashMap(xs);
@@ -11521,15 +11723,11 @@ $c_sci_Map$Map2$Map2Iterator.prototype.next__O = (function() {
   var x1 = this.sci_Map$Map2$Map2Iterator__f_i;
   switch (x1) {
     case 0: {
-      var k = $n(this.sci_Map$Map2$Map2Iterator__f_$outer).sci_Map$Map2__f_scala$collection$immutable$Map$Map2$$key1;
-      var v = $n(this.sci_Map$Map2$Map2Iterator__f_$outer).sci_Map$Map2__f_scala$collection$immutable$Map$Map2$$value1;
-      var result = new $c_T2(k, v);
+      var result = this.nextResult__O__O__O($n(this.sci_Map$Map2$Map2Iterator__f_$outer).sci_Map$Map2__f_scala$collection$immutable$Map$Map2$$key1, $n(this.sci_Map$Map2$Map2Iterator__f_$outer).sci_Map$Map2__f_scala$collection$immutable$Map$Map2$$value1);
       break;
     }
     case 1: {
-      var k$1 = $n(this.sci_Map$Map2$Map2Iterator__f_$outer).sci_Map$Map2__f_scala$collection$immutable$Map$Map2$$key2;
-      var v$1 = $n(this.sci_Map$Map2$Map2Iterator__f_$outer).sci_Map$Map2__f_scala$collection$immutable$Map$Map2$$value2;
-      var result = new $c_T2(k$1, v$1);
+      var result = this.nextResult__O__O__O($n(this.sci_Map$Map2$Map2Iterator__f_$outer).sci_Map$Map2__f_scala$collection$immutable$Map$Map2$$key2, $n(this.sci_Map$Map2$Map2Iterator__f_$outer).sci_Map$Map2__f_scala$collection$immutable$Map$Map2$$value2);
       break;
     }
     default: {
@@ -11567,21 +11765,15 @@ $c_sci_Map$Map3$Map3Iterator.prototype.next__O = (function() {
   var x1 = this.sci_Map$Map3$Map3Iterator__f_i;
   switch (x1) {
     case 0: {
-      var k = $n(this.sci_Map$Map3$Map3Iterator__f_$outer).sci_Map$Map3__f_scala$collection$immutable$Map$Map3$$key1;
-      var v = $n(this.sci_Map$Map3$Map3Iterator__f_$outer).sci_Map$Map3__f_scala$collection$immutable$Map$Map3$$value1;
-      var result = new $c_T2(k, v);
+      var result = this.nextResult__O__O__O($n(this.sci_Map$Map3$Map3Iterator__f_$outer).sci_Map$Map3__f_scala$collection$immutable$Map$Map3$$key1, $n(this.sci_Map$Map3$Map3Iterator__f_$outer).sci_Map$Map3__f_scala$collection$immutable$Map$Map3$$value1);
       break;
     }
     case 1: {
-      var k$1 = $n(this.sci_Map$Map3$Map3Iterator__f_$outer).sci_Map$Map3__f_scala$collection$immutable$Map$Map3$$key2;
-      var v$1 = $n(this.sci_Map$Map3$Map3Iterator__f_$outer).sci_Map$Map3__f_scala$collection$immutable$Map$Map3$$value2;
-      var result = new $c_T2(k$1, v$1);
+      var result = this.nextResult__O__O__O($n(this.sci_Map$Map3$Map3Iterator__f_$outer).sci_Map$Map3__f_scala$collection$immutable$Map$Map3$$key2, $n(this.sci_Map$Map3$Map3Iterator__f_$outer).sci_Map$Map3__f_scala$collection$immutable$Map$Map3$$value2);
       break;
     }
     case 2: {
-      var k$2 = $n(this.sci_Map$Map3$Map3Iterator__f_$outer).sci_Map$Map3__f_scala$collection$immutable$Map$Map3$$key3;
-      var v$2 = $n(this.sci_Map$Map3$Map3Iterator__f_$outer).sci_Map$Map3__f_scala$collection$immutable$Map$Map3$$value3;
-      var result = new $c_T2(k$2, v$2);
+      var result = this.nextResult__O__O__O($n(this.sci_Map$Map3$Map3Iterator__f_$outer).sci_Map$Map3__f_scala$collection$immutable$Map$Map3$$key3, $n(this.sci_Map$Map3$Map3Iterator__f_$outer).sci_Map$Map3__f_scala$collection$immutable$Map$Map3$$value3);
       break;
     }
     default: {
@@ -11619,27 +11811,19 @@ $c_sci_Map$Map4$Map4Iterator.prototype.next__O = (function() {
   var x1 = this.sci_Map$Map4$Map4Iterator__f_i;
   switch (x1) {
     case 0: {
-      var k = $n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$key1;
-      var v = $n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$value1;
-      var result = new $c_T2(k, v);
+      var result = this.nextResult__O__O__O($n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$key1, $n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$value1);
       break;
     }
     case 1: {
-      var k$1 = $n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$key2;
-      var v$1 = $n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$value2;
-      var result = new $c_T2(k$1, v$1);
+      var result = this.nextResult__O__O__O($n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$key2, $n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$value2);
       break;
     }
     case 2: {
-      var k$2 = $n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$key3;
-      var v$2 = $n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$value3;
-      var result = new $c_T2(k$2, v$2);
+      var result = this.nextResult__O__O__O($n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$key3, $n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$value3);
       break;
     }
     case 3: {
-      var k$3 = $n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$key4;
-      var v$3 = $n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$value4;
-      var result = new $c_T2(k$3, v$3);
+      var result = this.nextResult__O__O__O($n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$key4, $n(this.sci_Map$Map4$Map4Iterator__f_$outer).sci_Map$Map4__f_scala$collection$immutable$Map$Map4$$value4);
       break;
     }
     default: {
@@ -14331,6 +14515,9 @@ $c_sci_Map$Map2$$anon$1.prototype.constructor = $c_sci_Map$Map2$$anon$1;
 function $h_sci_Map$Map2$$anon$1() {
 }
 $h_sci_Map$Map2$$anon$1.prototype = $c_sci_Map$Map2$$anon$1.prototype;
+$c_sci_Map$Map2$$anon$1.prototype.nextResult__O__O__O = (function(k, v) {
+  return new $c_T2(k, v);
+});
 var $d_sci_Map$Map2$$anon$1 = new $TypeData().initClass($c_sci_Map$Map2$$anon$1, "scala.collection.immutable.Map$Map2$$anon$1", ({
   sci_Map$Map2$$anon$1: 1,
   sci_Map$Map2$Map2Iterator: 1,
@@ -14351,6 +14538,9 @@ $c_sci_Map$Map3$$anon$4.prototype.constructor = $c_sci_Map$Map3$$anon$4;
 function $h_sci_Map$Map3$$anon$4() {
 }
 $h_sci_Map$Map3$$anon$4.prototype = $c_sci_Map$Map3$$anon$4.prototype;
+$c_sci_Map$Map3$$anon$4.prototype.nextResult__O__O__O = (function(k, v) {
+  return new $c_T2(k, v);
+});
 var $d_sci_Map$Map3$$anon$4 = new $TypeData().initClass($c_sci_Map$Map3$$anon$4, "scala.collection.immutable.Map$Map3$$anon$4", ({
   sci_Map$Map3$$anon$4: 1,
   sci_Map$Map3$Map3Iterator: 1,
@@ -14371,6 +14561,9 @@ $c_sci_Map$Map4$$anon$7.prototype.constructor = $c_sci_Map$Map4$$anon$7;
 function $h_sci_Map$Map4$$anon$7() {
 }
 $h_sci_Map$Map4$$anon$7.prototype = $c_sci_Map$Map4$$anon$7.prototype;
+$c_sci_Map$Map4$$anon$7.prototype.nextResult__O__O__O = (function(k, v) {
+  return new $c_T2(k, v);
+});
 var $d_sci_Map$Map4$$anon$7 = new $TypeData().initClass($c_sci_Map$Map4$$anon$7, "scala.collection.immutable.Map$Map4$$anon$7", ({
   sci_Map$Map4$$anon$7: 1,
   sci_Map$Map4$Map4Iterator: 1,
@@ -23262,3 +23455,8 @@ let $e_runScalaJsEcho = (function(arg) {
   return $m_Lecho_ScalaJsEchoClientEntry$().runScalaJsEcho__sjs_js_Dynamic__sjs_js_Promise(arg);
 });
 export { $e_runScalaJsEcho as runScalaJsEcho };
+let $e_bindRustWire = (function(arg, ...rest) {
+  var prep1 = ((rest[0] === (void 0)) ? (void 0) : rest[0]);
+  $m_Lgrpcdc_RustWire$().install__sjs_js_Dynamic__O__V(arg, prep1);
+});
+export { $e_bindRustWire as bindRustWire };

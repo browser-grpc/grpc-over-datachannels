@@ -13,6 +13,17 @@ import (
 )
 
 func TestChunkedPeersEchoOneMiB(t *testing.T) {
+	// ChannelParams{} is unordered in Go. Test both the actual chunk
+	// protocol and the unsplit SCTP fallback on the same FFI adapter.
+	t.Run("ordered", func(t *testing.T) {
+		echoOneMiB(t, DefaultChannelParams("chunk"))
+	})
+	t.Run("unordered", func(t *testing.T) {
+		echoOneMiB(t, ChannelParams{Label: "unordered", Ordered: false})
+	})
+}
+
+func echoOneMiB(t *testing.T, params ChannelParams) {
 	a, err := NewPeer(PeerOptions{LocalIPs: []string{"127.0.0.1"}, RequirePeerCertificate: true})
 	if err != nil {
 		t.Fatal(err)
@@ -70,13 +81,21 @@ func TestChunkedPeersEchoOneMiB(t *testing.T) {
 		})
 	})
 	epA.SetOnChannel(func(channel *DataChannel) {})
-	channel := epA.OpenChannel(ChannelParams{Label: "chunk"})
+	channel := epA.OpenChannel(params)
 	channel.OnMessage(func(data []byte, isText bool) {
 		if !isText {
 			received <- data
 		}
 	})
-	big := bytes.Repeat([]byte("A"), 1024*1024)
+	// A repeated byte would mask reordering of whole 64 KiB pieces.
+	big := make([]byte, 1024*1024)
+	for i := range big {
+		big[i] = byte(i % 251)
+	}
+	if !params.Ordered {
+		// This prefix has no special meaning outside the chunk protocol.
+		big[0], big[1] = 0xf0, 1
+	}
 	channel.Send(big)
 	select {
 	case echoed := <-received:
@@ -86,5 +105,4 @@ func TestChunkedPeersEchoOneMiB(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("no 1 MiB echo within deadline")
 	}
-	_ = received
 }

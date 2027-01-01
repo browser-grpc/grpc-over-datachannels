@@ -147,10 +147,6 @@ async function runRustLeg(name, browser) {
 }
 
 async function runBrowser(name) {
-    // Playwright's Firefox answers no mDNS queries for its obfuscated
-  // .local candidates and will not initiate checks to same-IP pairs,
-  // so legs where our stack must reach it need raw IP candidates.
-  // Chromium needs no equivalent (it answers mDNS queries itself).
   const browser = await launchBrowser(name, { extraArgs: ["--disable-features=WebRtcHideLocalIpsWithMdns"] });
   try {
     await runGoLeg(name, browser);

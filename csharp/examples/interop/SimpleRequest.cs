@@ -45,8 +45,7 @@ public sealed class SimpleRequest : IMarshaler, IUnmarshaler {
         if (FillServerId) { w.Tag(9, 0); w.Varint((FillServerId ? 1 : 0)); }
         if (FillGrpclbRouteType) { w.Tag(10, 0); w.Varint((FillGrpclbRouteType ? 1 : 0)); }
         if (OrcaPerQueryReport != null) w.BytesField(11, OrcaPerQueryReport.MarshalDc());
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -61,61 +60,60 @@ public sealed class SimpleRequest : IMarshaler, IUnmarshaler {
         FillServerId = false;
         FillGrpclbRouteType = false;
         OrcaPerQueryReport = null;
-        var r = new MessagesPb.Reader(data);
-        MessagesPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = MessagesPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: {
                     ResponseType = (PayloadType) (int) field.VarintValue;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     ResponseSize = (int) field.VarintValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     Payload = new Payload();
                     Payload.UnmarshalDc(field.BytesValue);
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 0: {
                     FillUsername = field.VarintValue != 0;
                     break;
                 }
-                case 5: {
+                case (5 << 3) | 0: {
                     FillOauthScope = field.VarintValue != 0;
                     break;
                 }
-                case 6: {
+                case (6 << 3) | 2: {
                     ResponseCompressed = new BoolValue();
                     ResponseCompressed.UnmarshalDc(field.BytesValue);
                     break;
                 }
-                case 7: {
+                case (7 << 3) | 2: {
                     ResponseStatus = new EchoStatus();
                     ResponseStatus.UnmarshalDc(field.BytesValue);
                     break;
                 }
-                case 8: {
+                case (8 << 3) | 2: {
                     ExpectCompressed = new BoolValue();
                     ExpectCompressed.UnmarshalDc(field.BytesValue);
                     break;
                 }
-                case 9: {
+                case (9 << 3) | 0: {
                     FillServerId = field.VarintValue != 0;
                     break;
                 }
-                case 10: {
+                case (10 << 3) | 0: {
                     FillGrpclbRouteType = field.VarintValue != 0;
                     break;
                 }
-                case 11: {
+                case (11 << 3) | 2: {
                     OrcaPerQueryReport = new TestOrcaReport();
                     OrcaPerQueryReport.UnmarshalDc(field.BytesValue);
                     break;
                 }
-                default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

@@ -18,6 +18,28 @@ public static class TestHttp2Oracle
 {
     public static void Run()
     {
+        if (Environment.GetEnvironmentVariable("GRPC_DC_HTTP2_RESETS") is string resets)
+        {
+            var cases = resets.Split(',');
+            var resetTransport = Http2Transport.Dial(cases[0]);
+            try
+            {
+                var probe = new EchoGrpcDc.EchoClient(new Channel(resetTransport));
+                foreach (var want in cases.Skip(1))
+                {
+                    try
+                    {
+                        probe.Unary(new EchoRequest("reset", 0, 0));
+                        throw new Exception("missing HTTP/2 reset");
+                    }
+                    catch (StatusException e)
+                    {
+                        Program.Check(e.Code == int.Parse(want), $"reset: {e}, want {want}");
+                    }
+                }
+            }
+            finally { resetTransport.Close(); }
+        }
         string root = TestOracle.Root;
         string cp = TestOracle.JavaClasspath();
         if (cp == null)

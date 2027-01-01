@@ -39,7 +39,7 @@ for (const sc of file.scenarios) {
     for (const m of sc.messages) {
       const payload = Buffer.alloc(m.size, m.fill);
       want.push(payload);
-      packets.push(...client.sendData(sc.stream, 63, payload, {}, now));
+      packets.push(...client.sendData(sc.stream, 63, payload, { unordered: sc.unordered }, now));
     }
     const got = [];
     for (const idx of sc.deliver) {

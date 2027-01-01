@@ -20,8 +20,7 @@ public final class FetchOffsetRequest implements grpcdc.Marshaler, grpcdc.Unmars
         pbW.stringField(1, groupId);
         pbW.stringField(2, topic);
         if (partition != 0) { pbW.tag(3, 0); pbW.varint(partition); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -30,21 +29,20 @@ public final class FetchOffsetRequest implements grpcdc.Marshaler, grpcdc.Unmars
         groupId = "";
         topic = "";
         partition = 0;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     groupId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     topic = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     partition = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

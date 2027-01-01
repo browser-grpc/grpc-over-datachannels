@@ -35,6 +35,7 @@ public final class EchoWorker implements Transport.Worker {
 
     public static void main(String[] args) {
         try {
+            grpcdc.BrowserControl.install();
             var transport = new EchoWorker();
             if (isServer()) {
                 var server = new Server();

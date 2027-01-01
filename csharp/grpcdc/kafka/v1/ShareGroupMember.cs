@@ -30,8 +30,7 @@ public sealed class ShareGroupMember : IMarshaler, IUnmarshaler {
         w.StringField(4, ClientHost);
         if (SubscribedTopics != null) foreach (var x in SubscribedTopics) w.BytesField(5, System.Text.Encoding.UTF8.GetBytes(x));
         if (Assignment != null) foreach (var x in Assignment) w.BytesField(6, x.MarshalDc());
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -41,38 +40,37 @@ public sealed class ShareGroupMember : IMarshaler, IUnmarshaler {
         ClientHost = "";
         SubscribedTopics = new System.Collections.Generic.List<string>();
         Assignment = new System.Collections.Generic.List<TopicPartition>();
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     MemberId = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     MemberEpoch = (int) field.VarintValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     ClientId = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 2: {
                     ClientHost = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 5: {
+                case (5 << 3) | 2: {
                     SubscribedTopics.Add(System.Text.Encoding.UTF8.GetString(field.BytesValue));
                     break;
                 }
-                case 6: {
+                case (6 << 3) | 2: {
                     var item = new TopicPartition();
                     item.UnmarshalDc(field.BytesValue);
                     Assignment.Add(item);
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

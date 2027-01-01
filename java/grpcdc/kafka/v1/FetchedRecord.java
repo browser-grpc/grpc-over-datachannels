@@ -29,8 +29,7 @@ public final class FetchedRecord implements grpcdc.Marshaler, grpcdc.Unmarshaler
         if (value != null && value.length > 0) pbW.bytesField(4, value);
         if (headers != null) for (Header pbX : headers) pbW.bytesField(5, pbX.marshalDc());
         if (keyNull) { pbW.tag(6, 0); pbW.varint((keyNull ? 1 : 0)); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -42,32 +41,31 @@ public final class FetchedRecord implements grpcdc.Marshaler, grpcdc.Unmarshaler
         value = new byte[0];
         headers = new java.util.ArrayList<>();
         keyNull = false;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     offset = pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     timestampMs = pbField.varintValue;
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     key = pbField.bytesValue;
                 }
-                case 4 -> {
+                case (4 << 3) | 2 -> {
                     value = pbField.bytesValue;
                 }
-                case 5 -> {
+                case (5 << 3) | 2 -> {
                     Header pbItem = new Header();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     headers.add(pbItem);
                 }
-                case 6 -> {
+                case (6 << 3) | 0 -> {
                     keyNull = pbField.varintValue != 0;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

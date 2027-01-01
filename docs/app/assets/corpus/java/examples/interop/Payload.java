@@ -17,8 +17,7 @@ public final class Payload implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         MessagesPb.Writer pbW = new MessagesPb.Writer();
         if (type != null && type.number != 0) { pbW.tag(1, 0); pbW.varint(type.number); }
         if (body != null && body.length > 0) pbW.bytesField(2, body);
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,18 +25,17 @@ public final class Payload implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         unknownFields = new byte[0];
         type = PayloadType.COMPRESSABLE;
         body = new byte[0];
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     type = PayloadType.fromNumber((int) pbField.varintValue);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     body = pbField.bytesValue;
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

@@ -1,15 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import {pluginRoot} from "./plugin-root.mjs";
 import test from "node:test";
 
-// In the private tree the browser generators live at
-// webapp/gen/generators.js; the public export (releasegen) drops
-// webapp/ and ships the same file at js/plugin/gen/generators.js.
-const generatorsUrl = existsSync(
-  new URL("../../webapp/gen/generators.js", import.meta.url),
-)
-  ? "../../webapp/gen/generators.js"
-  : "../plugin/gen/generators.js";
+const generatorsUrl = new URL("gen/generators.js",pluginRoot);
 const { validateSegmentProgram, validateSegmentPrograms } =
   await import(generatorsUrl);
 

@@ -4,9 +4,9 @@
 package grpcdc;
 
 public final class KafkaStreamsScenarios {
-    // {name, chain{operator,param,aggregator}, lines, store(k=v;...), sink(k=v;...)}
+    // {name, chain{operator,param,aggregator}, lines, store(k=v;...), sink(k=v;...), sinkRecords}
     public static final Object[][] SCENARIOS = {
-        {"word-count", new String[][]{new String[]{"TOKENIZE_WORDS", "", "0"}, new String[]{"GROUP_BY_KEY", "", "0"}, new String[]{"COUNT", "", "0"}}, new String[]{"hello world hello", "world of streams", "hello streams"}, "hello=3;world=2;streams=2;of=1", "hello=3;world=2;streams=2;of=1"},
-        {"sum-filter", new String[][]{new String[]{"FILTER", "value_gt:2", "0"}, new String[]{"SELECT_KEY", "value", "0"}, new String[]{"GROUP_BY_KEY", "", "0"}, new String[]{"AGGREGATE", "", "2"}}, new String[]{"1", "5", "5", "9", "2"}, "5=10;9=9", "5=10;9=9"},
+        {"word-count", new String[][]{new String[]{"TOKENIZE_WORDS", "", "0"}, new String[]{"GROUP_BY_KEY", "", "0"}, new String[]{"COUNT", "", "0"}}, new String[]{"hello world hello", "world of streams", "hello streams"}, "hello=3;world=2;streams=2;of=1", "hello=3;world=2;streams=2;of=1", 8},
+        {"sum-filter", new String[][]{new String[]{"FILTER", "value_gt:2", "0"}, new String[]{"SELECT_KEY", "value", "0"}, new String[]{"GROUP_BY_KEY", "", "0"}, new String[]{"AGGREGATE", "", "2"}}, new String[]{"1", "5", "5", "9", "2"}, "5=10;9=9", "5=10;9=9", 3},
     };
 }

@@ -50,6 +50,20 @@ fn fixed_cross_stack_vector_verifies() {
     assert_eq!(decode_rendezvous_claims(&bytes).unwrap(), vector_claims());
 }
 
+#[test]
+fn claims_and_generated_fields_apply_the_same_wire_bounds() {
+    for bad in [
+        &[0][..],
+        &[0x0a, 2, 0],
+        &[0x20, 0x80],
+        &[0x20, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2],
+        &[0x0a, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1],
+    ] {
+        assert!(grpc_dc::protobuf::PbReader::new(bad).next().is_err());
+        assert_eq!(decode_rendezvous_claims(bad).unwrap_err().code, Code::InvalidArgument);
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

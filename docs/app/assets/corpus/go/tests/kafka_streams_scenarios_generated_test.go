@@ -4,9 +4,9 @@
 package grpcdc_test
 
 type StreamStep struct { Operator, Param string; Aggregator int32 }
-type StreamScenario struct { Name string; Chain []StreamStep; Lines []string; Store map[string]int64; Sink map[string]string }
+type StreamScenario struct { Name string; SinkRecords int; Chain []StreamStep; Lines []string; Store map[string]int64; Sink map[string]string }
 
 var KafkaStreamsScenarios = []StreamScenario{
-  {Name: "word-count", Chain: []StreamStep{{"TOKENIZE_WORDS", "", 0}, {"GROUP_BY_KEY", "", 0}, {"COUNT", "", 0}}, Lines: []string{"hello world hello", "world of streams", "hello streams"}, Store: map[string]int64{"hello": 3, "world": 2, "streams": 2, "of": 1}, Sink: map[string]string{"hello": "3", "world": "2", "streams": "2", "of": "1"}},
-  {Name: "sum-filter", Chain: []StreamStep{{"FILTER", "value_gt:2", 0}, {"SELECT_KEY", "value", 0}, {"GROUP_BY_KEY", "", 0}, {"AGGREGATE", "", 2}}, Lines: []string{"1", "5", "5", "9", "2"}, Store: map[string]int64{"5": 10, "9": 9}, Sink: map[string]string{"5": "10", "9": "9"}},
+  {Name: "word-count", SinkRecords: 8, Chain: []StreamStep{{"TOKENIZE_WORDS", "", 0}, {"GROUP_BY_KEY", "", 0}, {"COUNT", "", 0}}, Lines: []string{"hello world hello", "world of streams", "hello streams"}, Store: map[string]int64{"hello": 3, "world": 2, "streams": 2, "of": 1}, Sink: map[string]string{"hello": "3", "world": "2", "streams": "2", "of": "1"}},
+  {Name: "sum-filter", SinkRecords: 3, Chain: []StreamStep{{"FILTER", "value_gt:2", 0}, {"SELECT_KEY", "value", 0}, {"GROUP_BY_KEY", "", 0}, {"AGGREGATE", "", 2}}, Lines: []string{"1", "5", "5", "9", "2"}, Store: map[string]int64{"5": 10, "9": 9}, Sink: map[string]string{"5": "10", "9": "9"}},
 }

@@ -23,7 +23,7 @@ static inline grpcdc_status OpenRcaServiceClient_stream_core_metrics(OpenRcaServ
 
 static inline int OpenRcaServiceStreamCoreMetricsClient_recv(OpenRcaServiceStreamCoreMetricsClient *s, OrcaLoadReport *resp, grpcdc_status *st) {
     grpcdc_bytes out; int r = grpcdc_stream_recv(s->raw, &out, st);
-    if (r == 1) { memset(resp, 0, sizeof(*resp)); OrcaLoadReport_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (r == 1) { memset(resp, 0, sizeof(*resp)); if (!(OrcaLoadReport_unmarshal_checked(resp, out.data, out.len))) { r = -1; if (st) *st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); } grpcdc_bytes_free(&out); }
     return r;
 }
 
@@ -41,9 +41,13 @@ typedef struct {
 
 static grpcdc_status OpenRcaService_stream_core_metrics_sstream_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_server_stream *raw) {
     OpenRcaServiceServerImpl *impl_ = (OpenRcaServiceServerImpl *)impl;
-    OrcaLoadReportRequest req; memset(&req, 0, sizeof(req)); OrcaLoadReportRequest_unmarshal(&req, reqb.data, reqb.len);
+    OrcaLoadReportRequest req; memset(&req, 0, sizeof(req)); if (!(OrcaLoadReportRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     OpenRcaServiceStreamCoreMetricsStream stream; stream.raw = raw;
-    return impl_->stream_core_metrics(impl_->ctx, md, md_count, &req, &stream);
+    grpcdc_status st = impl_->stream_core_metrics(impl_->ctx, md, md_count, &req, &stream);
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    OrcaLoadReportRequest_clear_decoded(&req);
+#endif
+    return st;
 }
 
 static inline void OpenRcaServiceServer_register(grpcdc_server *srv, OpenRcaServiceServerImpl *impl) {

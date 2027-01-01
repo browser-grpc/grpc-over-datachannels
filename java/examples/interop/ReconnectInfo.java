@@ -16,13 +16,8 @@ public final class ReconnectInfo implements grpcdc.Marshaler, grpcdc.Unmarshaler
     public byte[] marshalDc() {
         MessagesPb.Writer pbW = new MessagesPb.Writer();
         if (passed) { pbW.tag(1, 0); pbW.varint((passed ? 1 : 0)); }
-        if (backoffMs != null && !backoffMs.isEmpty()) {
-            MessagesPb.Writer pbPayload = new MessagesPb.Writer();
-            for (Integer pbX : backoffMs) pbPayload.varint(pbX);
-            pbW.bytesField(2, pbPayload.toBytes());
-        }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        pbW.packed(2, backoffMs, (pbOut, pbX) -> pbOut.varint(pbX));
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -30,25 +25,17 @@ public final class ReconnectInfo implements grpcdc.Marshaler, grpcdc.Unmarshaler
         unknownFields = new byte[0];
         passed = false;
         backoffMs = new java.util.ArrayList<>();
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     passed = pbField.varintValue != 0;
                 }
-                case 2 -> {
-                    if (pbField.wire == 2) {
-                        MessagesPb.Reader pbSub = new MessagesPb.Reader(pbField.bytesValue);
-                        while (!pbSub.done()) {
-                            backoffMs.add((int) pbSub.varint());
-                        }
-                    } else {
-                        backoffMs.add((int) pbField.varintValue);
-                    }
+                case (2 << 3) | 0, (2 << 3) | 2 -> {
+                    pbField.numbers(0, pbValue -> backoffMs.add((int) pbValue));
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

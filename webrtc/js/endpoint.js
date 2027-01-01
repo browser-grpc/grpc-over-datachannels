@@ -3,6 +3,10 @@
 // surface (send / message events) so the grpc-dc JS runtime can run on
 // it unchanged. Mirrors webrtc/rust/src/endpoint.rs.
 
+// Custom association factories predating setChunkMessages use the
+// browser shim. The built-in WASM core handles this in Rust.
+import { linkStatsSince } from "./link_stats_gen.js";
+import { canChunkDataChannel, DcChunkReassembler, MAX_DC_CHUNK_PAYLOAD, splitDcMessage } from "../../js/src/chunking.js";
 import {
   PPID_BINARY,
   PPID_BINARY_EMPTY,
@@ -21,52 +25,6 @@ import {
 // There is no JS SCTP stack anymore.
 export const SCTP_PORT = 5000;
 
-// DC message chunking (mirrors js/src/chunking.js and the
-// Rust/Go stacks): browsers cap one RTCDataChannel message at
-// the negotiated max-message-size (262144 in Chromium), so
-// endpoints with chunkMessages enabled split binary messages
-// over 64 KiB into [0xF0, flags]-headed chunks and reassemble
-// on receipt. 0xF0 is an unknown grpc-dc frame type, so a
-// peer without chunking ignores chunks per the forward-compat
-// rule instead of misdecoding them.
-const DC_CHUNK_MAGIC = 0xf0;
-const DC_CHUNK_FINAL = 0x01;
-const MAX_DC_CHUNK_PAYLOAD = 65536;
-
-function splitDcMessage(data) {
-  if (data.length <= MAX_DC_CHUNK_PAYLOAD) return [data];
-  const out = [];
-  for (let off = 0; off < data.length; off += MAX_DC_CHUNK_PAYLOAD) {
-    const last = off + MAX_DC_CHUNK_PAYLOAD >= data.length;
-    const chunk = Buffer.alloc(2 + Math.min(MAX_DC_CHUNK_PAYLOAD, data.length - off));
-    chunk[0] = DC_CHUNK_MAGIC;
-    chunk[1] = last ? DC_CHUNK_FINAL : 0;
-    data.copy(chunk, 2, off, off + Math.min(MAX_DC_CHUNK_PAYLOAD, data.length - off));
-    out.push(chunk);
-  }
-  return out;
-}
-
-class DcChunkReassembler {
-  constructor() {
-    this.parts = null;
-  }
-
-  push(data) {
-    if (this.parts === null && (data.length < 2 || data[0] !== DC_CHUNK_MAGIC)) return data;
-    if (data.length < 2 || data[0] !== DC_CHUNK_MAGIC) {
-      this.parts = null;
-      return data;
-    }
-    if (this.parts === null) this.parts = [];
-    this.parts.push(data.subarray(2));
-    if ((data[1] & DC_CHUNK_FINAL) === 0) return null;
-    const whole = Buffer.concat(this.parts);
-    this.parts = null;
-    return whole;
-  }
-}
-
 export class DataChannel {
   constructor(endpoint, stream, params) {
     this._endpoint = endpoint;
@@ -74,6 +32,10 @@ export class DataChannel {
     this.label = params.label ?? "";
     this.protocol = params.protocol ?? "";
     this.params = params;
+    const policy = sendOptionsOf(params);
+    this.ordered = !policy.unordered;
+    this.maxRetransmits = policy.maxRetransmits;
+    this.maxPacketLifeTime = policy.maxLifetimeMs;
     this.readyState = "open";
     this._onmessage = null;
     this.onclose = null;
@@ -81,7 +43,7 @@ export class DataChannel {
     // Messages that arrive before any handler is registered are queued,
     // never dropped (matches native RTCDataChannel handler timing).
     this._pending = [];
-    this._reasm = new DcChunkReassembler();
+    this._reasm = null;
     Object.defineProperty(this, "onmessage", {
       get: () => this._onmessage,
       set: (fn) => {
@@ -150,13 +112,25 @@ export class DataChannel {
 }
 
 export class DcEndpoint {
+  #chunking = false;
+  #shim = false;
+
+  get chunkMessages() { return this.#chunking; }
+
+  set chunkMessages(enabled) {
+    if (this.#chunking === !!enabled) return;
+    this.assoc.setChunkMessages?.(!!enabled);
+    this.#chunking = !!enabled;
+    this.#shim = this.#chunking && !this.assoc.setChunkMessages;
+    for (const channel of this.channels.values()) channel._reasm = null;
+  }
+
   /**
    * @param dtls an established DtlsConnection
    * @param role "client" (DTLS client: opens even streams, sends INIT)
    *             or "server" (DTLS server: odd streams)
    */
   constructor(dtls, role, { localPort = SCTP_PORT, chunkMessages = false, assocFactory = null } = {}) {
-    this.chunkMessages = chunkMessages;
     this.dtls = dtls;
     this.role = role;
     // assocFactory(role, localPort) supplies the SCTP
@@ -164,6 +138,7 @@ export class DcEndpoint {
     if (!assocFactory) throw new Error("DcEndpoint requires an assocFactory (Rust SCTP core)");
     this.assoc = assocFactory(role, localPort);
     this.channels = new Map();
+    this.chunkMessages = chunkMessages;
     this.nextStream = role === "client" ? 0 : 1;
     // Channels opened by the peer before a handler is registered
     // are queued and delivered on assignment, never dropped
@@ -213,10 +188,10 @@ export class DcEndpoint {
   }
 
   _sendData(channel, data, isText) {
-    if (this.chunkMessages && !isText && data.length > MAX_DC_CHUNK_PAYLOAD) {
+    if (this.#shim && !isText && data.length > MAX_DC_CHUNK_PAYLOAD && canChunkDataChannel(channel)) {
       // Chunks themselves are at most MAX+2 bytes; send them
       // through the raw path so they are not re-split.
-      for (const chunk of splitDcMessage(data)) this._sendDataRaw(channel, chunk);
+      for (const chunk of splitDcMessage(data)) this._sendDataRaw(channel, Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
       return;
     }
     this._sendDataRaw(channel, data, isText);
@@ -291,12 +266,12 @@ export class DcEndpoint {
     }
     if (event.type !== "data") return;
     const { stream, ppid, payload } = event;
-    if (this.chunkMessages && (ppid === PPID_BINARY || ppid === PPID_BINARY_EMPTY)) {
+    if (this.#shim && (ppid === PPID_BINARY || ppid === PPID_BINARY_EMPTY)) {
       const channel = this.channels.get(stream);
-      if (channel) {
-        const whole = channel._reasm.push(Buffer.from(payload));
+      if (channel && canChunkDataChannel(channel)) {
+        const whole = (channel._reasm ??= new DcChunkReassembler()).push(payload);
         if (whole === null) return;
-        channel._emitMessage(whole, false);
+        channel._emitMessage(Buffer.from(whole.buffer, whole.byteOffset, whole.byteLength), false);
         return;
       }
     }
@@ -315,6 +290,7 @@ export class DcEndpoint {
     const channel = this.channels.get(stream);
     if (!channel) return;
     const isText = ppid === PPID_STRING || ppid === PPID_STRING_EMPTY;
+    channel._reasm = null;
     channel._emitMessage(payload, isText);
   }
 
@@ -324,8 +300,9 @@ export class DcEndpoint {
   }
 
   /** Unified LinkStats snapshot: SCTP leg filled, TCP/HTTP2 legs null on a plain DataChannel. */
-  linkStats() {
-    return { sctp: this.stats(), tcp: null, http2: null };
+  linkStats(baseline) {
+    const current = { sctp: this.stats(), tcp: null, http2: null };
+    return baseline ? linkStatsSince(current, baseline) : current;
   }
 
   _finish() {

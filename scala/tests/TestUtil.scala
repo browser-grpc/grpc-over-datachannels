@@ -34,16 +34,13 @@ def root(): String = {
     return env
   }
   var dir: File = new File("").getAbsoluteFile
-  for (_ <- 0 until 8) {
-    if (dir != null) {
-      if (new File(dir, "fixtures/echo_descriptor_set.bin").exists()) {
-        return dir.getPath
-      }
-      if (new File(dir, "grpc-over-datachannels/fixtures/echo_descriptor_set.bin").exists()) {
-        return new File(dir, "grpc-over-datachannels").getPath
-      }
-      dir = dir.getParentFile
-    }
+  var depth = 0
+  while (dir != null && depth < 8) {
+    if (new File(dir, "fixtures/echo_descriptor_set.bin").exists()) return dir.getPath
+    val nested = new File(dir, "grpc-over-datachannels")
+    if (new File(nested, "fixtures/echo_descriptor_set.bin").exists()) return nested.getPath
+    dir = dir.getParentFile
+    depth += 1
   }
   "."
 }

@@ -3,61 +3,38 @@
 #ifndef GRPCDC_MESSAGES_MESSAGES_H
 #define GRPCDC_MESSAGES_MESSAGES_H
 
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+#include "grpc_dc_protobuf.h"
 
-typedef struct { uint8_t *data; size_t len; } MessagesPbBytes;
-
-static inline MessagesPbBytes MessagesPb_bytes_empty(void) { MessagesPbBytes b; b.data = NULL; b.len = 0; return b; }
-static inline MessagesPbBytes MessagesPb_bytes_copy(const uint8_t *data, size_t len) { MessagesPbBytes b; b.data = (uint8_t *)malloc(len ? len : 1); if (len) memcpy(b.data, data, len); b.len = len; return b; }
-static inline char *MessagesPb_strdup_bytes(const uint8_t *data, size_t len) { char *s = (char *)malloc(len + 1); if (len) memcpy(s, data, len); s[len] = 0; return s; }
-
-typedef struct { uint8_t *data; size_t len; size_t cap; } MessagesPbWriter;
-
-static inline void MessagesPb_writer_init(MessagesPbWriter *w) { w->data = NULL; w->len = 0; w->cap = 0; }
-static inline void MessagesPb_writer_free(MessagesPbWriter *w) { free(w->data); w->data = NULL; w->len = w->cap = 0; }
-static inline void MessagesPb_writer_reserve(MessagesPbWriter *w, size_t n) { if (w->len + n > w->cap) { size_t cap = w->cap ? w->cap * 2 : 64; while (cap < w->len + n) cap *= 2; w->data = (uint8_t *)realloc(w->data, cap); w->cap = cap; } }
-static inline void MessagesPb_writer_varint(MessagesPbWriter *w, uint64_t v) { MessagesPb_writer_reserve(w, 10); while (v > 0x7f) { w->data[w->len++] = (uint8_t)((v & 0x7f) | 0x80); v >>= 7; } w->data[w->len++] = (uint8_t)v; }
-static inline void MessagesPb_writer_tag(MessagesPbWriter *w, int field, int wire) { MessagesPb_writer_varint(w, (uint64_t)((field << 3) | wire)); }
-static inline void MessagesPb_writer_bytes_field(MessagesPbWriter *w, int field, const uint8_t *payload, size_t len) { MessagesPb_writer_tag(w, field, 2); MessagesPb_writer_varint(w, (uint64_t)len); MessagesPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void MessagesPb_writer_string_field(MessagesPbWriter *w, int field, const char *value) { if (!value || !value[0]) return; MessagesPb_writer_bytes_field(w, field, (const uint8_t *)value, strlen(value)); }
-static inline void MessagesPb_writer_raw(MessagesPbWriter *w, const uint8_t *payload, size_t len) { MessagesPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void MessagesPb_writer_fixed_u32(MessagesPbWriter *w, uint32_t v) { MessagesPb_writer_reserve(w, 4); for (int i = 0; i < 4; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void MessagesPb_writer_fixed_u64(MessagesPbWriter *w, uint64_t v) { MessagesPb_writer_reserve(w, 8); for (int i = 0; i < 8; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void MessagesPb_writer_fixed_i32(MessagesPbWriter *w, int32_t v) { MessagesPb_writer_fixed_u32(w, (uint32_t)v); }
-static inline void MessagesPb_writer_fixed_i64(MessagesPbWriter *w, int64_t v) { MessagesPb_writer_fixed_u64(w, (uint64_t)v); }
-static inline void MessagesPb_writer_fixed_f32(MessagesPbWriter *w, float v) { uint32_t u; memcpy(&u, &v, 4); MessagesPb_writer_fixed_u32(w, u); }
-static inline void MessagesPb_writer_fixed_f64(MessagesPbWriter *w, double v) { uint64_t u; memcpy(&u, &v, 8); MessagesPb_writer_fixed_u64(w, u); }
-static inline float MessagesPb_fixed_to_f32(uint32_t u) { float v; memcpy(&v, &u, 4); return v; }
-static inline double MessagesPb_fixed_to_f64(uint64_t u) { double v; memcpy(&v, &u, 8); return v; }
-static inline MessagesPbBytes MessagesPb_writer_to_bytes(MessagesPbWriter *w) { MessagesPbBytes b; b.data = w->data; b.len = w->len; w->data = NULL; w->len = w->cap = 0; return b; }
-
-typedef struct { int number; int wire; uint64_t varint_value; MessagesPbBytes bytes_value; uint64_t fixed_value; MessagesPbBytes raw_value; } MessagesPbField;
-
-typedef struct { const uint8_t *buf; size_t len; size_t pos; } MessagesPbReader;
-
-static inline void MessagesPb_reader_init(MessagesPbReader *r, const uint8_t *buf, size_t len) { r->buf = buf; r->len = len; r->pos = 0; }
-static inline bool MessagesPb_reader_done(const MessagesPbReader *r) { return r->pos >= r->len; }
-static inline uint64_t MessagesPb_reader_varint(MessagesPbReader *r) { uint64_t result = 0; int shift = 0; while (1) { if (r->pos >= r->len) return result; uint8_t b = r->buf[r->pos++]; result |= (uint64_t)(b & 0x7f) << shift; if ((b & 0x80) == 0) return result; shift += 7; if (shift >= 64) return result; } }
-static inline uint32_t MessagesPb_reader_fixed_u32(MessagesPbReader *r) { uint32_t v = 0; for (int i = 0; i < 4; i++) { if (r->pos < r->len) v |= (uint32_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline uint64_t MessagesPb_reader_fixed_u64(MessagesPbReader *r) { uint64_t v = 0; for (int i = 0; i < 8; i++) { if (r->pos < r->len) v |= (uint64_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline bool MessagesPb_reader_next(MessagesPbReader *r, MessagesPbField *field) {
-    if (r->pos >= r->len) return false;
-    size_t start = r->pos;
-    uint64_t tag = MessagesPb_reader_varint(r); field->number = (int)(tag >> 3); field->wire = (int)(tag & 7);
-    field->varint_value = 0; field->fixed_value = 0; field->bytes_value.data = NULL; field->bytes_value.len = 0;
-    switch (field->wire) {
-        case 0: field->varint_value = MessagesPb_reader_varint(r); break;
-        case 2: { uint64_t n = MessagesPb_reader_varint(r); if (r->pos + (size_t)n > r->len) n = r->len - r->pos; field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = (size_t)n; r->pos += (size_t)n; break; }
-        case 1: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 8 <= r->len - r->pos ? 8 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        case 5: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 4 <= r->len - r->pos ? 4 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        default: return false;
-    }
-    field->raw_value.data = (uint8_t *)(r->buf + start); field->raw_value.len = r->pos - start;
-    return true;
-}
+typedef GrpcDcSharedPbBytes MessagesPbBytes;
+#define MessagesPb_bytes_empty GrpcDcSharedPb_bytes_empty
+#define MessagesPb_bytes_copy GrpcDcSharedPb_bytes_copy
+#define MessagesPb_strdup_bytes GrpcDcSharedPb_strdup_bytes
+typedef GrpcDcSharedPbWriter MessagesPbWriter;
+#define MessagesPb_writer_init GrpcDcSharedPb_writer_init
+#define MessagesPb_writer_free GrpcDcSharedPb_writer_free
+#define MessagesPb_writer_reserve GrpcDcSharedPb_writer_reserve
+#define MessagesPb_writer_varint GrpcDcSharedPb_writer_varint
+#define MessagesPb_writer_tag GrpcDcSharedPb_writer_tag
+#define MessagesPb_writer_bytes_field GrpcDcSharedPb_writer_bytes_field
+#define MessagesPb_writer_string_field GrpcDcSharedPb_writer_string_field
+#define MessagesPb_writer_raw GrpcDcSharedPb_writer_raw
+#define MessagesPb_writer_fixed_u32 GrpcDcSharedPb_writer_fixed_u32
+#define MessagesPb_writer_fixed_u64 GrpcDcSharedPb_writer_fixed_u64
+#define MessagesPb_writer_fixed_i32 GrpcDcSharedPb_writer_fixed_i32
+#define MessagesPb_writer_fixed_i64 GrpcDcSharedPb_writer_fixed_i64
+#define MessagesPb_writer_fixed_f32 GrpcDcSharedPb_writer_fixed_f32
+#define MessagesPb_writer_fixed_f64 GrpcDcSharedPb_writer_fixed_f64
+#define MessagesPb_fixed_to_f32 GrpcDcSharedPb_fixed_to_f32
+#define MessagesPb_fixed_to_f64 GrpcDcSharedPb_fixed_to_f64
+#define MessagesPb_writer_to_bytes GrpcDcSharedPb_writer_to_bytes
+typedef GrpcDcSharedPbField MessagesPbField;
+typedef GrpcDcSharedPbReader MessagesPbReader;
+#define MessagesPb_reader_init GrpcDcSharedPb_reader_init
+#define MessagesPb_reader_done GrpcDcSharedPb_reader_done
+#define MessagesPb_reader_varint GrpcDcSharedPb_reader_varint
+#define MessagesPb_reader_fixed_u32 GrpcDcSharedPb_reader_fixed_u32
+#define MessagesPb_reader_fixed_u64 GrpcDcSharedPb_reader_fixed_u64
+#define MessagesPb_reader_next GrpcDcSharedPb_reader_next
 
 typedef enum PayloadType {
     PayloadType_COMPRESSABLE = 0
@@ -290,70 +267,119 @@ struct TestOrcaReport_UtilizationEntry { char * key; double value; };
 
 static inline void BoolValue_init(BoolValue *m);
 static inline MessagesPbBytes BoolValue_marshal(const BoolValue *m);
+static inline bool BoolValue_unmarshal_checked(BoolValue *m, const uint8_t *data, size_t len);
 static inline void BoolValue_unmarshal(BoolValue *m, const uint8_t *data, size_t len);
+static inline void BoolValue_clear_decoded(BoolValue *m);
 static inline void Payload_init(Payload *m);
 static inline MessagesPbBytes Payload_marshal(const Payload *m);
+static inline bool Payload_unmarshal_checked(Payload *m, const uint8_t *data, size_t len);
 static inline void Payload_unmarshal(Payload *m, const uint8_t *data, size_t len);
+static inline void Payload_clear_decoded(Payload *m);
 static inline void EchoStatus_init(EchoStatus *m);
 static inline MessagesPbBytes EchoStatus_marshal(const EchoStatus *m);
+static inline bool EchoStatus_unmarshal_checked(EchoStatus *m, const uint8_t *data, size_t len);
 static inline void EchoStatus_unmarshal(EchoStatus *m, const uint8_t *data, size_t len);
+static inline void EchoStatus_clear_decoded(EchoStatus *m);
 static inline void SimpleRequest_init(SimpleRequest *m);
 static inline MessagesPbBytes SimpleRequest_marshal(const SimpleRequest *m);
+static inline bool SimpleRequest_unmarshal_checked(SimpleRequest *m, const uint8_t *data, size_t len);
 static inline void SimpleRequest_unmarshal(SimpleRequest *m, const uint8_t *data, size_t len);
+static inline void SimpleRequest_clear_decoded(SimpleRequest *m);
 static inline void SimpleResponse_init(SimpleResponse *m);
 static inline MessagesPbBytes SimpleResponse_marshal(const SimpleResponse *m);
+static inline bool SimpleResponse_unmarshal_checked(SimpleResponse *m, const uint8_t *data, size_t len);
 static inline void SimpleResponse_unmarshal(SimpleResponse *m, const uint8_t *data, size_t len);
+static inline void SimpleResponse_clear_decoded(SimpleResponse *m);
 static inline void StreamingInputCallRequest_init(StreamingInputCallRequest *m);
 static inline MessagesPbBytes StreamingInputCallRequest_marshal(const StreamingInputCallRequest *m);
+static inline bool StreamingInputCallRequest_unmarshal_checked(StreamingInputCallRequest *m, const uint8_t *data, size_t len);
 static inline void StreamingInputCallRequest_unmarshal(StreamingInputCallRequest *m, const uint8_t *data, size_t len);
+static inline void StreamingInputCallRequest_clear_decoded(StreamingInputCallRequest *m);
 static inline void StreamingInputCallResponse_init(StreamingInputCallResponse *m);
 static inline MessagesPbBytes StreamingInputCallResponse_marshal(const StreamingInputCallResponse *m);
+static inline bool StreamingInputCallResponse_unmarshal_checked(StreamingInputCallResponse *m, const uint8_t *data, size_t len);
 static inline void StreamingInputCallResponse_unmarshal(StreamingInputCallResponse *m, const uint8_t *data, size_t len);
+static inline void StreamingInputCallResponse_clear_decoded(StreamingInputCallResponse *m);
 static inline void ResponseParameters_init(ResponseParameters *m);
 static inline MessagesPbBytes ResponseParameters_marshal(const ResponseParameters *m);
+static inline bool ResponseParameters_unmarshal_checked(ResponseParameters *m, const uint8_t *data, size_t len);
 static inline void ResponseParameters_unmarshal(ResponseParameters *m, const uint8_t *data, size_t len);
+static inline void ResponseParameters_clear_decoded(ResponseParameters *m);
 static inline void StreamingOutputCallRequest_init(StreamingOutputCallRequest *m);
 static inline MessagesPbBytes StreamingOutputCallRequest_marshal(const StreamingOutputCallRequest *m);
+static inline bool StreamingOutputCallRequest_unmarshal_checked(StreamingOutputCallRequest *m, const uint8_t *data, size_t len);
 static inline void StreamingOutputCallRequest_unmarshal(StreamingOutputCallRequest *m, const uint8_t *data, size_t len);
+static inline void StreamingOutputCallRequest_clear_decoded(StreamingOutputCallRequest *m);
 static inline void StreamingOutputCallResponse_init(StreamingOutputCallResponse *m);
 static inline MessagesPbBytes StreamingOutputCallResponse_marshal(const StreamingOutputCallResponse *m);
+static inline bool StreamingOutputCallResponse_unmarshal_checked(StreamingOutputCallResponse *m, const uint8_t *data, size_t len);
 static inline void StreamingOutputCallResponse_unmarshal(StreamingOutputCallResponse *m, const uint8_t *data, size_t len);
+static inline void StreamingOutputCallResponse_clear_decoded(StreamingOutputCallResponse *m);
 static inline void ReconnectParams_init(ReconnectParams *m);
 static inline MessagesPbBytes ReconnectParams_marshal(const ReconnectParams *m);
+static inline bool ReconnectParams_unmarshal_checked(ReconnectParams *m, const uint8_t *data, size_t len);
 static inline void ReconnectParams_unmarshal(ReconnectParams *m, const uint8_t *data, size_t len);
+static inline void ReconnectParams_clear_decoded(ReconnectParams *m);
 static inline void ReconnectInfo_init(ReconnectInfo *m);
 static inline MessagesPbBytes ReconnectInfo_marshal(const ReconnectInfo *m);
+static inline bool ReconnectInfo_unmarshal_checked(ReconnectInfo *m, const uint8_t *data, size_t len);
 static inline void ReconnectInfo_unmarshal(ReconnectInfo *m, const uint8_t *data, size_t len);
+static inline void ReconnectInfo_clear_decoded(ReconnectInfo *m);
 static inline void LoadBalancerStatsRequest_init(LoadBalancerStatsRequest *m);
 static inline MessagesPbBytes LoadBalancerStatsRequest_marshal(const LoadBalancerStatsRequest *m);
+static inline bool LoadBalancerStatsRequest_unmarshal_checked(LoadBalancerStatsRequest *m, const uint8_t *data, size_t len);
 static inline void LoadBalancerStatsRequest_unmarshal(LoadBalancerStatsRequest *m, const uint8_t *data, size_t len);
+static inline void LoadBalancerStatsRequest_clear_decoded(LoadBalancerStatsRequest *m);
 static inline void LoadBalancerStatsResponse_init(LoadBalancerStatsResponse *m);
 static inline MessagesPbBytes LoadBalancerStatsResponse_marshal(const LoadBalancerStatsResponse *m);
+static inline bool LoadBalancerStatsResponse_unmarshal_checked(LoadBalancerStatsResponse *m, const uint8_t *data, size_t len);
 static inline void LoadBalancerStatsResponse_unmarshal(LoadBalancerStatsResponse *m, const uint8_t *data, size_t len);
+static inline void LoadBalancerStatsResponse_clear_decoded(LoadBalancerStatsResponse *m);
 static inline void LoadBalancerStatsResponse_RpcsByPeer_init(LoadBalancerStatsResponse_RpcsByPeer *m);
 static inline MessagesPbBytes LoadBalancerStatsResponse_RpcsByPeer_marshal(const LoadBalancerStatsResponse_RpcsByPeer *m);
+static inline bool LoadBalancerStatsResponse_RpcsByPeer_unmarshal_checked(LoadBalancerStatsResponse_RpcsByPeer *m, const uint8_t *data, size_t len);
 static inline void LoadBalancerStatsResponse_RpcsByPeer_unmarshal(LoadBalancerStatsResponse_RpcsByPeer *m, const uint8_t *data, size_t len);
+static inline void LoadBalancerStatsResponse_RpcsByPeer_clear_decoded(LoadBalancerStatsResponse_RpcsByPeer *m);
 static inline void LoadBalancerAccumulatedStatsRequest_init(LoadBalancerAccumulatedStatsRequest *m);
 static inline MessagesPbBytes LoadBalancerAccumulatedStatsRequest_marshal(const LoadBalancerAccumulatedStatsRequest *m);
+static inline bool LoadBalancerAccumulatedStatsRequest_unmarshal_checked(LoadBalancerAccumulatedStatsRequest *m, const uint8_t *data, size_t len);
 static inline void LoadBalancerAccumulatedStatsRequest_unmarshal(LoadBalancerAccumulatedStatsRequest *m, const uint8_t *data, size_t len);
+static inline void LoadBalancerAccumulatedStatsRequest_clear_decoded(LoadBalancerAccumulatedStatsRequest *m);
 static inline void LoadBalancerAccumulatedStatsResponse_init(LoadBalancerAccumulatedStatsResponse *m);
 static inline MessagesPbBytes LoadBalancerAccumulatedStatsResponse_marshal(const LoadBalancerAccumulatedStatsResponse *m);
+static inline bool LoadBalancerAccumulatedStatsResponse_unmarshal_checked(LoadBalancerAccumulatedStatsResponse *m, const uint8_t *data, size_t len);
 static inline void LoadBalancerAccumulatedStatsResponse_unmarshal(LoadBalancerAccumulatedStatsResponse *m, const uint8_t *data, size_t len);
+static inline void LoadBalancerAccumulatedStatsResponse_clear_decoded(LoadBalancerAccumulatedStatsResponse *m);
 static inline void LoadBalancerAccumulatedStatsResponse_MethodStats_init(LoadBalancerAccumulatedStatsResponse_MethodStats *m);
 static inline MessagesPbBytes LoadBalancerAccumulatedStatsResponse_MethodStats_marshal(const LoadBalancerAccumulatedStatsResponse_MethodStats *m);
+static inline bool LoadBalancerAccumulatedStatsResponse_MethodStats_unmarshal_checked(LoadBalancerAccumulatedStatsResponse_MethodStats *m, const uint8_t *data, size_t len);
 static inline void LoadBalancerAccumulatedStatsResponse_MethodStats_unmarshal(LoadBalancerAccumulatedStatsResponse_MethodStats *m, const uint8_t *data, size_t len);
+static inline void LoadBalancerAccumulatedStatsResponse_MethodStats_clear_decoded(LoadBalancerAccumulatedStatsResponse_MethodStats *m);
 static inline void ClientConfigureRequest_init(ClientConfigureRequest *m);
 static inline MessagesPbBytes ClientConfigureRequest_marshal(const ClientConfigureRequest *m);
+static inline bool ClientConfigureRequest_unmarshal_checked(ClientConfigureRequest *m, const uint8_t *data, size_t len);
 static inline void ClientConfigureRequest_unmarshal(ClientConfigureRequest *m, const uint8_t *data, size_t len);
+static inline void ClientConfigureRequest_clear_decoded(ClientConfigureRequest *m);
 static inline void ClientConfigureRequest_Metadata_init(ClientConfigureRequest_Metadata *m);
 static inline MessagesPbBytes ClientConfigureRequest_Metadata_marshal(const ClientConfigureRequest_Metadata *m);
+static inline bool ClientConfigureRequest_Metadata_unmarshal_checked(ClientConfigureRequest_Metadata *m, const uint8_t *data, size_t len);
 static inline void ClientConfigureRequest_Metadata_unmarshal(ClientConfigureRequest_Metadata *m, const uint8_t *data, size_t len);
+static inline void ClientConfigureRequest_Metadata_clear_decoded(ClientConfigureRequest_Metadata *m);
 static inline void ClientConfigureResponse_init(ClientConfigureResponse *m);
 static inline MessagesPbBytes ClientConfigureResponse_marshal(const ClientConfigureResponse *m);
+static inline bool ClientConfigureResponse_unmarshal_checked(ClientConfigureResponse *m, const uint8_t *data, size_t len);
 static inline void ClientConfigureResponse_unmarshal(ClientConfigureResponse *m, const uint8_t *data, size_t len);
+static inline void ClientConfigureResponse_clear_decoded(ClientConfigureResponse *m);
 static inline void TestOrcaReport_init(TestOrcaReport *m);
 static inline MessagesPbBytes TestOrcaReport_marshal(const TestOrcaReport *m);
+static inline bool TestOrcaReport_unmarshal_checked(TestOrcaReport *m, const uint8_t *data, size_t len);
 static inline void TestOrcaReport_unmarshal(TestOrcaReport *m, const uint8_t *data, size_t len);
+static inline void TestOrcaReport_clear_decoded(TestOrcaReport *m);
+
+static inline void clear_LoadBalancerStatsResponse_RpcsByPeerEntry(LoadBalancerStatsResponse_RpcsByPeerEntry *m) {
+    (void)m;
+    free(m->key);
+}
 
 static inline MessagesPbBytes encode_LoadBalancerStatsResponse_RpcsByPeerEntry(char * key, int32_t value) {
     MessagesPbWriter w; MessagesPb_writer_init(&w);
@@ -362,20 +388,38 @@ static inline MessagesPbBytes encode_LoadBalancerStatsResponse_RpcsByPeerEntry(c
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline LoadBalancerStatsResponse_RpcsByPeerEntry decode_LoadBalancerStatsResponse_RpcsByPeerEntry(const uint8_t *data, size_t len) {
+static inline LoadBalancerStatsResponse_RpcsByPeerEntry decode_LoadBalancerStatsResponse_RpcsByPeerEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     LoadBalancerStatsResponse_RpcsByPeerEntry result; memset(&result, 0, sizeof(result));
-    result.key = "";
+    result.key = NULL;
     result.value = 0;
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len); break;
-            case 2: result.value = ((int32_t)(uint32_t)field.varint_value); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 10:
+                free(result.key);
+                result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
+                break;
+            case 16:
+                result.value = ((int32_t)(uint32_t)field.varint_value);
+                break;
             default: break;
         }
     }
+    if (!result.key) result.key = MessagesPb_strdup_bytes(NULL, 0);
+    *failed = r.failed;
     return result;
+}
+
+static inline LoadBalancerStatsResponse_RpcsByPeerEntry decode_LoadBalancerStatsResponse_RpcsByPeerEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_LoadBalancerStatsResponse_RpcsByPeerEntry_checked(data, len, &failed);
+}
+
+static inline void clear_LoadBalancerStatsResponse_RpcsByMethodEntry(LoadBalancerStatsResponse_RpcsByMethodEntry *m) {
+    (void)m;
+    free(m->key);
+    LoadBalancerStatsResponse_RpcsByPeer_clear_decoded(&m->value);
 }
 
 static inline MessagesPbBytes encode_LoadBalancerStatsResponse_RpcsByMethodEntry(char * key, LoadBalancerStatsResponse_RpcsByPeer value) {
@@ -385,20 +429,37 @@ static inline MessagesPbBytes encode_LoadBalancerStatsResponse_RpcsByMethodEntry
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline LoadBalancerStatsResponse_RpcsByMethodEntry decode_LoadBalancerStatsResponse_RpcsByMethodEntry(const uint8_t *data, size_t len) {
+static inline LoadBalancerStatsResponse_RpcsByMethodEntry decode_LoadBalancerStatsResponse_RpcsByMethodEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     LoadBalancerStatsResponse_RpcsByMethodEntry result; memset(&result, 0, sizeof(result));
-    result.key = "";
+    result.key = NULL;
     /* result.value zero-initialized */
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len); break;
-            case 2: LoadBalancerStatsResponse_RpcsByPeer_unmarshal(&result.value, field.bytes_value.data, field.bytes_value.len); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 10:
+                free(result.key);
+                result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
+                break;
+            case 18:
+                LoadBalancerStatsResponse_RpcsByPeer_clear_decoded(&result.value); if (!LoadBalancerStatsResponse_RpcsByPeer_unmarshal_checked(&result.value, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
+                break;
             default: break;
         }
     }
+    if (!result.key) result.key = MessagesPb_strdup_bytes(NULL, 0);
+    *failed = r.failed;
     return result;
+}
+
+static inline LoadBalancerStatsResponse_RpcsByMethodEntry decode_LoadBalancerStatsResponse_RpcsByMethodEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_LoadBalancerStatsResponse_RpcsByMethodEntry_checked(data, len, &failed);
+}
+
+static inline void clear_LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry(LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry *m) {
+    (void)m;
+    free(m->key);
 }
 
 static inline MessagesPbBytes encode_LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry(char * key, int32_t value) {
@@ -408,20 +469,37 @@ static inline MessagesPbBytes encode_LoadBalancerStatsResponse_RpcsByPeer_RpcsBy
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry decode_LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry(const uint8_t *data, size_t len) {
+static inline LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry decode_LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry result; memset(&result, 0, sizeof(result));
-    result.key = "";
+    result.key = NULL;
     result.value = 0;
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len); break;
-            case 2: result.value = ((int32_t)(uint32_t)field.varint_value); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 10:
+                free(result.key);
+                result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
+                break;
+            case 16:
+                result.value = ((int32_t)(uint32_t)field.varint_value);
+                break;
             default: break;
         }
     }
+    if (!result.key) result.key = MessagesPb_strdup_bytes(NULL, 0);
+    *failed = r.failed;
     return result;
+}
+
+static inline LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry decode_LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry_checked(data, len, &failed);
+}
+
+static inline void clear_LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry(LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry *m) {
+    (void)m;
+    free(m->key);
 }
 
 static inline MessagesPbBytes encode_LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry(char * key, int32_t value) {
@@ -431,20 +509,37 @@ static inline MessagesPbBytes encode_LoadBalancerAccumulatedStatsResponse_NumRpc
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry decode_LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry(const uint8_t *data, size_t len) {
+static inline LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry decode_LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry result; memset(&result, 0, sizeof(result));
-    result.key = "";
+    result.key = NULL;
     result.value = 0;
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len); break;
-            case 2: result.value = ((int32_t)(uint32_t)field.varint_value); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 10:
+                free(result.key);
+                result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
+                break;
+            case 16:
+                result.value = ((int32_t)(uint32_t)field.varint_value);
+                break;
             default: break;
         }
     }
+    if (!result.key) result.key = MessagesPb_strdup_bytes(NULL, 0);
+    *failed = r.failed;
     return result;
+}
+
+static inline LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry decode_LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry_checked(data, len, &failed);
+}
+
+static inline void clear_LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry(LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry *m) {
+    (void)m;
+    free(m->key);
 }
 
 static inline MessagesPbBytes encode_LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry(char * key, int32_t value) {
@@ -454,20 +549,37 @@ static inline MessagesPbBytes encode_LoadBalancerAccumulatedStatsResponse_NumRpc
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry decode_LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry(const uint8_t *data, size_t len) {
+static inline LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry decode_LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry result; memset(&result, 0, sizeof(result));
-    result.key = "";
+    result.key = NULL;
     result.value = 0;
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len); break;
-            case 2: result.value = ((int32_t)(uint32_t)field.varint_value); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 10:
+                free(result.key);
+                result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
+                break;
+            case 16:
+                result.value = ((int32_t)(uint32_t)field.varint_value);
+                break;
             default: break;
         }
     }
+    if (!result.key) result.key = MessagesPb_strdup_bytes(NULL, 0);
+    *failed = r.failed;
     return result;
+}
+
+static inline LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry decode_LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry_checked(data, len, &failed);
+}
+
+static inline void clear_LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry(LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry *m) {
+    (void)m;
+    free(m->key);
 }
 
 static inline MessagesPbBytes encode_LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry(char * key, int32_t value) {
@@ -477,20 +589,38 @@ static inline MessagesPbBytes encode_LoadBalancerAccumulatedStatsResponse_NumRpc
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry decode_LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry(const uint8_t *data, size_t len) {
+static inline LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry decode_LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry result; memset(&result, 0, sizeof(result));
-    result.key = "";
+    result.key = NULL;
     result.value = 0;
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len); break;
-            case 2: result.value = ((int32_t)(uint32_t)field.varint_value); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 10:
+                free(result.key);
+                result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
+                break;
+            case 16:
+                result.value = ((int32_t)(uint32_t)field.varint_value);
+                break;
             default: break;
         }
     }
+    if (!result.key) result.key = MessagesPb_strdup_bytes(NULL, 0);
+    *failed = r.failed;
     return result;
+}
+
+static inline LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry decode_LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry_checked(data, len, &failed);
+}
+
+static inline void clear_LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry(LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry *m) {
+    (void)m;
+    free(m->key);
+    LoadBalancerAccumulatedStatsResponse_MethodStats_clear_decoded(&m->value);
 }
 
 static inline MessagesPbBytes encode_LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry(char * key, LoadBalancerAccumulatedStatsResponse_MethodStats value) {
@@ -500,20 +630,36 @@ static inline MessagesPbBytes encode_LoadBalancerAccumulatedStatsResponse_StatsP
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry decode_LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry(const uint8_t *data, size_t len) {
+static inline LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry decode_LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry result; memset(&result, 0, sizeof(result));
-    result.key = "";
+    result.key = NULL;
     /* result.value zero-initialized */
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len); break;
-            case 2: LoadBalancerAccumulatedStatsResponse_MethodStats_unmarshal(&result.value, field.bytes_value.data, field.bytes_value.len); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 10:
+                free(result.key);
+                result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
+                break;
+            case 18:
+                LoadBalancerAccumulatedStatsResponse_MethodStats_clear_decoded(&result.value); if (!LoadBalancerAccumulatedStatsResponse_MethodStats_unmarshal_checked(&result.value, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
+                break;
             default: break;
         }
     }
+    if (!result.key) result.key = MessagesPb_strdup_bytes(NULL, 0);
+    *failed = r.failed;
     return result;
+}
+
+static inline LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry decode_LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry_checked(data, len, &failed);
+}
+
+static inline void clear_LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry(LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry *m) {
+    (void)m;
 }
 
 static inline MessagesPbBytes encode_LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry(int32_t key, int32_t value) {
@@ -523,20 +669,35 @@ static inline MessagesPbBytes encode_LoadBalancerAccumulatedStatsResponse_Method
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry decode_LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry(const uint8_t *data, size_t len) {
+static inline LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry decode_LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry result; memset(&result, 0, sizeof(result));
     result.key = 0;
     result.value = 0;
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = ((int32_t)(uint32_t)field.varint_value); break;
-            case 2: result.value = ((int32_t)(uint32_t)field.varint_value); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 8:
+                result.key = ((int32_t)(uint32_t)field.varint_value);
+                break;
+            case 16:
+                result.value = ((int32_t)(uint32_t)field.varint_value);
+                break;
             default: break;
         }
     }
+    *failed = r.failed;
     return result;
+}
+
+static inline LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry decode_LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry_checked(data, len, &failed);
+}
+
+static inline void clear_TestOrcaReport_RequestCostEntry(TestOrcaReport_RequestCostEntry *m) {
+    (void)m;
+    free(m->key);
 }
 
 static inline MessagesPbBytes encode_TestOrcaReport_RequestCostEntry(char * key, double value) {
@@ -546,20 +707,37 @@ static inline MessagesPbBytes encode_TestOrcaReport_RequestCostEntry(char * key,
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline TestOrcaReport_RequestCostEntry decode_TestOrcaReport_RequestCostEntry(const uint8_t *data, size_t len) {
+static inline TestOrcaReport_RequestCostEntry decode_TestOrcaReport_RequestCostEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     TestOrcaReport_RequestCostEntry result; memset(&result, 0, sizeof(result));
-    result.key = "";
+    result.key = NULL;
     result.value = 0;
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len); break;
-            case 2: result.value = MessagesPb_fixed_to_f64(field.fixed_value); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 10:
+                free(result.key);
+                result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
+                break;
+            case 17:
+                result.value = MessagesPb_fixed_to_f64(field.fixed_value);
+                break;
             default: break;
         }
     }
+    if (!result.key) result.key = MessagesPb_strdup_bytes(NULL, 0);
+    *failed = r.failed;
     return result;
+}
+
+static inline TestOrcaReport_RequestCostEntry decode_TestOrcaReport_RequestCostEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_TestOrcaReport_RequestCostEntry_checked(data, len, &failed);
+}
+
+static inline void clear_TestOrcaReport_UtilizationEntry(TestOrcaReport_UtilizationEntry *m) {
+    (void)m;
+    free(m->key);
 }
 
 static inline MessagesPbBytes encode_TestOrcaReport_UtilizationEntry(char * key, double value) {
@@ -569,20 +747,32 @@ static inline MessagesPbBytes encode_TestOrcaReport_UtilizationEntry(char * key,
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline TestOrcaReport_UtilizationEntry decode_TestOrcaReport_UtilizationEntry(const uint8_t *data, size_t len) {
+static inline TestOrcaReport_UtilizationEntry decode_TestOrcaReport_UtilizationEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     TestOrcaReport_UtilizationEntry result; memset(&result, 0, sizeof(result));
-    result.key = "";
+    result.key = NULL;
     result.value = 0;
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len); break;
-            case 2: result.value = MessagesPb_fixed_to_f64(field.fixed_value); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 10:
+                free(result.key);
+                result.key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
+                break;
+            case 17:
+                result.value = MessagesPb_fixed_to_f64(field.fixed_value);
+                break;
             default: break;
         }
     }
+    if (!result.key) result.key = MessagesPb_strdup_bytes(NULL, 0);
+    *failed = r.failed;
     return result;
+}
+
+static inline TestOrcaReport_UtilizationEntry decode_TestOrcaReport_UtilizationEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_TestOrcaReport_UtilizationEntry_checked(data, len, &failed);
 }
 
 static inline void BoolValue_init(BoolValue *m) {
@@ -596,25 +786,34 @@ static inline MessagesPbBytes BoolValue_marshal(const BoolValue *m) {
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void BoolValue_unmarshal(BoolValue *m, const uint8_t *data, size_t len) {
+static inline bool BoolValue_unmarshal_checked(BoolValue *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->value = (field.varint_value != 0);
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { BoolValue_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void BoolValue_unmarshal(BoolValue *m, const uint8_t *data, size_t len) {
+    (void)BoolValue_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void BoolValue_clear_decoded(BoolValue *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void Payload_init(Payload *m) {
@@ -630,31 +829,42 @@ static inline MessagesPbBytes Payload_marshal(const Payload *m) {
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void Payload_unmarshal(Payload *m, const uint8_t *data, size_t len) {
+static inline bool Payload_unmarshal_checked(Payload *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->type = PayloadType_COMPRESSABLE;
     m->body = MessagesPb_bytes_empty();
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->type = ((PayloadType)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->body.data);
                     m->body = MessagesPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { Payload_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void Payload_unmarshal(Payload *m, const uint8_t *data, size_t len) {
+    (void)Payload_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Payload_clear_decoded(Payload *m) {
+    if (!m) return;
+    free(m->body.data);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void EchoStatus_init(EchoStatus *m) {
@@ -670,30 +880,42 @@ static inline MessagesPbBytes EchoStatus_marshal(const EchoStatus *m) {
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void EchoStatus_unmarshal(EchoStatus *m, const uint8_t *data, size_t len) {
+static inline bool EchoStatus_unmarshal_checked(EchoStatus *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->message = "";
+    m->message = NULL;
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->message);
                     m->message = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { EchoStatus_clear_decoded(m); return false; }
+    if (!m->message) m->message = MessagesPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void EchoStatus_unmarshal(EchoStatus *m, const uint8_t *data, size_t len) {
+    (void)EchoStatus_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void EchoStatus_clear_decoded(EchoStatus *m) {
+    if (!m) return;
+    free(m->message);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void SimpleRequest_init(SimpleRequest *m) {
@@ -718,71 +940,90 @@ static inline MessagesPbBytes SimpleRequest_marshal(const SimpleRequest *m) {
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void SimpleRequest_unmarshal(SimpleRequest *m, const uint8_t *data, size_t len) {
+static inline bool SimpleRequest_unmarshal_checked(SimpleRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->response_type = PayloadType_COMPRESSABLE;
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->response_type = ((PayloadType)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->response_size = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    if (m->payload) { Payload_clear_decoded(m->payload); free(m->payload); }
                     m->payload = (Payload *)calloc(1, sizeof(Payload));
-                    Payload_unmarshal(m->payload, field.bytes_value.data, field.bytes_value.len);
+                    if (!Payload_unmarshal_checked(m->payload, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->fill_username = (field.varint_value != 0);
                     break;
                 }
-                case 5: {
+                case 40: {
                     m->fill_oauth_scope = (field.varint_value != 0);
                     break;
                 }
-                case 6: {
+                case 50: {
+                    if (m->response_compressed) { BoolValue_clear_decoded(m->response_compressed); free(m->response_compressed); }
                     m->response_compressed = (BoolValue *)calloc(1, sizeof(BoolValue));
-                    BoolValue_unmarshal(m->response_compressed, field.bytes_value.data, field.bytes_value.len);
+                    if (!BoolValue_unmarshal_checked(m->response_compressed, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 7: {
+                case 58: {
+                    if (m->response_status) { EchoStatus_clear_decoded(m->response_status); free(m->response_status); }
                     m->response_status = (EchoStatus *)calloc(1, sizeof(EchoStatus));
-                    EchoStatus_unmarshal(m->response_status, field.bytes_value.data, field.bytes_value.len);
+                    if (!EchoStatus_unmarshal_checked(m->response_status, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 8: {
+                case 66: {
+                    if (m->expect_compressed) { BoolValue_clear_decoded(m->expect_compressed); free(m->expect_compressed); }
                     m->expect_compressed = (BoolValue *)calloc(1, sizeof(BoolValue));
-                    BoolValue_unmarshal(m->expect_compressed, field.bytes_value.data, field.bytes_value.len);
+                    if (!BoolValue_unmarshal_checked(m->expect_compressed, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 9: {
+                case 72: {
                     m->fill_server_id = (field.varint_value != 0);
                     break;
                 }
-                case 10: {
+                case 80: {
                     m->fill_grpclb_route_type = (field.varint_value != 0);
                     break;
                 }
-                case 11: {
+                case 90: {
+                    if (m->orca_per_query_report) { TestOrcaReport_clear_decoded(m->orca_per_query_report); free(m->orca_per_query_report); }
                     m->orca_per_query_report = (TestOrcaReport *)calloc(1, sizeof(TestOrcaReport));
-                    TestOrcaReport_unmarshal(m->orca_per_query_report, field.bytes_value.data, field.bytes_value.len);
+                    if (!TestOrcaReport_unmarshal_checked(m->orca_per_query_report, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { SimpleRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void SimpleRequest_unmarshal(SimpleRequest *m, const uint8_t *data, size_t len) {
+    (void)SimpleRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void SimpleRequest_clear_decoded(SimpleRequest *m) {
+    if (!m) return;
+    if (m->payload) { Payload_clear_decoded(m->payload); free(m->payload); }
+    if (m->response_compressed) { BoolValue_clear_decoded(m->response_compressed); free(m->response_compressed); }
+    if (m->response_status) { EchoStatus_clear_decoded(m->response_status); free(m->response_status); }
+    if (m->expect_compressed) { BoolValue_clear_decoded(m->expect_compressed); free(m->expect_compressed); }
+    if (m->orca_per_query_report) { TestOrcaReport_clear_decoded(m->orca_per_query_report); free(m->orca_per_query_report); }
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void SimpleResponse_init(SimpleResponse *m) {
@@ -806,51 +1047,74 @@ static inline MessagesPbBytes SimpleResponse_marshal(const SimpleResponse *m) {
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void SimpleResponse_unmarshal(SimpleResponse *m, const uint8_t *data, size_t len) {
+static inline bool SimpleResponse_unmarshal_checked(SimpleResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->username = "";
-    m->oauth_scope = "";
-    m->server_id = "";
+    m->username = NULL;
+    m->oauth_scope = NULL;
+    m->server_id = NULL;
     m->grpclb_route_type = GrpclbRouteType_GRPCLB_ROUTE_TYPE_UNKNOWN;
-    m->hostname = "";
+    m->hostname = NULL;
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    if (m->payload) { Payload_clear_decoded(m->payload); free(m->payload); }
                     m->payload = (Payload *)calloc(1, sizeof(Payload));
-                    Payload_unmarshal(m->payload, field.bytes_value.data, field.bytes_value.len);
+                    if (!Payload_unmarshal_checked(m->payload, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->username);
                     m->username = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->oauth_scope);
                     m->oauth_scope = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 4: {
+                case 34: {
+                    free(m->server_id);
                     m->server_id = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 5: {
+                case 40: {
                     m->grpclb_route_type = ((GrpclbRouteType)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 6: {
+                case 50: {
+                    free(m->hostname);
                     m->hostname = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { SimpleResponse_clear_decoded(m); return false; }
+    if (!m->username) m->username = MessagesPb_strdup_bytes(NULL, 0);
+    if (!m->oauth_scope) m->oauth_scope = MessagesPb_strdup_bytes(NULL, 0);
+    if (!m->server_id) m->server_id = MessagesPb_strdup_bytes(NULL, 0);
+    if (!m->hostname) m->hostname = MessagesPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void SimpleResponse_unmarshal(SimpleResponse *m, const uint8_t *data, size_t len) {
+    (void)SimpleResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void SimpleResponse_clear_decoded(SimpleResponse *m) {
+    if (!m) return;
+    if (m->payload) { Payload_clear_decoded(m->payload); free(m->payload); }
+    free(m->username);
+    free(m->oauth_scope);
+    free(m->server_id);
+    free(m->hostname);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void StreamingInputCallRequest_init(StreamingInputCallRequest *m) {
@@ -865,31 +1129,44 @@ static inline MessagesPbBytes StreamingInputCallRequest_marshal(const StreamingI
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void StreamingInputCallRequest_unmarshal(StreamingInputCallRequest *m, const uint8_t *data, size_t len) {
+static inline bool StreamingInputCallRequest_unmarshal_checked(StreamingInputCallRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    if (m->payload) { Payload_clear_decoded(m->payload); free(m->payload); }
                     m->payload = (Payload *)calloc(1, sizeof(Payload));
-                    Payload_unmarshal(m->payload, field.bytes_value.data, field.bytes_value.len);
+                    if (!Payload_unmarshal_checked(m->payload, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 2: {
+                case 18: {
+                    if (m->expect_compressed) { BoolValue_clear_decoded(m->expect_compressed); free(m->expect_compressed); }
                     m->expect_compressed = (BoolValue *)calloc(1, sizeof(BoolValue));
-                    BoolValue_unmarshal(m->expect_compressed, field.bytes_value.data, field.bytes_value.len);
+                    if (!BoolValue_unmarshal_checked(m->expect_compressed, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { StreamingInputCallRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void StreamingInputCallRequest_unmarshal(StreamingInputCallRequest *m, const uint8_t *data, size_t len) {
+    (void)StreamingInputCallRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void StreamingInputCallRequest_clear_decoded(StreamingInputCallRequest *m) {
+    if (!m) return;
+    if (m->payload) { Payload_clear_decoded(m->payload); free(m->payload); }
+    if (m->expect_compressed) { BoolValue_clear_decoded(m->expect_compressed); free(m->expect_compressed); }
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void StreamingInputCallResponse_init(StreamingInputCallResponse *m) {
@@ -903,25 +1180,34 @@ static inline MessagesPbBytes StreamingInputCallResponse_marshal(const Streaming
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void StreamingInputCallResponse_unmarshal(StreamingInputCallResponse *m, const uint8_t *data, size_t len) {
+static inline bool StreamingInputCallResponse_unmarshal_checked(StreamingInputCallResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->aggregated_payload_size = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { StreamingInputCallResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void StreamingInputCallResponse_unmarshal(StreamingInputCallResponse *m, const uint8_t *data, size_t len) {
+    (void)StreamingInputCallResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void StreamingInputCallResponse_clear_decoded(StreamingInputCallResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ResponseParameters_init(ResponseParameters *m) {
@@ -937,34 +1223,45 @@ static inline MessagesPbBytes ResponseParameters_marshal(const ResponseParameter
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void ResponseParameters_unmarshal(ResponseParameters *m, const uint8_t *data, size_t len) {
+static inline bool ResponseParameters_unmarshal_checked(ResponseParameters *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->size = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->interval_us = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    if (m->compressed) { BoolValue_clear_decoded(m->compressed); free(m->compressed); }
                     m->compressed = (BoolValue *)calloc(1, sizeof(BoolValue));
-                    BoolValue_unmarshal(m->compressed, field.bytes_value.data, field.bytes_value.len);
+                    if (!BoolValue_unmarshal_checked(m->compressed, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { ResponseParameters_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ResponseParameters_unmarshal(ResponseParameters *m, const uint8_t *data, size_t len) {
+    (void)ResponseParameters_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ResponseParameters_clear_decoded(ResponseParameters *m) {
+    if (!m) return;
+    if (m->compressed) { BoolValue_clear_decoded(m->compressed); free(m->compressed); }
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void StreamingOutputCallRequest_init(StreamingOutputCallRequest *m) {
@@ -983,48 +1280,67 @@ static inline MessagesPbBytes StreamingOutputCallRequest_marshal(const Streaming
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void StreamingOutputCallRequest_unmarshal(StreamingOutputCallRequest *m, const uint8_t *data, size_t len) {
+static inline bool StreamingOutputCallRequest_unmarshal_checked(StreamingOutputCallRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->response_type = PayloadType_COMPRESSABLE;
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->response_type = ((PayloadType)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 2: {
+                case 18: {
                     ResponseParameters item; memset(&item, 0, sizeof(item));
-                    ResponseParameters_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!ResponseParameters_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->response_parameters = (ResponseParameters *)realloc(m->response_parameters, sizeof(ResponseParameters) * (m->response_parameters_count + 1));
                     m->response_parameters[m->response_parameters_count++] = item;
                     break;
                 }
-                case 3: {
+                case 26: {
+                    if (m->payload) { Payload_clear_decoded(m->payload); free(m->payload); }
                     m->payload = (Payload *)calloc(1, sizeof(Payload));
-                    Payload_unmarshal(m->payload, field.bytes_value.data, field.bytes_value.len);
+                    if (!Payload_unmarshal_checked(m->payload, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 7: {
+                case 58: {
+                    if (m->response_status) { EchoStatus_clear_decoded(m->response_status); free(m->response_status); }
                     m->response_status = (EchoStatus *)calloc(1, sizeof(EchoStatus));
-                    EchoStatus_unmarshal(m->response_status, field.bytes_value.data, field.bytes_value.len);
+                    if (!EchoStatus_unmarshal_checked(m->response_status, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 8: {
+                case 66: {
+                    if (m->orca_oob_report) { TestOrcaReport_clear_decoded(m->orca_oob_report); free(m->orca_oob_report); }
                     m->orca_oob_report = (TestOrcaReport *)calloc(1, sizeof(TestOrcaReport));
-                    TestOrcaReport_unmarshal(m->orca_oob_report, field.bytes_value.data, field.bytes_value.len);
+                    if (!TestOrcaReport_unmarshal_checked(m->orca_oob_report, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { StreamingOutputCallRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void StreamingOutputCallRequest_unmarshal(StreamingOutputCallRequest *m, const uint8_t *data, size_t len) {
+    (void)StreamingOutputCallRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void StreamingOutputCallRequest_clear_decoded(StreamingOutputCallRequest *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->response_parameters_count; i++) {
+        ResponseParameters_clear_decoded(&m->response_parameters[i]);
+    }
+    free(m->response_parameters);
+    if (m->payload) { Payload_clear_decoded(m->payload); free(m->payload); }
+    if (m->response_status) { EchoStatus_clear_decoded(m->response_status); free(m->response_status); }
+    if (m->orca_oob_report) { TestOrcaReport_clear_decoded(m->orca_oob_report); free(m->orca_oob_report); }
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void StreamingOutputCallResponse_init(StreamingOutputCallResponse *m) {
@@ -1038,26 +1354,37 @@ static inline MessagesPbBytes StreamingOutputCallResponse_marshal(const Streamin
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void StreamingOutputCallResponse_unmarshal(StreamingOutputCallResponse *m, const uint8_t *data, size_t len) {
+static inline bool StreamingOutputCallResponse_unmarshal_checked(StreamingOutputCallResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    if (m->payload) { Payload_clear_decoded(m->payload); free(m->payload); }
                     m->payload = (Payload *)calloc(1, sizeof(Payload));
-                    Payload_unmarshal(m->payload, field.bytes_value.data, field.bytes_value.len);
+                    if (!Payload_unmarshal_checked(m->payload, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { StreamingOutputCallResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void StreamingOutputCallResponse_unmarshal(StreamingOutputCallResponse *m, const uint8_t *data, size_t len) {
+    (void)StreamingOutputCallResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void StreamingOutputCallResponse_clear_decoded(StreamingOutputCallResponse *m) {
+    if (!m) return;
+    if (m->payload) { Payload_clear_decoded(m->payload); free(m->payload); }
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ReconnectParams_init(ReconnectParams *m) {
@@ -1071,25 +1398,34 @@ static inline MessagesPbBytes ReconnectParams_marshal(const ReconnectParams *m) 
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void ReconnectParams_unmarshal(ReconnectParams *m, const uint8_t *data, size_t len) {
+static inline bool ReconnectParams_unmarshal_checked(ReconnectParams *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->max_reconnect_backoff_ms = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { ReconnectParams_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ReconnectParams_unmarshal(ReconnectParams *m, const uint8_t *data, size_t len) {
+    (void)ReconnectParams_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ReconnectParams_clear_decoded(ReconnectParams *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ReconnectInfo_init(ReconnectInfo *m) {
@@ -1108,17 +1444,18 @@ static inline MessagesPbBytes ReconnectInfo_marshal(const ReconnectInfo *m) {
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void ReconnectInfo_unmarshal(ReconnectInfo *m, const uint8_t *data, size_t len) {
+static inline bool ReconnectInfo_unmarshal_checked(ReconnectInfo *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->passed = (field.varint_value != 0);
                     break;
                 }
-                case 2: {
+                case 16: case 18: {
                     if (field.wire == 2) {
                         MessagesPbReader sub; MessagesPb_reader_init(&sub, field.bytes_value.data, field.bytes_value.len);
                         while (!MessagesPb_reader_done(&sub)) {
@@ -1126,21 +1463,31 @@ static inline void ReconnectInfo_unmarshal(ReconnectInfo *m, const uint8_t *data
                             m->backoff_ms = (int32_t *)realloc(m->backoff_ms, sizeof(int32_t) * (m->backoff_ms_count + 1));
                             m->backoff_ms[m->backoff_ms_count++] = ((int32_t)(uint32_t)raw);
                         }
+                        if (sub.failed) r.failed = true;
                     } else {
                         m->backoff_ms = (int32_t *)realloc(m->backoff_ms, sizeof(int32_t) * (m->backoff_ms_count + 1));
                         m->backoff_ms[m->backoff_ms_count++] = ((int32_t)(uint32_t)field.varint_value);
                     }
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { ReconnectInfo_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ReconnectInfo_unmarshal(ReconnectInfo *m, const uint8_t *data, size_t len) {
+    (void)ReconnectInfo_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ReconnectInfo_clear_decoded(ReconnectInfo *m) {
+    if (!m) return;
+    free(m->backoff_ms);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void LoadBalancerStatsRequest_init(LoadBalancerStatsRequest *m) {
@@ -1155,29 +1502,38 @@ static inline MessagesPbBytes LoadBalancerStatsRequest_marshal(const LoadBalance
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void LoadBalancerStatsRequest_unmarshal(LoadBalancerStatsRequest *m, const uint8_t *data, size_t len) {
+static inline bool LoadBalancerStatsRequest_unmarshal_checked(LoadBalancerStatsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->num_rpcs = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->timeout_sec = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { LoadBalancerStatsRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void LoadBalancerStatsRequest_unmarshal(LoadBalancerStatsRequest *m, const uint8_t *data, size_t len) {
+    (void)LoadBalancerStatsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void LoadBalancerStatsRequest_clear_decoded(LoadBalancerStatsRequest *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void LoadBalancerStatsResponse_init(LoadBalancerStatsResponse *m) {
@@ -1193,37 +1549,50 @@ static inline MessagesPbBytes LoadBalancerStatsResponse_marshal(const LoadBalanc
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void LoadBalancerStatsResponse_unmarshal(LoadBalancerStatsResponse *m, const uint8_t *data, size_t len) {
+static inline bool LoadBalancerStatsResponse_unmarshal_checked(LoadBalancerStatsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
-                    LoadBalancerStatsResponse_RpcsByPeerEntry kv = decode_LoadBalancerStatsResponse_RpcsByPeerEntry(field.bytes_value.data, field.bytes_value.len);
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    LoadBalancerStatsResponse_RpcsByPeerEntry kv = decode_LoadBalancerStatsResponse_RpcsByPeerEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->rpcs_by_peer = (LoadBalancerStatsResponse_RpcsByPeerEntry *)realloc(m->rpcs_by_peer, sizeof(LoadBalancerStatsResponse_RpcsByPeerEntry) * (m->rpcs_by_peer_count + 1));
                     m->rpcs_by_peer[m->rpcs_by_peer_count++] = kv;
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->num_failures = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
-                    LoadBalancerStatsResponse_RpcsByMethodEntry kv = decode_LoadBalancerStatsResponse_RpcsByMethodEntry(field.bytes_value.data, field.bytes_value.len);
+                case 26: {
+                    LoadBalancerStatsResponse_RpcsByMethodEntry kv = decode_LoadBalancerStatsResponse_RpcsByMethodEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->rpcs_by_method = (LoadBalancerStatsResponse_RpcsByMethodEntry *)realloc(m->rpcs_by_method, sizeof(LoadBalancerStatsResponse_RpcsByMethodEntry) * (m->rpcs_by_method_count + 1));
                     m->rpcs_by_method[m->rpcs_by_method_count++] = kv;
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { LoadBalancerStatsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void LoadBalancerStatsResponse_unmarshal(LoadBalancerStatsResponse *m, const uint8_t *data, size_t len) {
+    (void)LoadBalancerStatsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void LoadBalancerStatsResponse_clear_decoded(LoadBalancerStatsResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->rpcs_by_peer_count; i++) clear_LoadBalancerStatsResponse_RpcsByPeerEntry(&m->rpcs_by_peer[i]);
+    free(m->rpcs_by_peer);
+    for (size_t i = 0; i < m->rpcs_by_method_count; i++) clear_LoadBalancerStatsResponse_RpcsByMethodEntry(&m->rpcs_by_method[i]);
+    free(m->rpcs_by_method);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void LoadBalancerStatsResponse_RpcsByPeer_init(LoadBalancerStatsResponse_RpcsByPeer *m) {
@@ -1237,27 +1606,38 @@ static inline MessagesPbBytes LoadBalancerStatsResponse_RpcsByPeer_marshal(const
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void LoadBalancerStatsResponse_RpcsByPeer_unmarshal(LoadBalancerStatsResponse_RpcsByPeer *m, const uint8_t *data, size_t len) {
+static inline bool LoadBalancerStatsResponse_RpcsByPeer_unmarshal_checked(LoadBalancerStatsResponse_RpcsByPeer *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
-                    LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry kv = decode_LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry(field.bytes_value.data, field.bytes_value.len);
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry kv = decode_LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->rpcs_by_peer = (LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry *)realloc(m->rpcs_by_peer, sizeof(LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry) * (m->rpcs_by_peer_count + 1));
                     m->rpcs_by_peer[m->rpcs_by_peer_count++] = kv;
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { LoadBalancerStatsResponse_RpcsByPeer_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void LoadBalancerStatsResponse_RpcsByPeer_unmarshal(LoadBalancerStatsResponse_RpcsByPeer *m, const uint8_t *data, size_t len) {
+    (void)LoadBalancerStatsResponse_RpcsByPeer_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void LoadBalancerStatsResponse_RpcsByPeer_clear_decoded(LoadBalancerStatsResponse_RpcsByPeer *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->rpcs_by_peer_count; i++) clear_LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry(&m->rpcs_by_peer[i]);
+    free(m->rpcs_by_peer);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void LoadBalancerAccumulatedStatsRequest_init(LoadBalancerAccumulatedStatsRequest *m) {
@@ -1270,21 +1650,30 @@ static inline MessagesPbBytes LoadBalancerAccumulatedStatsRequest_marshal(const 
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void LoadBalancerAccumulatedStatsRequest_unmarshal(LoadBalancerAccumulatedStatsRequest *m, const uint8_t *data, size_t len) {
+static inline bool LoadBalancerAccumulatedStatsRequest_unmarshal_checked(LoadBalancerAccumulatedStatsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { LoadBalancerAccumulatedStatsRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void LoadBalancerAccumulatedStatsRequest_unmarshal(LoadBalancerAccumulatedStatsRequest *m, const uint8_t *data, size_t len) {
+    (void)LoadBalancerAccumulatedStatsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void LoadBalancerAccumulatedStatsRequest_clear_decoded(LoadBalancerAccumulatedStatsRequest *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void LoadBalancerAccumulatedStatsResponse_init(LoadBalancerAccumulatedStatsResponse *m) {
@@ -1301,45 +1690,62 @@ static inline MessagesPbBytes LoadBalancerAccumulatedStatsResponse_marshal(const
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void LoadBalancerAccumulatedStatsResponse_unmarshal(LoadBalancerAccumulatedStatsResponse *m, const uint8_t *data, size_t len) {
+static inline bool LoadBalancerAccumulatedStatsResponse_unmarshal_checked(LoadBalancerAccumulatedStatsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
-                    LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry kv = decode_LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry(field.bytes_value.data, field.bytes_value.len);
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry kv = decode_LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->num_rpcs_started_by_method = (LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry *)realloc(m->num_rpcs_started_by_method, sizeof(LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry) * (m->num_rpcs_started_by_method_count + 1));
                     m->num_rpcs_started_by_method[m->num_rpcs_started_by_method_count++] = kv;
                     break;
                 }
-                case 2: {
-                    LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry kv = decode_LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry(field.bytes_value.data, field.bytes_value.len);
+                case 18: {
+                    LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry kv = decode_LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->num_rpcs_succeeded_by_method = (LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry *)realloc(m->num_rpcs_succeeded_by_method, sizeof(LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry) * (m->num_rpcs_succeeded_by_method_count + 1));
                     m->num_rpcs_succeeded_by_method[m->num_rpcs_succeeded_by_method_count++] = kv;
                     break;
                 }
-                case 3: {
-                    LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry kv = decode_LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry(field.bytes_value.data, field.bytes_value.len);
+                case 26: {
+                    LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry kv = decode_LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->num_rpcs_failed_by_method = (LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry *)realloc(m->num_rpcs_failed_by_method, sizeof(LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry) * (m->num_rpcs_failed_by_method_count + 1));
                     m->num_rpcs_failed_by_method[m->num_rpcs_failed_by_method_count++] = kv;
                     break;
                 }
-                case 4: {
-                    LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry kv = decode_LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry(field.bytes_value.data, field.bytes_value.len);
+                case 34: {
+                    LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry kv = decode_LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->stats_per_method = (LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry *)realloc(m->stats_per_method, sizeof(LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry) * (m->stats_per_method_count + 1));
                     m->stats_per_method[m->stats_per_method_count++] = kv;
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { LoadBalancerAccumulatedStatsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void LoadBalancerAccumulatedStatsResponse_unmarshal(LoadBalancerAccumulatedStatsResponse *m, const uint8_t *data, size_t len) {
+    (void)LoadBalancerAccumulatedStatsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void LoadBalancerAccumulatedStatsResponse_clear_decoded(LoadBalancerAccumulatedStatsResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->num_rpcs_started_by_method_count; i++) clear_LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry(&m->num_rpcs_started_by_method[i]);
+    free(m->num_rpcs_started_by_method);
+    for (size_t i = 0; i < m->num_rpcs_succeeded_by_method_count; i++) clear_LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry(&m->num_rpcs_succeeded_by_method[i]);
+    free(m->num_rpcs_succeeded_by_method);
+    for (size_t i = 0; i < m->num_rpcs_failed_by_method_count; i++) clear_LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry(&m->num_rpcs_failed_by_method[i]);
+    free(m->num_rpcs_failed_by_method);
+    for (size_t i = 0; i < m->stats_per_method_count; i++) clear_LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry(&m->stats_per_method[i]);
+    free(m->stats_per_method);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void LoadBalancerAccumulatedStatsResponse_MethodStats_init(LoadBalancerAccumulatedStatsResponse_MethodStats *m) {
@@ -1354,31 +1760,42 @@ static inline MessagesPbBytes LoadBalancerAccumulatedStatsResponse_MethodStats_m
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void LoadBalancerAccumulatedStatsResponse_MethodStats_unmarshal(LoadBalancerAccumulatedStatsResponse_MethodStats *m, const uint8_t *data, size_t len) {
+static inline bool LoadBalancerAccumulatedStatsResponse_MethodStats_unmarshal_checked(LoadBalancerAccumulatedStatsResponse_MethodStats *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->rpcs_started = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
-                    LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry kv = decode_LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry(field.bytes_value.data, field.bytes_value.len);
+                case 18: {
+                    LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry kv = decode_LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->result = (LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry *)realloc(m->result, sizeof(LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry) * (m->result_count + 1));
                     m->result[m->result_count++] = kv;
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { LoadBalancerAccumulatedStatsResponse_MethodStats_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void LoadBalancerAccumulatedStatsResponse_MethodStats_unmarshal(LoadBalancerAccumulatedStatsResponse_MethodStats *m, const uint8_t *data, size_t len) {
+    (void)LoadBalancerAccumulatedStatsResponse_MethodStats_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void LoadBalancerAccumulatedStatsResponse_MethodStats_clear_decoded(LoadBalancerAccumulatedStatsResponse_MethodStats *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->result_count; i++) clear_LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry(&m->result[i]);
+    free(m->result);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ClientConfigureRequest_init(ClientConfigureRequest *m) {
@@ -1399,14 +1816,15 @@ static inline MessagesPbBytes ClientConfigureRequest_marshal(const ClientConfigu
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void ClientConfigureRequest_unmarshal(ClientConfigureRequest *m, const uint8_t *data, size_t len) {
+static inline bool ClientConfigureRequest_unmarshal_checked(ClientConfigureRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->types = NULL;
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: case 10: {
                     if (field.wire == 2) {
                         MessagesPbReader sub; MessagesPb_reader_init(&sub, field.bytes_value.data, field.bytes_value.len);
                         while (!MessagesPb_reader_done(&sub)) {
@@ -1414,32 +1832,46 @@ static inline void ClientConfigureRequest_unmarshal(ClientConfigureRequest *m, c
                             m->types = (ClientConfigureRequest_RpcType *)realloc(m->types, sizeof(ClientConfigureRequest_RpcType) * (m->types_count + 1));
                             m->types[m->types_count++] = ((ClientConfigureRequest_RpcType)((int32_t)(uint32_t)raw));
                         }
+                        if (sub.failed) r.failed = true;
                     } else {
                         m->types = (ClientConfigureRequest_RpcType *)realloc(m->types, sizeof(ClientConfigureRequest_RpcType) * (m->types_count + 1));
                         m->types[m->types_count++] = ((ClientConfigureRequest_RpcType)((int32_t)(uint32_t)field.varint_value));
                     }
                     break;
                 }
-                case 2: {
+                case 18: {
                     ClientConfigureRequest_Metadata item; memset(&item, 0, sizeof(item));
-                    ClientConfigureRequest_Metadata_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!ClientConfigureRequest_Metadata_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->metadata = (ClientConfigureRequest_Metadata *)realloc(m->metadata, sizeof(ClientConfigureRequest_Metadata) * (m->metadata_count + 1));
                     m->metadata[m->metadata_count++] = item;
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->timeout_sec = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { ClientConfigureRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ClientConfigureRequest_unmarshal(ClientConfigureRequest *m, const uint8_t *data, size_t len) {
+    (void)ClientConfigureRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ClientConfigureRequest_clear_decoded(ClientConfigureRequest *m) {
+    if (!m) return;
+    free(m->types);
+    for (size_t i = 0; i < m->metadata_count; i++) {
+        ClientConfigureRequest_Metadata_clear_decoded(&m->metadata[i]);
+    }
+    free(m->metadata);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ClientConfigureRequest_Metadata_init(ClientConfigureRequest_Metadata *m) {
@@ -1458,36 +1890,51 @@ static inline MessagesPbBytes ClientConfigureRequest_Metadata_marshal(const Clie
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void ClientConfigureRequest_Metadata_unmarshal(ClientConfigureRequest_Metadata *m, const uint8_t *data, size_t len) {
+static inline bool ClientConfigureRequest_Metadata_unmarshal_checked(ClientConfigureRequest_Metadata *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->type = ClientConfigureRequest_RpcType_EMPTY_CALL;
-    m->key = "";
-    m->value = "";
+    m->key = NULL;
+    m->value = NULL;
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->type = ((ClientConfigureRequest_RpcType)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->key);
                     m->key = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->value);
                     m->value = MessagesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { ClientConfigureRequest_Metadata_clear_decoded(m); return false; }
+    if (!m->key) m->key = MessagesPb_strdup_bytes(NULL, 0);
+    if (!m->value) m->value = MessagesPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void ClientConfigureRequest_Metadata_unmarshal(ClientConfigureRequest_Metadata *m, const uint8_t *data, size_t len) {
+    (void)ClientConfigureRequest_Metadata_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ClientConfigureRequest_Metadata_clear_decoded(ClientConfigureRequest_Metadata *m) {
+    if (!m) return;
+    free(m->key);
+    free(m->value);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ClientConfigureResponse_init(ClientConfigureResponse *m) {
@@ -1500,21 +1947,30 @@ static inline MessagesPbBytes ClientConfigureResponse_marshal(const ClientConfig
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void ClientConfigureResponse_unmarshal(ClientConfigureResponse *m, const uint8_t *data, size_t len) {
+static inline bool ClientConfigureResponse_unmarshal_checked(ClientConfigureResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { ClientConfigureResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ClientConfigureResponse_unmarshal(ClientConfigureResponse *m, const uint8_t *data, size_t len) {
+    (void)ClientConfigureResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ClientConfigureResponse_clear_decoded(ClientConfigureResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void TestOrcaReport_init(TestOrcaReport *m) {
@@ -1531,41 +1987,54 @@ static inline MessagesPbBytes TestOrcaReport_marshal(const TestOrcaReport *m) {
     return MessagesPb_writer_to_bytes(&w);
 }
 
-static inline void TestOrcaReport_unmarshal(TestOrcaReport *m, const uint8_t *data, size_t len) {
+static inline bool TestOrcaReport_unmarshal_checked(TestOrcaReport *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    MessagesPbWriter unknown; MessagesPb_writer_init(&unknown);
     MessagesPbReader r; MessagesPb_reader_init(&r, data, len);
     MessagesPbField field;
     while (MessagesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 9: {
                     m->cpu_utilization = MessagesPb_fixed_to_f64(field.fixed_value);
                     break;
                 }
-                case 2: {
+                case 17: {
                     m->memory_utilization = MessagesPb_fixed_to_f64(field.fixed_value);
                     break;
                 }
-                case 3: {
-                    TestOrcaReport_RequestCostEntry kv = decode_TestOrcaReport_RequestCostEntry(field.bytes_value.data, field.bytes_value.len);
+                case 26: {
+                    TestOrcaReport_RequestCostEntry kv = decode_TestOrcaReport_RequestCostEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->request_cost = (TestOrcaReport_RequestCostEntry *)realloc(m->request_cost, sizeof(TestOrcaReport_RequestCostEntry) * (m->request_cost_count + 1));
                     m->request_cost[m->request_cost_count++] = kv;
                     break;
                 }
-                case 4: {
-                    TestOrcaReport_UtilizationEntry kv = decode_TestOrcaReport_UtilizationEntry(field.bytes_value.data, field.bytes_value.len);
+                case 34: {
+                    TestOrcaReport_UtilizationEntry kv = decode_TestOrcaReport_UtilizationEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->utilization = (TestOrcaReport_UtilizationEntry *)realloc(m->utilization, sizeof(TestOrcaReport_UtilizationEntry) * (m->utilization_count + 1));
                     m->utilization[m->utilization_count++] = kv;
                     break;
                 }
-            default: {
-                MessagesPbBytes raw = MessagesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: MessagesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = MessagesPb_writer_to_bytes(&unknown);
+    if (r.failed) { TestOrcaReport_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void TestOrcaReport_unmarshal(TestOrcaReport *m, const uint8_t *data, size_t len) {
+    (void)TestOrcaReport_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void TestOrcaReport_clear_decoded(TestOrcaReport *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->request_cost_count; i++) clear_TestOrcaReport_RequestCostEntry(&m->request_cost[i]);
+    free(m->request_cost);
+    for (size_t i = 0; i < m->utilization_count; i++) clear_TestOrcaReport_UtilizationEntry(&m->utilization[i]);
+    free(m->utilization);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 #endif /* GRPCDC_MESSAGES_MESSAGES_H */

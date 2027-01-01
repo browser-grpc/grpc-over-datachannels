@@ -30,6 +30,19 @@ class StatusException(val code: Int, message: String) : Exception(message) {
  * the application's problem).
  */
 object Tracing {
+    internal interface Control {
+        fun encode(millis: Long): String
+        fun parse(data: ByteArray): Long?
+        fun sampled(data: ByteArray): Int
+        fun writeFrame(kind: Int, id: Long, size: Int, out: ByteArray): Int
+        fun readFrame(data: ByteArray): Long
+        fun pbWrite(value: Long, output: ByteArray): Int
+        fun pbScan(data: ByteArray, pos: Int, wire: Int, output: ByteArray): Int
+        fun writeJson(kind: Int, tag: Int, text: String, md: Map<String, String>?): ByteArray
+        fun readJson(kind: Int, data: ByteArray): Map<String, Any?>
+    }
+    internal var control: Control? = null
+
     /** Span observer callbacks (kind is "client" or "server"). */
     interface Tracer {
         fun onStart(kind: String, method: String, traceId: String, spanId: String, parentSpanId: String)
@@ -73,6 +86,10 @@ object Tracing {
 
     fun parseTraceparent(value: String?): Parent? {
         if (value == null) return null
+        control?.let {
+            val sampled = it.sampled(value.encodeToByteArray())
+            return if (sampled < 0) null else Parent(value.substring(3, 35), value.substring(36, 52), sampled != 0)
+        }
         val parts = value.split("-", limit = 5)
         if (parts.size < 4 || (parts[0] == "00" && parts.size != 4)) return null
         if (parts[0].length != 2 || parts[0] == "ff" || parts[3].length != 2) return null

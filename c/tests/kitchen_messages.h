@@ -3,61 +3,38 @@
 #ifndef GRPCDC_KITCHEN_MESSAGES_H
 #define GRPCDC_KITCHEN_MESSAGES_H
 
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+#include "grpc_dc_protobuf.h"
 
-typedef struct { uint8_t *data; size_t len; } KitchenPbBytes;
-
-static inline KitchenPbBytes KitchenPb_bytes_empty(void) { KitchenPbBytes b; b.data = NULL; b.len = 0; return b; }
-static inline KitchenPbBytes KitchenPb_bytes_copy(const uint8_t *data, size_t len) { KitchenPbBytes b; b.data = (uint8_t *)malloc(len ? len : 1); if (len) memcpy(b.data, data, len); b.len = len; return b; }
-static inline char *KitchenPb_strdup_bytes(const uint8_t *data, size_t len) { char *s = (char *)malloc(len + 1); if (len) memcpy(s, data, len); s[len] = 0; return s; }
-
-typedef struct { uint8_t *data; size_t len; size_t cap; } KitchenPbWriter;
-
-static inline void KitchenPb_writer_init(KitchenPbWriter *w) { w->data = NULL; w->len = 0; w->cap = 0; }
-static inline void KitchenPb_writer_free(KitchenPbWriter *w) { free(w->data); w->data = NULL; w->len = w->cap = 0; }
-static inline void KitchenPb_writer_reserve(KitchenPbWriter *w, size_t n) { if (w->len + n > w->cap) { size_t cap = w->cap ? w->cap * 2 : 64; while (cap < w->len + n) cap *= 2; w->data = (uint8_t *)realloc(w->data, cap); w->cap = cap; } }
-static inline void KitchenPb_writer_varint(KitchenPbWriter *w, uint64_t v) { KitchenPb_writer_reserve(w, 10); while (v > 0x7f) { w->data[w->len++] = (uint8_t)((v & 0x7f) | 0x80); v >>= 7; } w->data[w->len++] = (uint8_t)v; }
-static inline void KitchenPb_writer_tag(KitchenPbWriter *w, int field, int wire) { KitchenPb_writer_varint(w, (uint64_t)((field << 3) | wire)); }
-static inline void KitchenPb_writer_bytes_field(KitchenPbWriter *w, int field, const uint8_t *payload, size_t len) { KitchenPb_writer_tag(w, field, 2); KitchenPb_writer_varint(w, (uint64_t)len); KitchenPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void KitchenPb_writer_string_field(KitchenPbWriter *w, int field, const char *value) { if (!value || !value[0]) return; KitchenPb_writer_bytes_field(w, field, (const uint8_t *)value, strlen(value)); }
-static inline void KitchenPb_writer_raw(KitchenPbWriter *w, const uint8_t *payload, size_t len) { KitchenPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void KitchenPb_writer_fixed_u32(KitchenPbWriter *w, uint32_t v) { KitchenPb_writer_reserve(w, 4); for (int i = 0; i < 4; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void KitchenPb_writer_fixed_u64(KitchenPbWriter *w, uint64_t v) { KitchenPb_writer_reserve(w, 8); for (int i = 0; i < 8; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void KitchenPb_writer_fixed_i32(KitchenPbWriter *w, int32_t v) { KitchenPb_writer_fixed_u32(w, (uint32_t)v); }
-static inline void KitchenPb_writer_fixed_i64(KitchenPbWriter *w, int64_t v) { KitchenPb_writer_fixed_u64(w, (uint64_t)v); }
-static inline void KitchenPb_writer_fixed_f32(KitchenPbWriter *w, float v) { uint32_t u; memcpy(&u, &v, 4); KitchenPb_writer_fixed_u32(w, u); }
-static inline void KitchenPb_writer_fixed_f64(KitchenPbWriter *w, double v) { uint64_t u; memcpy(&u, &v, 8); KitchenPb_writer_fixed_u64(w, u); }
-static inline float KitchenPb_fixed_to_f32(uint32_t u) { float v; memcpy(&v, &u, 4); return v; }
-static inline double KitchenPb_fixed_to_f64(uint64_t u) { double v; memcpy(&v, &u, 8); return v; }
-static inline KitchenPbBytes KitchenPb_writer_to_bytes(KitchenPbWriter *w) { KitchenPbBytes b; b.data = w->data; b.len = w->len; w->data = NULL; w->len = w->cap = 0; return b; }
-
-typedef struct { int number; int wire; uint64_t varint_value; KitchenPbBytes bytes_value; uint64_t fixed_value; KitchenPbBytes raw_value; } KitchenPbField;
-
-typedef struct { const uint8_t *buf; size_t len; size_t pos; } KitchenPbReader;
-
-static inline void KitchenPb_reader_init(KitchenPbReader *r, const uint8_t *buf, size_t len) { r->buf = buf; r->len = len; r->pos = 0; }
-static inline bool KitchenPb_reader_done(const KitchenPbReader *r) { return r->pos >= r->len; }
-static inline uint64_t KitchenPb_reader_varint(KitchenPbReader *r) { uint64_t result = 0; int shift = 0; while (1) { if (r->pos >= r->len) return result; uint8_t b = r->buf[r->pos++]; result |= (uint64_t)(b & 0x7f) << shift; if ((b & 0x80) == 0) return result; shift += 7; if (shift >= 64) return result; } }
-static inline uint32_t KitchenPb_reader_fixed_u32(KitchenPbReader *r) { uint32_t v = 0; for (int i = 0; i < 4; i++) { if (r->pos < r->len) v |= (uint32_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline uint64_t KitchenPb_reader_fixed_u64(KitchenPbReader *r) { uint64_t v = 0; for (int i = 0; i < 8; i++) { if (r->pos < r->len) v |= (uint64_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline bool KitchenPb_reader_next(KitchenPbReader *r, KitchenPbField *field) {
-    if (r->pos >= r->len) return false;
-    size_t start = r->pos;
-    uint64_t tag = KitchenPb_reader_varint(r); field->number = (int)(tag >> 3); field->wire = (int)(tag & 7);
-    field->varint_value = 0; field->fixed_value = 0; field->bytes_value.data = NULL; field->bytes_value.len = 0;
-    switch (field->wire) {
-        case 0: field->varint_value = KitchenPb_reader_varint(r); break;
-        case 2: { uint64_t n = KitchenPb_reader_varint(r); if (r->pos + (size_t)n > r->len) n = r->len - r->pos; field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = (size_t)n; r->pos += (size_t)n; break; }
-        case 1: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 8 <= r->len - r->pos ? 8 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        case 5: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 4 <= r->len - r->pos ? 4 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        default: return false;
-    }
-    field->raw_value.data = (uint8_t *)(r->buf + start); field->raw_value.len = r->pos - start;
-    return true;
-}
+typedef GrpcDcSharedPbBytes KitchenPbBytes;
+#define KitchenPb_bytes_empty GrpcDcSharedPb_bytes_empty
+#define KitchenPb_bytes_copy GrpcDcSharedPb_bytes_copy
+#define KitchenPb_strdup_bytes GrpcDcSharedPb_strdup_bytes
+typedef GrpcDcSharedPbWriter KitchenPbWriter;
+#define KitchenPb_writer_init GrpcDcSharedPb_writer_init
+#define KitchenPb_writer_free GrpcDcSharedPb_writer_free
+#define KitchenPb_writer_reserve GrpcDcSharedPb_writer_reserve
+#define KitchenPb_writer_varint GrpcDcSharedPb_writer_varint
+#define KitchenPb_writer_tag GrpcDcSharedPb_writer_tag
+#define KitchenPb_writer_bytes_field GrpcDcSharedPb_writer_bytes_field
+#define KitchenPb_writer_string_field GrpcDcSharedPb_writer_string_field
+#define KitchenPb_writer_raw GrpcDcSharedPb_writer_raw
+#define KitchenPb_writer_fixed_u32 GrpcDcSharedPb_writer_fixed_u32
+#define KitchenPb_writer_fixed_u64 GrpcDcSharedPb_writer_fixed_u64
+#define KitchenPb_writer_fixed_i32 GrpcDcSharedPb_writer_fixed_i32
+#define KitchenPb_writer_fixed_i64 GrpcDcSharedPb_writer_fixed_i64
+#define KitchenPb_writer_fixed_f32 GrpcDcSharedPb_writer_fixed_f32
+#define KitchenPb_writer_fixed_f64 GrpcDcSharedPb_writer_fixed_f64
+#define KitchenPb_fixed_to_f32 GrpcDcSharedPb_fixed_to_f32
+#define KitchenPb_fixed_to_f64 GrpcDcSharedPb_fixed_to_f64
+#define KitchenPb_writer_to_bytes GrpcDcSharedPb_writer_to_bytes
+typedef GrpcDcSharedPbField KitchenPbField;
+typedef GrpcDcSharedPbReader KitchenPbReader;
+#define KitchenPb_reader_init GrpcDcSharedPb_reader_init
+#define KitchenPb_reader_done GrpcDcSharedPb_reader_done
+#define KitchenPb_reader_varint GrpcDcSharedPb_reader_varint
+#define KitchenPb_reader_fixed_u32 GrpcDcSharedPb_reader_fixed_u32
+#define KitchenPb_reader_fixed_u64 GrpcDcSharedPb_reader_fixed_u64
+#define KitchenPb_reader_next GrpcDcSharedPb_reader_next
 
 #include "common_messages.h"
 
@@ -122,10 +99,19 @@ struct Kitchen_ByIdEntry { int64_t key; Nested value; };
 
 static inline void Nested_init(Nested *m);
 static inline KitchenPbBytes Nested_marshal(const Nested *m);
+static inline bool Nested_unmarshal_checked(Nested *m, const uint8_t *data, size_t len);
 static inline void Nested_unmarshal(Nested *m, const uint8_t *data, size_t len);
+static inline void Nested_clear_decoded(Nested *m);
 static inline void Kitchen_init(Kitchen *m);
 static inline KitchenPbBytes Kitchen_marshal(const Kitchen *m);
+static inline bool Kitchen_unmarshal_checked(Kitchen *m, const uint8_t *data, size_t len);
 static inline void Kitchen_unmarshal(Kitchen *m, const uint8_t *data, size_t len);
+static inline void Kitchen_clear_decoded(Kitchen *m);
+
+static inline void clear_Kitchen_CountsEntry(Kitchen_CountsEntry *m) {
+    (void)m;
+    free(m->key);
+}
 
 static inline KitchenPbBytes encode_Kitchen_CountsEntry(char * key, int32_t value) {
     KitchenPbWriter w; KitchenPb_writer_init(&w);
@@ -134,20 +120,37 @@ static inline KitchenPbBytes encode_Kitchen_CountsEntry(char * key, int32_t valu
     return KitchenPb_writer_to_bytes(&w);
 }
 
-static inline Kitchen_CountsEntry decode_Kitchen_CountsEntry(const uint8_t *data, size_t len) {
+static inline Kitchen_CountsEntry decode_Kitchen_CountsEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     Kitchen_CountsEntry result; memset(&result, 0, sizeof(result));
-    result.key = "";
+    result.key = NULL;
     result.value = 0;
     KitchenPbReader r; KitchenPb_reader_init(&r, data, len);
     KitchenPbField field;
     while (KitchenPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = KitchenPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len); break;
-            case 2: result.value = ((int32_t)(uint32_t)field.varint_value); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 10:
+                free(result.key);
+                result.key = KitchenPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
+                break;
+            case 16:
+                result.value = ((int32_t)(uint32_t)field.varint_value);
+                break;
             default: break;
         }
     }
+    if (!result.key) result.key = KitchenPb_strdup_bytes(NULL, 0);
+    *failed = r.failed;
     return result;
+}
+
+static inline Kitchen_CountsEntry decode_Kitchen_CountsEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_Kitchen_CountsEntry_checked(data, len, &failed);
+}
+
+static inline void clear_Kitchen_ByIdEntry(Kitchen_ByIdEntry *m) {
+    (void)m;
+    Nested_clear_decoded(&m->value);
 }
 
 static inline KitchenPbBytes encode_Kitchen_ByIdEntry(int64_t key, Nested value) {
@@ -157,20 +160,30 @@ static inline KitchenPbBytes encode_Kitchen_ByIdEntry(int64_t key, Nested value)
     return KitchenPb_writer_to_bytes(&w);
 }
 
-static inline Kitchen_ByIdEntry decode_Kitchen_ByIdEntry(const uint8_t *data, size_t len) {
+static inline Kitchen_ByIdEntry decode_Kitchen_ByIdEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     Kitchen_ByIdEntry result; memset(&result, 0, sizeof(result));
     result.key = 0;
     /* result.value zero-initialized */
     KitchenPbReader r; KitchenPb_reader_init(&r, data, len);
     KitchenPbField field;
     while (KitchenPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = ((int64_t)field.varint_value); break;
-            case 2: Nested_unmarshal(&result.value, field.bytes_value.data, field.bytes_value.len); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 8:
+                result.key = ((int64_t)field.varint_value);
+                break;
+            case 18:
+                Nested_clear_decoded(&result.value); if (!Nested_unmarshal_checked(&result.value, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
+                break;
             default: break;
         }
     }
+    *failed = r.failed;
     return result;
+}
+
+static inline Kitchen_ByIdEntry decode_Kitchen_ByIdEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_Kitchen_ByIdEntry_checked(data, len, &failed);
 }
 
 static inline void Nested_init(Nested *m) {
@@ -186,30 +199,42 @@ static inline KitchenPbBytes Nested_marshal(const Nested *m) {
     return KitchenPb_writer_to_bytes(&w);
 }
 
-static inline void Nested_unmarshal(Nested *m, const uint8_t *data, size_t len) {
+static inline bool Nested_unmarshal_checked(Nested *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->note = "";
+    m->note = NULL;
+    KitchenPbWriter unknown; KitchenPb_writer_init(&unknown);
     KitchenPbReader r; KitchenPb_reader_init(&r, data, len);
     KitchenPbField field;
     while (KitchenPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->note);
                     m->note = KitchenPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->level = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KitchenPbBytes raw = KitchenPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KitchenPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KitchenPb_writer_to_bytes(&unknown);
+    if (r.failed) { Nested_clear_decoded(m); return false; }
+    if (!m->note) m->note = KitchenPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void Nested_unmarshal(Nested *m, const uint8_t *data, size_t len) {
+    (void)Nested_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Nested_clear_decoded(Nested *m) {
+    if (!m) return;
+    free(m->note);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void Kitchen_init(Kitchen *m) {
@@ -228,8 +253,8 @@ static inline KitchenPbBytes Kitchen_marshal(const Kitchen *m) {
     if ((m->i64 != 0)) { KitchenPb_writer_tag(&w, 4, 0); KitchenPb_writer_varint(&w, ((uint64_t)m->i64)); }
     if ((m->u32 != 0)) { KitchenPb_writer_tag(&w, 5, 0); KitchenPb_writer_varint(&w, ((uint64_t)m->u32)); }
     if ((m->u64 != 0)) { KitchenPb_writer_tag(&w, 6, 0); KitchenPb_writer_varint(&w, ((uint64_t)m->u64)); }
-    if ((m->s32 != 0)) { KitchenPb_writer_tag(&w, 7, 0); KitchenPb_writer_varint(&w, ((uint64_t)(uint32_t)((m->s32 << 1) ^ (m->s32 >> 31)))); }
-    if ((m->s64 != 0)) { KitchenPb_writer_tag(&w, 8, 0); KitchenPb_writer_varint(&w, ((uint64_t)((m->s64 << 1) ^ (m->s64 >> 63)))); }
+    if ((m->s32 != 0)) { KitchenPb_writer_tag(&w, 7, 0); KitchenPb_writer_varint(&w, (((uint32_t)(m->s32) << 1) ^ ((uint32_t)0 - ((uint32_t)(m->s32) >> 31)))); }
+    if ((m->s64 != 0)) { KitchenPb_writer_tag(&w, 8, 0); KitchenPb_writer_varint(&w, (((uint64_t)(m->s64) << 1) ^ ((uint64_t)0 - ((uint64_t)(m->s64) >> 63)))); }
     if ((m->f32 != 0)) { KitchenPb_writer_tag(&w, 9, 5); KitchenPb_writer_fixed_u32(&w, m->f32); }
     if ((m->f64 != 0)) { KitchenPb_writer_tag(&w, 10, 1); KitchenPb_writer_fixed_u64(&w, m->f64); }
     if ((m->sf32 != 0)) { KitchenPb_writer_tag(&w, 11, 5); KitchenPb_writer_fixed_i32(&w, m->sf32); }
@@ -259,97 +284,102 @@ static inline KitchenPbBytes Kitchen_marshal(const Kitchen *m) {
     }
     if ((m->code != 0)) { KitchenPb_writer_tag(&w, 26, 0); KitchenPb_writer_varint(&w, ((uint64_t)(int64_t)m->code)); }
     if ((m->big_negative != 0)) { KitchenPb_writer_tag(&w, 27, 0); KitchenPb_writer_varint(&w, ((uint64_t)m->big_negative)); }
-    if ((m->neg32 != 0)) { KitchenPb_writer_tag(&w, 28, 0); KitchenPb_writer_varint(&w, ((uint64_t)(uint32_t)((m->neg32 << 1) ^ (m->neg32 >> 31)))); }
+    if ((m->neg32 != 0)) { KitchenPb_writer_tag(&w, 28, 0); KitchenPb_writer_varint(&w, (((uint32_t)(m->neg32) << 1) ^ ((uint32_t)0 - ((uint32_t)(m->neg32) >> 31)))); }
     KitchenPb_writer_raw(&w, m->unknown_fields.data, m->unknown_fields.len);
     return KitchenPb_writer_to_bytes(&w);
 }
 
-static inline void Kitchen_unmarshal(Kitchen *m, const uint8_t *data, size_t len) {
+static inline bool Kitchen_unmarshal_checked(Kitchen *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->name = "";
+    m->name = NULL;
     m->blob = KitchenPb_bytes_empty();
     m->color = Color_COLOR_UNSPECIFIED;
     m->words = NULL;
-    m->text = "";
+    m->text = NULL;
+    KitchenPbWriter unknown; KitchenPb_writer_init(&unknown);
     KitchenPbReader r; KitchenPb_reader_init(&r, data, len);
     KitchenPbField field;
     while (KitchenPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 9: {
                     m->d = KitchenPb_fixed_to_f64(field.fixed_value);
                     break;
                 }
-                case 2: {
+                case 21: {
                     m->f = KitchenPb_fixed_to_f32((uint32_t)field.fixed_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->i32 = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->i64 = ((int64_t)field.varint_value);
                     break;
                 }
-                case 5: {
+                case 40: {
                     m->u32 = ((uint32_t)field.varint_value);
                     break;
                 }
-                case 6: {
+                case 48: {
                     m->u64 = field.varint_value;
                     break;
                 }
-                case 7: {
+                case 56: {
                     m->s32 = ((int32_t)(((uint32_t)field.varint_value >> 1) ^ (uint32_t)-(int32_t)((uint32_t)field.varint_value & 1)));
                     break;
                 }
-                case 8: {
+                case 64: {
                     m->s64 = (((int64_t)((uint64_t)field.varint_value >> 1)) ^ -(int64_t)((uint64_t)field.varint_value & 1));
                     break;
                 }
-                case 9: {
+                case 77: {
                     m->f32 = ((uint32_t)field.fixed_value);
                     break;
                 }
-                case 10: {
+                case 81: {
                     m->f64 = field.fixed_value;
                     break;
                 }
-                case 11: {
+                case 93: {
                     m->sf32 = ((int32_t)(uint32_t)field.fixed_value);
                     break;
                 }
-                case 12: {
+                case 97: {
                     m->sf64 = field.fixed_value;
                     break;
                 }
-                case 13: {
+                case 104: {
                     m->flag = (field.varint_value != 0);
                     break;
                 }
-                case 14: {
+                case 114: {
+                    free(m->name);
                     m->name = KitchenPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 15: {
+                case 122: {
+                    free(m->blob.data);
                     m->blob = KitchenPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 16: {
+                case 128: {
                     m->color = ((Color)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 17: {
+                case 138: {
+                    if (m->nested) { Nested_clear_decoded(m->nested); free(m->nested); }
                     m->nested = (Nested *)calloc(1, sizeof(Nested));
-                    Nested_unmarshal(m->nested, field.bytes_value.data, field.bytes_value.len);
+                    if (!Nested_unmarshal_checked(m->nested, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 18: {
+                case 146: {
+                    if (m->item) { Item_clear_decoded(m->item); free(m->item); }
                     m->item = (Item *)calloc(1, sizeof(Item));
-                    Item_unmarshal(m->item, field.bytes_value.data, field.bytes_value.len);
+                    if (!Item_unmarshal_checked(m->item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 19: {
+                case 152: case 154: {
                     if (field.wire == 2) {
                         KitchenPbReader sub; KitchenPb_reader_init(&sub, field.bytes_value.data, field.bytes_value.len);
                         while (!KitchenPb_reader_done(&sub)) {
@@ -357,76 +387,109 @@ static inline void Kitchen_unmarshal(Kitchen *m, const uint8_t *data, size_t len
                             m->nums = (int32_t *)realloc(m->nums, sizeof(int32_t) * (m->nums_count + 1));
                             m->nums[m->nums_count++] = ((int32_t)(uint32_t)raw);
                         }
+                        if (sub.failed) r.failed = true;
                     } else {
                         m->nums = (int32_t *)realloc(m->nums, sizeof(int32_t) * (m->nums_count + 1));
                         m->nums[m->nums_count++] = ((int32_t)(uint32_t)field.varint_value);
                     }
                     break;
                 }
-                case 20: {
+                case 162: {
                     m->words = (char * *)realloc(m->words, sizeof(char *) * (m->words_count + 1));
                     m->words[m->words_count++] = KitchenPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 21: {
+                case 170: {
                     Nested item; memset(&item, 0, sizeof(item));
-                    Nested_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!Nested_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->manys = (Nested *)realloc(m->manys, sizeof(Nested) * (m->manys_count + 1));
                     m->manys[m->manys_count++] = item;
                     break;
                 }
-                case 22: {
+                case 177: case 178: {
                     if (field.wire == 2) {
                         KitchenPbReader sub; KitchenPb_reader_init(&sub, field.bytes_value.data, field.bytes_value.len);
                         while (!KitchenPb_reader_done(&sub)) {
                             m->vals = (double *)realloc(m->vals, sizeof(double) * (m->vals_count + 1));
                             m->vals[m->vals_count++] = KitchenPb_fixed_to_f64(KitchenPb_reader_fixed_u64(&sub));
                         }
+                        if (sub.failed) r.failed = true;
                     } else {
                         m->vals = (double *)realloc(m->vals, sizeof(double) * (m->vals_count + 1));
                         m->vals[m->vals_count++] = KitchenPb_fixed_to_f64(field.fixed_value);
                     }
                     break;
                 }
-                case 23: {
-                    Kitchen_CountsEntry kv = decode_Kitchen_CountsEntry(field.bytes_value.data, field.bytes_value.len);
+                case 186: {
+                    Kitchen_CountsEntry kv = decode_Kitchen_CountsEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->counts = (Kitchen_CountsEntry *)realloc(m->counts, sizeof(Kitchen_CountsEntry) * (m->counts_count + 1));
                     m->counts[m->counts_count++] = kv;
                     break;
                 }
-                case 24: {
-                    Kitchen_ByIdEntry kv = decode_Kitchen_ByIdEntry(field.bytes_value.data, field.bytes_value.len);
+                case 194: {
+                    Kitchen_ByIdEntry kv = decode_Kitchen_ByIdEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->by_id = (Kitchen_ByIdEntry *)realloc(m->by_id, sizeof(Kitchen_ByIdEntry) * (m->by_id_count + 1));
                     m->by_id[m->by_id_count++] = kv;
                     break;
                 }
-                case 25: {
+                case 202: {
                     m->code = 0;
+                    free(m->text);
                     m->text = KitchenPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 26: {
-                    m->text = "";
+                case 208: {
+                    free(m->text);
+                    m->text = NULL;
                     m->code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 27: {
+                case 216: {
                     m->big_negative = ((int64_t)field.varint_value);
                     break;
                 }
-                case 28: {
+                case 224: {
                     m->neg32 = ((int32_t)(((uint32_t)field.varint_value >> 1) ^ (uint32_t)-(int32_t)((uint32_t)field.varint_value & 1)));
                     break;
                 }
-            default: {
-                KitchenPbBytes raw = KitchenPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KitchenPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KitchenPb_writer_to_bytes(&unknown);
+    if (r.failed) { Kitchen_clear_decoded(m); return false; }
+    if (!m->name) m->name = KitchenPb_strdup_bytes(NULL, 0);
+    if (!m->text) m->text = KitchenPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void Kitchen_unmarshal(Kitchen *m, const uint8_t *data, size_t len) {
+    (void)Kitchen_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Kitchen_clear_decoded(Kitchen *m) {
+    if (!m) return;
+    free(m->name);
+    free(m->blob.data);
+    if (m->nested) { Nested_clear_decoded(m->nested); free(m->nested); }
+    if (m->item) { Item_clear_decoded(m->item); free(m->item); }
+    free(m->nums);
+    for (size_t i = 0; i < m->words_count; i++) {
+        free(m->words[i]);
+    }
+    free(m->words);
+    for (size_t i = 0; i < m->manys_count; i++) {
+        Nested_clear_decoded(&m->manys[i]);
+    }
+    free(m->manys);
+    free(m->vals);
+    for (size_t i = 0; i < m->counts_count; i++) clear_Kitchen_CountsEntry(&m->counts[i]);
+    free(m->counts);
+    for (size_t i = 0; i < m->by_id_count; i++) clear_Kitchen_ByIdEntry(&m->by_id[i]);
+    free(m->by_id);
+    free(m->text);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 #endif /* GRPCDC_KITCHEN_MESSAGES_H */

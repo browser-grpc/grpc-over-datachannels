@@ -14,10 +14,10 @@ local function req(message, count)
   return messages.EchoRequest.new(message, count)
 end
 
-local function setupClient(makeChannel)
+local function setupClient(makeChannel, service)
   local a, b = memoryModule.memoryTransportPair()
   local server = serverModule.Server.new()
-  stubs.registerEchoServer(server, impl)
+  stubs.registerEchoServer(server, service or impl)
   server:serveTransport(b)
   return stubs.EchoClientCoro.new(makeChannel(a))
 end
@@ -65,8 +65,18 @@ local function testCoro()
 
   -- Cancellation: abort a long stream; next() raises CANCELLED and
   -- the channel stays usable.
+  local produced = 0
+  local fast = setmetatable({}, { __index = impl })
+  function fast:serverStream(ctx, request, stream)
+    for i = 0, request.count - 1 do
+      produced = produced + 1
+      stream:send(messages.EchoResponse.new(request.message, i))
+    end
+  end
+  client = setupClient(channelModule.CoroutineChannel.new, fast)
   local long = client:serverStream(req("tick", 100000))
   util.check(long:next().index == 0, "coro cancel first")
+  util.check(produced < 100, "producer monopolized loopback")
   long:cancel()
   local okc, errc = pcall(function()
     while true do long:next() end
@@ -74,6 +84,12 @@ local function testCoro()
   util.check(not okc and errc.code == 1, "coro cancel status")
   util.check(client:unary(req("after", 0)).message == "echo: after",
     "coro after cancel")
+  util.check(produced < 100, "producer ignored cancellation")
+  local full = client:serverStream(req("batch", 63))
+  for i = 0, 62 do
+    util.check(full:next().index == i, "coro batched stream order")
+  end
+  util.check(full:next() == nil, "coro batched end")
 end
 
 return testCoro

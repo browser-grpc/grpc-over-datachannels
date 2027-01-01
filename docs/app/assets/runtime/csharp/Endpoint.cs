@@ -61,11 +61,16 @@ public class Endpoint
                 }
                 return Get();
             }
-            if (!_events.TryTake(out object item, timeout))
+            // TryTake accepts at most Int32.MaxValue milliseconds per wait.
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            for (;;)
             {
-                throw new TimeoutException();
+                double ms = (timeout - elapsed.Elapsed).TotalMilliseconds;
+                int wait = (int)Math.Max(0, Math.Min(int.MaxValue, Math.Ceiling(ms)));
+                if (_events.TryTake(out object item, wait))
+                    return item == Closed ? null : (StreamEvent)item;
+                if (elapsed.Elapsed >= timeout) throw new TimeoutException();
             }
-            return item == Closed ? null : (StreamEvent)item;
         }
     }
 
@@ -110,7 +115,12 @@ public class Endpoint
             TimeSpan? remaining = Metadata.TryGetValue("grpc-timeout", out string text)
                 ? Codec.ParseTimeout(text)
                 : null;
-            Deadline = remaining == null ? null : DateTimeOffset.UtcNow + remaining.Value;
+            if (remaining != null)
+            {
+                var now = DateTimeOffset.UtcNow;
+                Deadline = remaining.Value > DateTimeOffset.MaxValue - now
+                    ? DateTimeOffset.MaxValue : now + remaining.Value;
+            }
         }
 
         /// <summary>Time left before the deadline, or null when unbounded.</summary>

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "grpcdc/transport.hpp"
+#include "grpc_dc_protobuf.hpp"
 
 namespace grpcdc::kafka::streams::v1 {
 
@@ -72,51 +73,11 @@ enum class ProcessingGuarantee : std::int32_t {
 
 namespace pb_kafka_streams {
 
-class Writer {
-    grpcdc::Bytes out_;
-public:
-    void Varint(std::uint64_t v) { while (v > 0x7f) { out_.push_back(static_cast<std::uint8_t>((v & 0x7f) | 0x80)); v >>= 7; } out_.push_back(static_cast<std::uint8_t>(v)); }
-    void Tag(int field, int wire) { Varint(static_cast<std::uint64_t>((field << 3) | wire)); }
-    void BytesField(int field, const grpcdc::Bytes& payload) { Tag(field, 2); Varint(payload.size()); out_.insert(out_.end(), payload.begin(), payload.end()); }
-    void StringField(int field, const std::string& value) { if (value.empty()) return; BytesField(field, grpcdc::Bytes(value.begin(), value.end())); }
-    void FixedInt32(std::int32_t v) { std::uint32_t u = static_cast<std::uint32_t>(v); for (int i = 0; i < 4; i++) out_.push_back(static_cast<std::uint8_t>((u >> (8 * i)) & 0xff)); }
-    void FixedInt64(std::int64_t v) { std::uint64_t u = static_cast<std::uint64_t>(v); for (int i = 0; i < 8; i++) out_.push_back(static_cast<std::uint8_t>((u >> (8 * i)) & 0xff)); }
-    void FixedFloat(float v) { std::uint32_t u; std::memcpy(&u, &v, 4); FixedInt32(static_cast<std::int32_t>(u)); }
-    void FixedDouble(double v) { std::uint64_t u; std::memcpy(&u, &v, 8); FixedInt64(static_cast<std::int64_t>(u)); }
-    void Raw(const grpcdc::Bytes& payload) { out_.insert(out_.end(), payload.begin(), payload.end()); }
-    grpcdc::Bytes ToBytes() const { return out_; }
-};
-
-inline float BitsToFloat(std::uint32_t u) { float v; std::memcpy(&v, &u, 4); return v; }
-inline double BitsToDouble(std::uint64_t u) { double v; std::memcpy(&v, &u, 8); return v; }
-
-struct Field {
-    int number = 0; int wire = 0; std::uint64_t varint = 0; grpcdc::Bytes bytes; std::uint64_t fixed = 0; grpcdc::Bytes raw;
-};
-
-class Reader {
-    grpcdc::Bytes buf_; std::size_t pos_ = 0;
-public:
-    explicit Reader(const grpcdc::Bytes& buf) : buf_(buf) {}
-    bool Done() const { return pos_ >= buf_.size(); }
-    std::uint64_t Varint() { std::uint64_t result = 0; int shift = 0; while (true) { if (pos_ >= buf_.size()) throw std::invalid_argument("truncated varint"); std::uint8_t b = buf_[pos_++]; result |= static_cast<std::uint64_t>(b & 0x7f) << shift; if ((b & 0x80) == 0) return result; shift += 7; if (shift >= 64) throw std::invalid_argument("varint too long"); } }
-    grpcdc::Bytes Take(std::size_t n) { if (pos_ + n > buf_.size()) throw std::invalid_argument("truncated field"); grpcdc::Bytes v(buf_.begin() + pos_, buf_.begin() + pos_ + n); pos_ += n; return v; }
-    std::uint32_t Fixed32() { auto b = Take(4); return static_cast<std::uint32_t>(b[0]) | (static_cast<std::uint32_t>(b[1]) << 8) | (static_cast<std::uint32_t>(b[2]) << 16) | (static_cast<std::uint32_t>(b[3]) << 24); }
-    std::uint64_t Fixed64() { auto b = Take(8); std::uint64_t v = 0; for (int i = 0; i < 8; i++) v |= static_cast<std::uint64_t>(b[i]) << (8 * i); return v; }
-    bool Next(Field& field) {
-        if (pos_ >= buf_.size()) return false;
-        std::size_t start = pos_;
-        std::uint64_t tag = Varint(); field.number = static_cast<int>(tag >> 3); field.wire = static_cast<int>(tag & 7);
-        switch (field.wire) {
-            case 0: field.varint = Varint(); field.raw.assign(buf_.begin() + start, buf_.begin() + pos_); return true;
-            case 2: { std::size_t n = static_cast<std::size_t>(Varint()); field.bytes = Take(n); field.raw.assign(buf_.begin() + start, buf_.begin() + pos_); return true; }
-            case 1: field.bytes = Take(8); field.fixed = 0; for (int i = 0; i < 8; i++) field.fixed |= static_cast<std::uint64_t>(field.bytes[i]) << (8 * i); field.raw.assign(buf_.begin() + start, buf_.begin() + pos_); return true;
-            case 5: field.bytes = Take(4); field.fixed = static_cast<std::uint32_t>(field.bytes[0]) | (static_cast<std::uint32_t>(field.bytes[1]) << 8) | (static_cast<std::uint32_t>(field.bytes[2]) << 16) | (static_cast<std::uint32_t>(field.bytes[3]) << 24); field.raw.assign(buf_.begin() + start, buf_.begin() + pos_); return true;
-            default: throw std::invalid_argument("bad wire type");
-        }
-    }
-};
-
+using ::grpcdc::protobuf::Writer;
+using ::grpcdc::protobuf::Reader;
+using ::grpcdc::protobuf::Field;
+using ::grpcdc::protobuf::BitsToFloat;
+using ::grpcdc::protobuf::BitsToDouble;
 }  // namespace pb_kafka_streams
 
 class Step : public grpcdc::Marshaler, public grpcdc::Unmarshaler {
@@ -330,32 +291,32 @@ inline void Step::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             operator = static_cast<Operator>(static_cast<std::int32_t>(pb_field.varint));
             break;
         }
-        case 2: {
+        case 18: {
             param = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: {
             aggregator = static_cast<Aggregator>(static_cast<std::int32_t>(pb_field.varint));
             break;
         }
-        case 4: {
+        case 32: {
             window_size_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 5: {
+        case 40: {
             window_advance_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 6: {
+        case 48: {
             grace_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 7: {
+        case 56: {
             gap_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
@@ -403,61 +364,62 @@ inline void Topology::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             name = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             application_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 26: {
             source_topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 4: {
+        case 34: {
             sink_topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 5: {
+        case 40: case 42: {
             if (pb_field.wire == 2) {
                 pb_kafka_streams::Reader pb_sub(pb_field.bytes);
                 while (!pb_sub.Done()) {
-                    operators.push_back(static_cast<Operator>(static_cast<std::int32_t>(pb_sub.Varint())));
+                    const auto pb_raw = pb_sub.Varint();
+                    operators.push_back(static_cast<Operator>(static_cast<std::int32_t>(pb_raw)));
                 }
             } else {
                 operators.push_back(static_cast<Operator>(static_cast<std::int32_t>(pb_field.varint)));
             }
             break;
         }
-        case 6: {
+        case 50: {
             Step pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             steps.push_back(pb_item);
             break;
         }
-        case 7: {
+        case 56: {
             processing_guarantee = static_cast<ProcessingGuarantee>(static_cast<std::int32_t>(pb_field.varint));
             break;
         }
-        case 8: {
+        case 66: {
             table_topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 9: {
+        case 74: {
             cogroup_sources.push_back(std::string(pb_field.bytes.begin(), pb_field.bytes.end()));
             break;
         }
-        case 10: {
+        case 82: {
             state_dir = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 11: {
+        case 90: {
             join_topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 12: {
+        case 96: {
             standby_replicas = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -501,51 +463,52 @@ inline void TopologyInfo::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             name = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             application_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 26: {
             source_topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 4: {
+        case 34: {
             sink_topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 5: {
+        case 42: {
             state = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 6: {
+        case 48: {
             records_processed = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 7: {
+        case 58: {
             error = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 8: {
+        case 64: case 66: {
             if (pb_field.wire == 2) {
                 pb_kafka_streams::Reader pb_sub(pb_field.bytes);
                 while (!pb_sub.Done()) {
-                    assigned_partitions.push_back(static_cast<std::int32_t>(pb_sub.Varint()));
+                    const auto pb_raw = pb_sub.Varint();
+                    assigned_partitions.push_back(static_cast<std::int32_t>(pb_raw));
                 }
             } else {
                 assigned_partitions.push_back(static_cast<std::int32_t>(pb_field.varint));
             }
             break;
         }
-        case 9: {
+        case 72: {
             generation_id = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 10: {
+        case 82: {
             role = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -567,8 +530,8 @@ inline void CreateTopologyRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topology.emplace();
             topology->UnmarshalDc(pb_field.bytes);
             break;
@@ -591,8 +554,8 @@ inline void DescribeTopologyRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) 
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             name = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -612,7 +575,7 @@ inline void ListTopologiesRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
         default: unknown_fields.insert(unknown_fields.end(), pb_field.raw.begin(), pb_field.raw.end()); break;
       }
     }
@@ -631,8 +594,8 @@ inline void ListTopologiesResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             TopologyInfo pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             topologies.push_back(pb_item);
@@ -656,8 +619,8 @@ inline void DeleteTopologyRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             name = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -677,7 +640,7 @@ inline void DeleteTopologyResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
         default: unknown_fields.insert(unknown_fields.end(), pb_field.raw.begin(), pb_field.raw.end()); break;
       }
     }
@@ -698,12 +661,12 @@ inline void GetStoreValueRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topology = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             key = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -729,16 +692,16 @@ inline void GetStoreValueResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             found = pb_field.varint != 0;
             break;
         }
-        case 2: {
+        case 18: {
             key = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: {
             value = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
@@ -766,20 +729,20 @@ inline void FetchWindowRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topology = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             key = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: {
             window_start_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 32: {
             window_end_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
@@ -809,24 +772,24 @@ inline void FetchWindowResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             found = pb_field.varint != 0;
             break;
         }
-        case 2: {
+        case 18: {
             key = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: {
             window_start_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 32: {
             window_end_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 5: {
+        case 40: {
             value = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
@@ -854,20 +817,20 @@ inline void StoreEntry::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             key = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             value = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             window_start_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 32: {
             window_end_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
@@ -893,16 +856,16 @@ inline void FetchRangeRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topology = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             prefix = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: {
             limit = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -924,8 +887,8 @@ inline void FetchRangeResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             StoreEntry pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             entries.push_back(pb_item);
@@ -955,20 +918,20 @@ inline void FetchWindowRangeRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) 
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topology = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             key = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: {
             from_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 32: {
             to_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
@@ -990,8 +953,8 @@ inline void FetchWindowRangeResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_)
     pb_kafka_streams::Reader pb_r(pb_data_);
     pb_kafka_streams::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             StoreEntry pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             entries.push_back(pb_item);

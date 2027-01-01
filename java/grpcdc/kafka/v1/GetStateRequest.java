@@ -17,8 +17,7 @@ public final class GetStateRequest implements grpcdc.Marshaler, grpcdc.Unmarshal
         Kafka_streams_processorPb.Writer pbW = new Kafka_streams_processorPb.Writer();
         pbW.stringField(1, topology);
         pbW.stringField(2, key);
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,18 +25,17 @@ public final class GetStateRequest implements grpcdc.Marshaler, grpcdc.Unmarshal
         unknownFields = new byte[0];
         topology = "";
         key = "";
-        Kafka_streams_processorPb.Reader pbR = new Kafka_streams_processorPb.Reader(data);
-        Kafka_streams_processorPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streams_processorPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     topology = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                default -> { unknownFields = Kafka_streams_processorPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

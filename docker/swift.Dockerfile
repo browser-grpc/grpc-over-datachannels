@@ -5,21 +5,25 @@
 # docker/interop.Dockerfile for cross-language runs.
 #   docker build -f docker/swift.Dockerfile -t grpc-dc-swift .
 #   docker run --rm grpc-dc-swift
-FROM swift:6.2-bookworm
+FROM rust:1-bookworm AS runtime
 WORKDIR /src
-RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs curl ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY swift ./swift
 COPY rust ./rust
 COPY crates/dc-connect ./crates/dc-connect
 COPY webrtc/rust ./webrtc/rust
 COPY crates/kafka-native ./crates/kafka-native
 COPY crates/kafka-service ./crates/kafka-service
-RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable && export PATH="$HOME/.cargo/bin:$PATH" && cd rust && cargo build --release
+RUN cd rust && cargo build --release --locked --lib
+FROM swift:6.2-bookworm
+WORKDIR /src
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs git && rm -rf /var/lib/apt/lists/*
+COPY --from=runtime /src/rust/target/release/libgrpc_dc.so ./rust/target/release/libgrpc_dc.so
+ENV GRPCDC_STRUCTDC_LIB=/src/rust/target/release/libgrpc_dc.so
+COPY swift ./swift
 COPY fixtures ./fixtures
 COPY bin ./bin
 COPY webapp/testdata ./webapp/testdata
 COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
-RUN mkdir -p swift/build && swiftc -swift-version 5 -O -L rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $PWD/rust/target/release swift/grpcdc/*.swift swift/examples/Pb.swift swift/examples/EchoMessages.swift swift/examples/EchoRequestStruct.swift swift/examples/EchoResponseStruct.swift swift/examples/StructDcBridge.swift swift/examples/EchoGrpcDc.swift swift/examples/EchoServiceImpl.swift swift/examples/StdioTransport.swift swift/examples/DynamicEchoService.swift swift/examples/interop/*.swift $(ls swift/tests/*.swift | grep -v -F -f swift/tests/exclude.txt) -o swift/build/tests && swiftc -swift-version 5 -O -L rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $PWD/rust/target/release swift/grpcdc/*.swift swift/examples/Pb.swift swift/examples/EchoMessages.swift swift/examples/EchoRequestStruct.swift swift/examples/EchoResponseStruct.swift swift/examples/StructDcBridge.swift swift/examples/EchoGrpcDc.swift swift/examples/EchoServiceImpl.swift swift/examples/StdioTransport.swift swift/examples/EchoServerStdio/main.swift -o swift/build/echo_server_stdio && swiftc -swift-version 5 -O -L rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $PWD/rust/target/release swift/grpcdc/*.swift swift/examples/Pb.swift swift/examples/EchoMessages.swift swift/examples/EchoRequestStruct.swift swift/examples/EchoResponseStruct.swift swift/examples/StructDcBridge.swift swift/examples/EchoGrpcDc.swift swift/examples/EchoServiceImpl.swift swift/examples/StdioTransport.swift swift/examples/EchoClientStdio/main.swift -o swift/build/echo_client_stdio && swiftc -swift-version 5 -O -L rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $PWD/rust/target/release swift/grpcdc/*.swift swift/examples/StdioTransport.swift swift/examples/DynamicEchoService.swift swift/examples/DynamicEchoServerStdio/main.swift -o swift/build/dynamic_echo_server_stdio
-CMD ["sh", "-c", "cd swift && ./build/tests TestCodec && ./build/tests TestClientInterceptors && ./build/tests TestEcho && ./build/tests TestBdd && ./build/tests TestDeadline && ./build/tests TestBddSchemas && ./build/tests TestPbMessages"]
+RUN mkdir -p swift/build && swiftc -swift-version 5 -O -L rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $PWD/rust/target/release swift/grpcdc/*.swift swift/examples/EchoMessages.swift swift/examples/EchoRequestStruct.swift swift/examples/EchoResponseStruct.swift swift/examples/StructDcBridge.swift swift/examples/EchoGrpcDc.swift swift/examples/EchoServiceImpl.swift swift/examples/StdioTransport.swift swift/examples/DynamicEchoService.swift swift/examples/interop/*.swift $(ls swift/tests/*.swift | grep -v -F -f swift/tests/exclude.txt) -o swift/build/tests && swiftc -swift-version 5 -O -L rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $PWD/rust/target/release swift/grpcdc/*.swift swift/examples/EchoMessages.swift swift/examples/EchoRequestStruct.swift swift/examples/EchoResponseStruct.swift swift/examples/StructDcBridge.swift swift/examples/EchoGrpcDc.swift swift/examples/EchoServiceImpl.swift swift/examples/StdioTransport.swift swift/examples/EchoServerStdio/main.swift -o swift/build/echo_server_stdio && swiftc -swift-version 5 -O -L rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $PWD/rust/target/release swift/grpcdc/*.swift swift/examples/EchoMessages.swift swift/examples/EchoRequestStruct.swift swift/examples/EchoResponseStruct.swift swift/examples/StructDcBridge.swift swift/examples/EchoGrpcDc.swift swift/examples/EchoServiceImpl.swift swift/examples/StdioTransport.swift swift/examples/EchoClientStdio/main.swift -o swift/build/echo_client_stdio && swiftc -swift-version 5 -O -L rust/target/release -lgrpc_dc -Xlinker -rpath -Xlinker $PWD/rust/target/release swift/grpcdc/*.swift swift/examples/StdioTransport.swift swift/examples/DynamicEchoService.swift swift/examples/DynamicEchoServerStdio/main.swift -o swift/build/dynamic_echo_server_stdio
+CMD ["sh", "-c", "cd swift && ./build/tests TestCodec && ./build/tests TestClientInterceptors && ./build/tests TestStructCodec && ./build/tests TestEcho && ./build/tests TestBdd && ./build/tests TestDeadline && ./build/tests TestTracing && ./build/tests TestInlinePump && ./build/tests TestEventBus && ./build/tests TestBddSchemas && ./build/tests TestPbMessages"]

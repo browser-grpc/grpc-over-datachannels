@@ -1,21 +1,11 @@
-"""Interop oracle: the generated Python client runs the
-canonical grpc interop cases (grpc.testing.TestService,
-vendored in oracle/interop) against the OFFICIAL
-TestServiceServers — grpc-java and grpc-go over direct
-HTTP/2 (grpcdc.http2.Http2Transport), and grpc-dart
-(google's package:grpc) through the bridge
-(oracle/bridge.mjs dc-to-http2; stdio = DataChannel). Case
-semantics mirror grpc's AbstractInteropTest. The dart leg
-runs the canonical case table only: the grpc-dart server
-registers no ORCA service and does not grade the compression
-rows. Skips when an oracle is not built (Dockerfile.ci
-builds all three).
-
-custom_metadata asserts the initial response metadata echo;
-trailing metadata is not surfaced by the grpc-dc frame layer
-(see oracle/interop/README.md).
+"""Canonical TestService cases against grpc-java and grpc-go over HTTP/2
+and stock grpc-dart through the DataChannel bridge. A separate fixture
+uses grpc-dart's gzip registry and a local per-query ORCA handler.
+The compression checks inspect the actual message bytes on all three
+direct HTTP/2 legs. Set GRPC_DC_REQUIRE_ORACLE=1 to require every peer.
 """
 
+import gzip
 import os
 import socket
 import subprocess
@@ -33,7 +23,7 @@ import interop_service
 import orca_grpc_dc
 import test_grpc_dc
 from stdio import StdioTransport
-from grpcdc.http2 import Http2Transport
+from grpcdc.http2 import H2_DATA, Http2Transport
 from orca_pb import OrcaLoadReportRequest
 from messages_pb import (
     BoolValue,
@@ -43,22 +33,13 @@ from messages_pb import (
     SimpleRequest,
     SimpleResponse,
     StreamingInputCallRequest,
+    StreamingInputCallResponse,
     StreamingOutputCallRequest,
     StreamingOutputCallResponse,
     TestOrcaReport,
 )
 from orca_load_report_pb import OrcaLoadReport
 from test_pb import Empty
-
-
-def oracle_skip(test, reason):
-    """Availability skip that hard-fails when GRPC_DC_REQUIRE_ORACLE
-    is set (the CI image sets it; its Dockerfile builds every
-    oracle, so a missing one there is build breakage)."""
-    if os.environ.get("GRPC_DC_REQUIRE_ORACLE"):
-        test.fail(f"oracle required but unavailable: {reason}")
-    test.skipTest(reason)
-
 
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
@@ -81,17 +62,6 @@ def kill_and_wait(proc):
                 stream.close()
         except Exception:
             pass
-
-
-def java_classpath(test):
-    target = os.path.join(ROOT, "oracle", "java", "target")
-    cp_file = os.path.join(target, "cp.txt")
-    if not os.path.exists(cp_file) or not os.path.isdir(
-        os.path.join(target, "classes")
-    ):
-        oracle_skip(test, "java oracle not built (cd oracle/java && mvn package)")
-    with open(cp_file) as f:
-        return os.path.join(target, "classes") + ":" + f.read().strip()
 
 
 def free_port():
@@ -119,96 +89,138 @@ def wait_for_port(port, proc, timeout=30.0):
     return False
 
 
-class InteropOracleBase:
+def missing_oracle(reason):
+    if os.environ.get("GRPC_DC_REQUIRE_ORACLE"):
+        raise AssertionError(f"oracle required but unavailable: {reason}")
+    raise unittest.SkipTest(reason)
+
+
+class WireProbe(Http2Transport):
+    """Capture one direction of one test RPC below gRPC message decoding.
+
+    A gzip header alone does not prove that any message used compression.
+    Observe HTTP/2 DATA, reassemble across frames and verify every envelope.
+    """
+
+    capture = None
+
+    def record(self, direction):
+        self.capture = (direction, {})
+
+    def _observe(self, direction, ftype, flags, stream_id, payload):
+        recording = self.capture
+        if not recording or recording[0] != direction or ftype != H2_DATA or not payload:
+            return
+        if flags & 0x8:  # HTTP/2 PADDED
+            payload = payload[1:len(payload) - payload[0]]
+        recording[1].setdefault(stream_id, bytearray()).extend(payload)
+
+    def _send_frame(self, ftype, stream_id, flags, payload):
+        self._observe("request", ftype, flags, stream_id, payload)
+        super()._send_frame(ftype, stream_id, flags, payload)
+
+    def _on_frame(self, ftype, flags, stream_id, payload):
+        self._observe("response", ftype, flags, stream_id, payload)
+        super()._on_frame(ftype, flags, stream_id, payload)
+
+    def check_messages(self, test, count, compressed=True):
+        direction, streams = self.capture
+        self.capture = None
+        test.assertEqual(len(streams), 1, direction)
+        data = next(iter(streams.values()))
+        cursor = 0
+        for i in range(count):
+            test.assertGreaterEqual(len(data) - cursor, 5)
+            test.assertEqual(data[cursor], int(compressed), f"{direction} message {i} flag")
+            size = int.from_bytes(data[cursor + 1:cursor + 5], "big")
+            cursor += 5
+            test.assertLessEqual(cursor + size, len(data))
+            message = data[cursor:cursor + size]
+            test.assertTrue(gzip.decompress(message) if compressed else message)
+            cursor += size
+        test.assertEqual(cursor, len(data), f"extra {direction} bytes")
+
+
+class OracleFixture:
     SERVER_KIND = "java"
+    # grpc-go mirrors the request encoding, independent of the proto flag.
+    RESPONSE_METADATA = None
 
     @classmethod
     def setUpClass(cls):
         cls.port = free_port()
-        if cls.SERVER_KIND == "java":
+        if cls.SERVER_KIND in ("java", "java-supplemental"):
             target = os.path.join(ROOT, "oracle", "java", "target")
             cp_file = os.path.join(target, "cp.txt")
             if not os.path.exists(cp_file):
-                raise unittest.SkipTest(
-                    "java oracle not built (cd oracle/java && mvn package)"
-                )
+                missing_oracle("java oracle not built (cd oracle/java && mvn package)")
             with open(cp_file) as f:
                 cp = os.path.join(target, "classes") + ":" + f.read().strip()
-            cls.server = subprocess.Popen(
-                [
-                    "java", "-cp", cp,
-                    "io.grpc.testing.integration.TestServiceServer",
-                    f"--port={cls.port}", "--use_tls=false",
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-            ready = False
-            for line in cls.server.stdout:
-                if "Server started" in line:
-                    ready = True
-                    break
-            if not ready:
-                raise unittest.SkipTest("TestServiceServer did not start")
-        elif cls.SERVER_KIND == "dart":
+            cmd = [
+                "java", "-cp", cp,
+                "io.grpc.testing.integration.TestServiceServer",
+                f"--port={cls.port}", "--use_tls=false",
+            ]
+            if cls.SERVER_KIND == "java-supplemental":
+                cmd = ["java", "-cp", cp, "dc.oracle.GzipInteropServer", str(cls.port)]
+        elif cls.SERVER_KIND in ("dart", "dart-supplemental"):
             binary = os.path.join(ROOT, "oracle", "dart-interop", "interop-server")
             if not os.path.exists(binary):
-                raise unittest.SkipTest(
-                    "dart interop server not built (cd oracle/dart-interop && "
-                    "dart compile exe bin/interop_server.dart -o interop-server)"
-                )
-            # grpc-go spells the port flag -port, grpc-dart --port.
-            cls.server = subprocess.Popen(
-                [binary, "--port", str(cls.port)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-            # Poll the TCP port until the server accepts connections.
-            if not wait_for_port(cls.port, cls.server):
-                raise unittest.SkipTest("dart TestServiceServer did not start")
-            cls.bridge = subprocess.Popen(
-                [
-                    "node", os.path.join(ROOT, "oracle", "bridge.mjs"),
-                    "dc-to-http2", "--grpc", f"127.0.0.1:{cls.port}",
-                ],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-            )
-            cls.transport = StdioTransport(cls.bridge.stdin, cls.bridge.stdout)
+                missing_oracle("Dart interop server not built (make dart-interop-oracle)")
+            cmd = [binary, "--port", str(cls.port)]
+            if cls.SERVER_KIND == "dart-supplemental":
+                cmd.append("--supplemental")
         else:
             binary = os.path.join(ROOT, "oracle", "go-interop", "interop-server")
             if not os.path.exists(binary):
-                raise unittest.SkipTest(
-                    "go interop server not built (cd oracle/go-interop && "
-                    "go build -o interop-server google.golang.org/grpc/interop/server)"
-                )
-            cls.server = subprocess.Popen(
-                [binary, "-port", str(cls.port)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
+                missing_oracle("go interop server not built (make go-interop-oracle)")
+            cmd = [binary, "-port", str(cls.port)]
+
+        cls.server = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        )
+        cls.addClassCleanup(kill_and_wait, cls.server)
+        if not wait_for_port(cls.port, cls.server):
+            raise AssertionError(f"{cls.SERVER_KIND} TestServiceServer did not start")
+
+        authority = f"127.0.0.1:{cls.port}"
+        if cls.SERVER_KIND == "dart":
+            # Preserve the canonical grpc-dart bridge coverage separately.
+            bridge = subprocess.Popen(
+                ["node", os.path.join(ROOT, "proxy/bridge.mjs"),
+                 "dc-to-http2", "--grpc", authority],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             )
-            # The Go server prints no readiness line; poll the port.
-            if not wait_for_port(cls.port, cls.server):
-                raise unittest.SkipTest("go TestServiceServer did not start")
-        if cls.SERVER_KIND != "dart":
-            cls.transport = Http2Transport(f"127.0.0.1:{cls.port}")
+            cls.addClassCleanup(kill_and_wait, bridge)
+            cls.transport = StdioTransport(bridge.stdin, bridge.stdout)
+        else:
+            cls.transport = WireProbe(authority)
+            cls.addClassCleanup(cls.transport.close)
         cls.channel = grpcdc.Channel(cls.transport)
         cls.client = test_grpc_dc.TestServiceClient(cls.channel)
 
-    @classmethod
-    def tearDownClass(cls):
-        try:
-            cls.transport.close()
-        except Exception:
-            pass
-        kill_and_wait(cls.server)
-        bridge = getattr(cls, "bridge", None)
-        if bridge is not None:
-            kill_and_wait(bridge)
+    def _check_response_stream(self, compressed):
+        self.transport.record("response")
+        sizes = [31415, 9, 2653, 58979]
+        req = StreamingOutputCallRequest(
+            response_parameters=[
+                ResponseParameters(size=size, compressed=BoolValue(value=compressed))
+                for size in sizes
+            ]
+        )
+        responses = list(self.client.StreamingOutputCall(req, metadata=self.RESPONSE_METADATA))
+        self.assertEqual(
+            [len(r.payload.body) for r in responses], sizes
+        )
+        self.transport.check_messages(self, len(sizes), compressed)
 
+
+class CompressedStream(OracleFixture):
+    def test_server_compressed_streaming(self):
+        self._check_response_stream(compressed=True)
+
+
+class InteropOracleBase(OracleFixture):
     def test_empty_unary(self):
         resp = self.client.EmptyCall(Empty())
         self.assertIsInstance(resp, Empty)
@@ -252,90 +264,6 @@ class InteropOracleBase:
     def test_empty_stream(self):
         responses = list(self.client.FullDuplexCall([]))
         self.assertEqual(responses, [])
-
-    def test_client_compressed_unary(self):
-        # Gzip-compressed request (grpc-encoding call metadata);
-        # the reference server only accepts when the request
-        # really arrives compressed (expect_compressed).
-        resp = self.client.UnaryCall(
-            SimpleRequest(
-                expect_compressed=BoolValue(value=True),
-                response_size=31415,
-                payload=Payload(body=zeros(271828)),
-            ),
-            metadata={"grpc-encoding": "gzip"},
-        )
-        self.assertEqual(len(resp.payload.body), 31415)
-        self.assertEqual(resp.payload.body, zeros(31415))
-
-    def test_server_compressed_unary(self):
-        # The server gzip-compresses the response
-        # (response_compressed); the transport decompresses, so
-        # the payload arrives intact and decodable.
-        resp = self.client.UnaryCall(
-            SimpleRequest(
-                response_compressed=BoolValue(value=True),
-                response_size=31415,
-                payload=Payload(body=zeros(271828)),
-            )
-        )
-        self.assertEqual(len(resp.payload.body), 31415)
-        self.assertEqual(resp.payload.body, zeros(31415))
-
-    def test_client_compressed_streaming(self):
-        sizes = [27182, 8, 1828, 45904]
-        reqs = [
-            StreamingInputCallRequest(payload=Payload(body=zeros(size)))
-            for size in sizes
-        ]
-        resp = self.client.StreamingInputCall(
-            reqs, metadata={"grpc-encoding": "gzip"}
-        )
-        self.assertEqual(resp.aggregated_payload_size, sum(sizes))
-
-    def test_server_compressed_streaming(self):
-        sizes = [31415, 9, 2653, 58979]
-        req = StreamingOutputCallRequest(
-            response_parameters=[
-                ResponseParameters(size=size) for size in sizes
-            ]
-        )
-        responses = list(self.client.StreamingOutputCall(req))
-        self.assertEqual(
-            [len(r.payload.body) for r in responses], sizes
-        )
-
-    def test_orca_per_rpc(self):
-        # Upstream orca_per_rpc: the per-request TestOrcaReport
-        # comes back as the serialized OrcaLoadReport in the
-        # endpoint-load-metrics-bin trailer (base64 -bin value;
-        # servers may send it unpadded, as grpc-go does).
-        import base64
-
-        stream = self.channel.unary_stream(
-            "/grpc.testing.TestService/UnaryCall",
-            SimpleRequest(
-                orca_per_query_report=TestOrcaReport(
-                    cpu_utilization=0.8210,
-                    memory_utilization=0.5847,
-                    request_cost={"cost": 3456.32},
-                    utilization={"util": 0.30499},
-                )
-            ),
-            None,
-        )
-        stream.recv(SimpleResponse())
-        with self.assertRaises(EOFError):
-            stream.recv(SimpleResponse())
-        encoded = stream.trailers.get("endpoint-load-metrics-bin")
-        self.assertIsNotNone(encoded, stream.trailers)
-        padded = encoded + "=" * (-len(encoded) % 4)
-        report = OrcaLoadReport()
-        report.unmarshal_dc(base64.b64decode(padded))
-        self.assertEqual(report.cpu_utilization, 0.8210)
-        self.assertEqual(report.mem_utilization, 0.5847)
-        self.assertEqual(report.request_cost.get("cost"), 3456.32)
-        self.assertEqual(report.utilization.get("util"), 0.30499)
 
     def test_custom_metadata(self):
         # Upstream custom_metadata: echo-initial returns as
@@ -424,12 +352,12 @@ class InteropOracleBase:
 
     def test_cancel_after_begin(self):
         stream = self.channel._open(
-            "/grpc.testing.TestService/StreamingOutputCall", None
+            "/grpc.testing.TestService/StreamingInputCall", None
         )
         self.channel.cancel(stream)
         with self.assertRaises(grpcdc.StatusError) as ctx:
             while True:
-                stream.recv(StreamingOutputCallResponse())
+                stream.recv(StreamingInputCallResponse())
         self.assertEqual(ctx.exception.code, 1)
 
     def test_cancel_after_first_response(self):
@@ -495,12 +423,103 @@ def feed_and_read_oob(test, client, orca):
     test.fail("no matching OOB report within 30s")
 
 
-class TestInteropOracleJava(InteropOracleBase, unittest.TestCase):
+class CompressionAndOrca(OracleFixture):
+    def test_client_compressed_unary(self):
+        self.transport.record("request")
+        # Gzip-compressed request (grpc-encoding call metadata);
+        # the reference server only accepts when the request
+        # really arrives compressed (expect_compressed).
+        resp = self.client.UnaryCall(
+            SimpleRequest(
+                expect_compressed=BoolValue(value=True),
+                response_size=31415,
+                payload=Payload(body=zeros(271828)),
+            ),
+            metadata={"grpc-encoding": "gzip"},
+        )
+        self.assertEqual(len(resp.payload.body), 31415)
+        self.assertEqual(resp.payload.body, zeros(31415))
+        self.transport.check_messages(self, 1)
+
+    def test_server_compressed_unary(self):
+        self.transport.record("response")
+        # The server gzip-compresses the response
+        # (response_compressed); the transport decompresses, so
+        # the payload arrives intact and decodable.
+        resp = self.client.UnaryCall(
+            SimpleRequest(
+                response_compressed=BoolValue(value=True),
+                response_size=31415,
+                payload=Payload(body=zeros(271828)),
+            ),
+            metadata=self.RESPONSE_METADATA,
+        )
+        self.assertEqual(len(resp.payload.body), 31415)
+        self.assertEqual(resp.payload.body, zeros(31415))
+        self.transport.check_messages(self, 1)
+
+    def test_client_compressed_streaming(self):
+        self.transport.record("request")
+        sizes = [27182, 8, 1828, 45904]
+        reqs = [
+            StreamingInputCallRequest(payload=Payload(body=zeros(size)),
+                                      expect_compressed=BoolValue(value=True))
+            for size in sizes
+        ]
+        resp = self.client.StreamingInputCall(
+            reqs, metadata={"grpc-encoding": "gzip"}
+        )
+        self.assertEqual(resp.aggregated_payload_size, sum(sizes))
+        self.transport.check_messages(self, len(sizes))
+
+    def test_orca_per_rpc(self):
+        # Upstream orca_per_rpc: the per-request TestOrcaReport
+        # comes back as the serialized OrcaLoadReport in the
+        # endpoint-load-metrics-bin trailer (base64 -bin value;
+        # servers may send it unpadded, as grpc-go does).
+        import base64
+
+        stream = self.channel.unary_stream(
+            "/grpc.testing.TestService/UnaryCall",
+            SimpleRequest(
+                orca_per_query_report=TestOrcaReport(
+                    cpu_utilization=0.8210,
+                    memory_utilization=0.5847,
+                    request_cost={"cost": 3456.32},
+                    utilization={"util": 0.30499},
+                )
+            ),
+            None,
+        )
+        stream.recv(SimpleResponse())
+        with self.assertRaises(EOFError):
+            stream.recv(SimpleResponse())
+        encoded = stream.trailers.get("endpoint-load-metrics-bin")
+        self.assertIsNotNone(encoded, stream.trailers)
+        padded = encoded + "=" * (-len(encoded) % 4)
+        report = OrcaLoadReport()
+        report.unmarshal_dc(base64.b64decode(padded))
+        self.assertEqual(report.cpu_utilization, 0.8210)
+        self.assertEqual(report.mem_utilization, 0.5847)
+        self.assertEqual(report.request_cost.get("cost"), 3456.32)
+        self.assertEqual(report.utilization.get("util"), 0.30499)
+
+
+class TestInteropOracleJava(InteropOracleBase, CompressionAndOrca, unittest.TestCase):
     SERVER_KIND = "java"
 
+    def test_default_streaming_encoding(self):
+        # The stock Java streaming handler does not select a compressor.
+        self._check_response_stream(compressed=False)
 
-class TestInteropOracleGo(InteropOracleBase, unittest.TestCase):
+
+class TestInteropJavaSupplement(CompressedStream, unittest.TestCase):
+    SERVER_KIND = "java-supplemental"
+
+
+class TestInteropOracleGo(InteropOracleBase, CompressionAndOrca, CompressedStream, unittest.TestCase):
     SERVER_KIND = "go"
+    RESPONSE_METADATA = {"grpc-encoding": "gzip"}
 
     def test_orca_oob_stream(self):
         # OpenRcaService against the reference Go server (its
@@ -513,23 +532,9 @@ class TestInteropOracleGo(InteropOracleBase, unittest.TestCase):
 class TestInteropOracleDart(InteropOracleBase, unittest.TestCase):
     SERVER_KIND = "dart"
 
-    # The grpc-dart server registers no ORCA service and does not
-    # grade the compression rows (they run on the Go/Java legs
-    # above); the dart leg runs the canonical case table only.
-    def test_orca_per_rpc(self):
-        self.skipTest("grpc-dart server has no ORCA per-RPC report")
 
-    def test_client_compressed_unary(self):
-        self.skipTest("grpc-dart server does not grade compression rows")
-
-    def test_server_compressed_unary(self):
-        self.skipTest("grpc-dart server does not grade compression rows")
-
-    def test_client_compressed_streaming(self):
-        self.skipTest("grpc-dart server does not grade compression rows")
-
-    def test_server_compressed_streaming(self):
-        self.skipTest("grpc-dart server does not grade compression rows")
+class TestInteropDartSupplement(CompressionAndOrca, CompressedStream, unittest.TestCase):
+    SERVER_KIND = "dart-supplemental"
 
 
 class TestOrcaOobStreamLoopback(unittest.TestCase):

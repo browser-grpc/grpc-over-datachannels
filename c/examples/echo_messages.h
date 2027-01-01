@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef GRPCDC_RUST_CORE
+#include "dc_session.h"
+#endif
 typedef struct { uint8_t *data; size_t len; } EchoPbBytes;
 
 static inline EchoPbBytes EchoPb_bytes_empty(void) { EchoPbBytes b; b.data = NULL; b.len = 0; return b; }
@@ -19,8 +22,14 @@ typedef struct { uint8_t *data; size_t len; size_t cap; } EchoPbWriter;
 static inline void EchoPb_writer_init(EchoPbWriter *w) { w->data = NULL; w->len = 0; w->cap = 0; }
 static inline void EchoPb_writer_free(EchoPbWriter *w) { free(w->data); w->data = NULL; w->len = w->cap = 0; }
 static inline void EchoPb_writer_reserve(EchoPbWriter *w, size_t n) { if (w->len + n > w->cap) { size_t cap = w->cap ? w->cap * 2 : 64; while (cap < w->len + n) cap *= 2; w->data = (uint8_t *)realloc(w->data, cap); w->cap = cap; } }
-static inline void EchoPb_writer_varint(EchoPbWriter *w, uint64_t v) { EchoPb_writer_reserve(w, 10); while (v > 0x7f) { w->data[w->len++] = (uint8_t)((v & 0x7f) | 0x80); v >>= 7; } w->data[w->len++] = (uint8_t)v; }
-static inline void EchoPb_writer_tag(EchoPbWriter *w, int field, int wire) { EchoPb_writer_varint(w, (uint64_t)((field << 3) | wire)); }
+static inline void EchoPb_writer_varint(EchoPbWriter *w, uint64_t v) { EchoPb_writer_reserve(w, 10);
+#ifdef GRPCDC_RUST_CORE
+    w->len += dc_control_pb_write(v, w->data + w->len, 10);
+#else
+    while (v > 0x7f) { w->data[w->len++] = (uint8_t)((v & 0x7f) | 0x80); v >>= 7; } w->data[w->len++] = (uint8_t)v;
+#endif
+}
+static inline void EchoPb_writer_tag(EchoPbWriter *w, int field, int wire) { EchoPb_writer_varint(w, ((uint64_t)field << 3) | (uint64_t)wire); }
 static inline void EchoPb_writer_bytes_field(EchoPbWriter *w, int field, const uint8_t *payload, size_t len) { EchoPb_writer_tag(w, field, 2); EchoPb_writer_varint(w, (uint64_t)len); EchoPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
 static inline void EchoPb_writer_string_field(EchoPbWriter *w, int field, const char *value) { if (!value || !value[0]) return; EchoPb_writer_bytes_field(w, field, (const uint8_t *)value, strlen(value)); }
 static inline void EchoPb_writer_raw(EchoPbWriter *w, const uint8_t *payload, size_t len) { EchoPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
@@ -36,25 +45,70 @@ static inline EchoPbBytes EchoPb_writer_to_bytes(EchoPbWriter *w) { EchoPbBytes 
 
 typedef struct { int number; int wire; uint64_t varint_value; EchoPbBytes bytes_value; uint64_t fixed_value; EchoPbBytes raw_value; } EchoPbField;
 
-typedef struct { const uint8_t *buf; size_t len; size_t pos; } EchoPbReader;
+typedef struct { const uint8_t *buf; size_t len; size_t pos; bool failed; } EchoPbReader;
 
-static inline void EchoPb_reader_init(EchoPbReader *r, const uint8_t *buf, size_t len) { r->buf = buf; r->len = len; r->pos = 0; }
-static inline bool EchoPb_reader_done(const EchoPbReader *r) { return r->pos >= r->len; }
-static inline uint64_t EchoPb_reader_varint(EchoPbReader *r) { uint64_t result = 0; int shift = 0; while (1) { if (r->pos >= r->len) return result; uint8_t b = r->buf[r->pos++]; result |= (uint64_t)(b & 0x7f) << shift; if ((b & 0x80) == 0) return result; shift += 7; if (shift >= 64) return result; } }
-static inline uint32_t EchoPb_reader_fixed_u32(EchoPbReader *r) { uint32_t v = 0; for (int i = 0; i < 4; i++) { if (r->pos < r->len) v |= (uint32_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline uint64_t EchoPb_reader_fixed_u64(EchoPbReader *r) { uint64_t v = 0; for (int i = 0; i < 8; i++) { if (r->pos < r->len) v |= (uint64_t)r->buf[r->pos++] << (8 * i); } return v; }
+static inline void EchoPb_reader_init(EchoPbReader *r, const uint8_t *buf, size_t len) { r->buf = buf; r->len = len; r->pos = 0; r->failed = len && !buf; }
+static inline bool EchoPb_reader_done(const EchoPbReader *r) { return r->failed || r->pos >= r->len; }
+static inline uint64_t EchoPb_reader_varint(EchoPbReader *r) {
+#ifdef GRPCDC_RUST_CORE
+    dc_pb_prefix_t p;
+    size_t n = (r->failed || r->pos >= r->len) ? 0 : dc_pb_read(r->buf + r->pos, r->len - r->pos, 0, &p);
+    if (!n) { r->failed = true; return 0; }
+    r->pos += n;
+    return p.bits;
+#else
+    uint64_t result = 0;
+    unsigned shift = 0;
+    while (!r->failed && r->pos < r->len) {
+        uint8_t b = r->buf[r->pos++];
+        if (shift == 63 && b > 1) break;
+        result |= (uint64_t)(b & 0x7f) << shift;
+        if (b < 128) return result;
+        shift += 7;
+    }
+    r->failed = true;
+    return 0;
+#endif
+}
+static inline uint32_t EchoPb_reader_fixed_u32(EchoPbReader *r) {
+    if (r->failed || 4 > r->len - r->pos) { r->failed = true; return 0; }
+    uint32_t v = 0;
+    for (unsigned i = 0; i < 4; i++) v |= (uint32_t)r->buf[r->pos++] << (8 * i);
+    return v;
+}
+static inline uint64_t EchoPb_reader_fixed_u64(EchoPbReader *r) {
+    if (r->failed || 8 > r->len - r->pos) { r->failed = true; return 0; }
+    uint64_t v = 0;
+    for (unsigned i = 0; i < 8; i++) v |= (uint64_t)r->buf[r->pos++] << (8 * i);
+    return v;
+}
 static inline bool EchoPb_reader_next(EchoPbReader *r, EchoPbField *field) {
-    if (r->pos >= r->len) return false;
+    if (r->failed || r->pos >= r->len) return false;
     size_t start = r->pos;
-    uint64_t tag = EchoPb_reader_varint(r); field->number = (int)(tag >> 3); field->wire = (int)(tag & 7);
+#ifdef GRPCDC_RUST_CORE
+    dc_pb_prefix_t p;
+    size_t n = dc_pb_read(r->buf + start, r->len - start, -1, &p);
+    if (!n) { r->failed = true; return false; }
+    r->pos += n;
+    field->number = (int)(p.tag >> 3); field->wire = (int)(p.tag & 7);
+    field->varint_value = field->wire == 0 ? p.bits : 0;
+    field->fixed_value = field->wire == 0 ? 0 : p.bits;
+    field->bytes_value.data = field->wire ? (uint8_t *)(r->buf + start + p.start) : NULL;
+    field->bytes_value.len = field->wire ? n - p.start : 0;
+#else
+    uint64_t tag = EchoPb_reader_varint(r);
+    if (tag < 8 || tag > UINT32_MAX) { r->failed = true; return false; }
+    field->number = (int)(tag >> 3); field->wire = (int)(tag & 7);
     field->varint_value = 0; field->fixed_value = 0; field->bytes_value.data = NULL; field->bytes_value.len = 0;
     switch (field->wire) {
         case 0: field->varint_value = EchoPb_reader_varint(r); break;
-        case 2: { uint64_t n = EchoPb_reader_varint(r); if (r->pos + (size_t)n > r->len) n = r->len - r->pos; field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = (size_t)n; r->pos += (size_t)n; break; }
-        case 1: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 8 <= r->len - r->pos ? 8 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        case 5: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 4 <= r->len - r->pos ? 4 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        default: return false;
+        case 2: { uint64_t n = EchoPb_reader_varint(r); if (r->failed || n > r->len - r->pos) { r->failed = true; return false; } field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = (size_t)n; r->pos += (size_t)n; break; }
+        case 5: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 4; field->fixed_value = EchoPb_reader_fixed_u32(r); break;
+        case 1: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 8; field->fixed_value = EchoPb_reader_fixed_u64(r); break;
+        default: r->failed = true; return false;
     }
+    if (r->failed) return false;
+#endif
     field->raw_value.data = (uint8_t *)(r->buf + start); field->raw_value.len = r->pos - start;
     return true;
 }
@@ -77,10 +131,14 @@ struct EchoResponse {
 
 static inline void EchoRequest_init(EchoRequest *m);
 static inline EchoPbBytes EchoRequest_marshal(const EchoRequest *m);
+static inline bool EchoRequest_unmarshal_checked(EchoRequest *m, const uint8_t *data, size_t len);
 static inline void EchoRequest_unmarshal(EchoRequest *m, const uint8_t *data, size_t len);
+static inline void EchoRequest_clear_decoded(EchoRequest *m);
 static inline void EchoResponse_init(EchoResponse *m);
 static inline EchoPbBytes EchoResponse_marshal(const EchoResponse *m);
+static inline bool EchoResponse_unmarshal_checked(EchoResponse *m, const uint8_t *data, size_t len);
 static inline void EchoResponse_unmarshal(EchoResponse *m, const uint8_t *data, size_t len);
+static inline void EchoResponse_clear_decoded(EchoResponse *m);
 
 static inline void EchoRequest_init(EchoRequest *m) {
     memset(m, 0, sizeof(*m));
@@ -96,34 +154,46 @@ static inline EchoPbBytes EchoRequest_marshal(const EchoRequest *m) {
     return EchoPb_writer_to_bytes(&w);
 }
 
-static inline void EchoRequest_unmarshal(EchoRequest *m, const uint8_t *data, size_t len) {
+static inline bool EchoRequest_unmarshal_checked(EchoRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->message = "";
+    m->message = NULL;
+    EchoPbWriter unknown; EchoPb_writer_init(&unknown);
     EchoPbReader r; EchoPb_reader_init(&r, data, len);
     EchoPbField field;
     while (EchoPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->message);
                     m->message = EchoPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->count = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->delay_ms = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                EchoPbBytes raw = EchoPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: EchoPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = EchoPb_writer_to_bytes(&unknown);
+    if (r.failed) { EchoRequest_clear_decoded(m); return false; }
+    if (!m->message) m->message = EchoPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void EchoRequest_unmarshal(EchoRequest *m, const uint8_t *data, size_t len) {
+    (void)EchoRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void EchoRequest_clear_decoded(EchoRequest *m) {
+    if (!m) return;
+    free(m->message);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void EchoResponse_init(EchoResponse *m) {
@@ -139,30 +209,42 @@ static inline EchoPbBytes EchoResponse_marshal(const EchoResponse *m) {
     return EchoPb_writer_to_bytes(&w);
 }
 
-static inline void EchoResponse_unmarshal(EchoResponse *m, const uint8_t *data, size_t len) {
+static inline bool EchoResponse_unmarshal_checked(EchoResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->message = "";
+    m->message = NULL;
+    EchoPbWriter unknown; EchoPb_writer_init(&unknown);
     EchoPbReader r; EchoPb_reader_init(&r, data, len);
     EchoPbField field;
     while (EchoPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->message);
                     m->message = EchoPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->index = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                EchoPbBytes raw = EchoPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: EchoPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = EchoPb_writer_to_bytes(&unknown);
+    if (r.failed) { EchoResponse_clear_decoded(m); return false; }
+    if (!m->message) m->message = EchoPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void EchoResponse_unmarshal(EchoResponse *m, const uint8_t *data, size_t len) {
+    (void)EchoResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void EchoResponse_clear_decoded(EchoResponse *m) {
+    if (!m) return;
+    free(m->message);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 #endif /* GRPCDC_ECHO_MESSAGES_H */

@@ -48,10 +48,19 @@ impl WebRtcDc {
     pub fn stats(&self) -> Option<dc_webrtc::sctp::AssociationStats> {
         self.endpoint.stats()
     }
+
+    /// Snapshot the DataChannel leg when the association is available.
+    pub fn link_stats(&self) -> crate::link_stats::LinkStats {
+        crate::link_stats::LinkStats { sctp: self.stats(), ..Default::default() }
+    }
 }
 
 #[async_trait]
 impl DcTransport for WebRtcDc {
+    fn link_stats(&self) -> crate::link_stats::LinkStats {
+        WebRtcDc::link_stats(self)
+    }
+
     async fn send(&self, msg: Bytes) -> Result<(), Status> {
         self.channel
             .send_binary(&msg)

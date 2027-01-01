@@ -9,19 +9,14 @@ public final class PutStateResponse implements grpcdc.Marshaler, grpcdc.Unmarsha
     @Override
     public byte[] marshalDc() {
         Kafka_streams_processorPb.Writer pbW = new Kafka_streams_processorPb.Writer();
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
-        Kafka_streams_processorPb.Reader pbR = new Kafka_streams_processorPb.Reader(data);
-        Kafka_streams_processorPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                default -> { unknownFields = Kafka_streams_processorPb.concatBytes(unknownFields, pbField.rawValue); }
-            }
-        }
+        unknownFields = Kafka_streams_processorPb.readFields(data, pbField -> {
+            return false;
+        });
     }
 }

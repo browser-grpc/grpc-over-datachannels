@@ -17,6 +17,10 @@
 // that the Rust mux does not also implement and test.
 //   import { createConnectMuxTransport } from "grpc-dc/connectmux";
 
+import { ACTIVE_STREAMS, BUFFER_BYTES, MESSAGE_BYTES, FrameBudget, FrameQueue,
+  alarm, pullSource, responsesIterable, binaryBytes, listenDataChannel, readU32BE, writeU32BE } from "./flow.js";
+import { grpcKinds, rpcKinds } from "./rpc_kinds.js";
+
 export const MuxFlag = {
   Compressed: 0x01,
   EndStream: 0x02,
@@ -25,16 +29,17 @@ export const MuxFlag = {
 };
 
 export function encodeEnvelope(flags, payload) {
+  if (payload.byteLength > MESSAGE_BYTES) throw new MuxConnectError("envelope too large",8);
   const out = new Uint8Array(5 + payload.length);
   out[0] = flags;
-  new DataView(out.buffer).setUint32(1, payload.length, false);
+  writeU32BE(out, 1, payload.length);
   out.set(payload, 5);
   return out;
 }
 
 export function encodeMuxFrame(streamId, envelopeBytes) {
   const out = new Uint8Array(4 + envelopeBytes.length);
-  new DataView(out.buffer).setUint32(0, streamId, false);
+  writeU32BE(out, 0, streamId);
   out.set(envelopeBytes, 4);
   return out;
 }
@@ -51,10 +56,16 @@ function detailBase64(bytes) {
   return btoa(binary).replace(/=+$/, "");
 }
 
+// Connect encodes metadata as repeated values, even when a generated
+// service provided only one string. Preserve arrays supplied by Connect-ES.
+function muxMetadata(fields) {
+  return Object.fromEntries(Object.entries(fields ?? {}).map(([k,v]) => [k,Array.isArray(v) ? v : [v]]));
+}
+
 export function endStreamToJson(end) {
   const obj = {};
   if (end.metadata && Object.keys(end.metadata).length) {
-    obj.metadata = end.metadata;
+    obj.metadata = muxMetadata(end.metadata);
   }
   if (end.error) obj.error = end.error;
   return textEncoder.encode(JSON.stringify(obj));
@@ -62,11 +73,7 @@ export function endStreamToJson(end) {
 
 export function endStreamFromJson(bytes) {
   const obj = JSON.parse(textDecoder.decode(bytes));
-  const metadata = {};
-  for (const [k, v] of Object.entries(obj.metadata ?? {})) {
-    metadata[k] = Array.isArray(v) ? v : [v];
-  }
-  return { metadata, error: obj.error ?? undefined };
+  return {metadata:muxMetadata(obj.metadata), error:obj.error ?? undefined};
 }
 
 export const CodeName = {
@@ -120,537 +127,393 @@ function metadataToHeaders(mdList) {
  */
 export class MuxClient {
   #channel;
-  #nextId = 1;
-  #streams = new Map(); // id -> {queue, waiters, ended, error}
+  #nextId;
+  #streams = new Map();
+  #complete = new Map();
+  #budget = new FrameBudget();
+  #closed = false;
 
   constructor(channel, { parity = "odd" } = {}) {
     this.#nextId = parity === "even" ? 2 : 1;
     this.#channel = channel;
-    channel.onMessage((bytes) => this.#onMessage(bytes));
-    channel.onClose?.(() => this.#onClose());
+    channel.onMessage(bytes => this.#onMessage(bytes));
+    channel.onClose?.(() => {
+      this.#closed = true;
+      for (const id of this.#streams.keys())
+        this.#finish(id,new MuxConnectError("data channel closed",14));
+    });
   }
 
-  #streamState(id) {
-    let s = this.#streams.get(id);
-    if (!s) {
-      s = { queue: [], waiters: [], ended: false, error: null, end: null };
-      this.#streams.set(id, s);
+  #finish(id,error) {
+    const stream = this.#streams.get(id);
+    if (!stream) return;
+    this.#streams.delete(id);
+    // A structural host can deliver a synchronous reply before events()
+    // attaches. Keep a bounded history, including late local cancellation.
+    if (!stream.reading) {
+      if (this.#complete.size >= ACTIVE_STREAMS) {
+        const oldest = this.#complete.keys().next().value;
+        this.#complete.get(oldest).discard();
+        this.#complete.delete(oldest);
+      }
+      this.#complete.set(id,stream);
     }
-    return s;
-  }
-
-  #push(id, item) {
-    const s = this.#streamState(id);
-    if (s.ended) s.cleanup?.();
-    const waiter = s.waiters.shift();
-    if (waiter) waiter(item);
-    else s.queue.push(item);
+    if (error) stream.fail(error);
+    else stream.end();
   }
 
   #onMessage(bytes) {
     if (bytes.length < 9) return;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const streamId = view.getUint32(0, false);
-    const flags = bytes[4];
-    const len = view.getUint32(5, false);
-    const current = this.#streams.get(streamId);
-    if (!current || current.ended) return;
-    // A synchronous handler can block the event loop past the deadline.
-    // A response task can then run before the overdue timer.
-    if (current.deadline != null && performance.now() >= current.deadline) {
-      return this.reset(streamId, 4, "deadline exceeded");
-    }
-    if (len !== bytes.length - 9) return this.reset(streamId, 13, "invalid envelope length");
+    const id = readU32BE(bytes, 0);
+    const stream = this.#streams.get(id);
+    if (!stream) return;
+    if (stream.deadline != null && performance.now() >= stream.deadline)
+      return this.reset(id,4,"deadline exceeded");
+    const flags = bytes[4], len = readU32BE(bytes, 5);
+    if (len !== bytes.length-9) return this.reset(id,13,"invalid envelope length");
+    if (len > MESSAGE_BYTES) return this.reset(id,8,"envelope too large");
     const payload = bytes.subarray(9);
+    let item;
     if (flags === MuxFlag.Headers) {
-      let headers = {};
-      try {
-        headers = JSON.parse(textDecoder.decode(payload));
-      } catch { return this.reset(streamId, 13, "invalid response headers"); }
-      this.#push(streamId, { kind: "headers", headers });
-      return;
-    }
-    if (flags === MuxFlag.EndStream) {
-      let end;
-      try {
-        end = endStreamFromJson(payload);
-      } catch {
-        end = { metadata: {}, error: { code: "unknown", message: "bad end-stream" } };
-      }
-      const s = this.#streamState(streamId);
-      s.end = end;
-      s.ended = true;
-      this.#push(streamId, { kind: "end", end });
+      try { item = {kind:"headers",headers:JSON.parse(textDecoder.decode(payload))}; }
+      catch { return this.reset(id,13,"invalid response headers"); }
+    } else if (flags === MuxFlag.EndStream) {
+      try { item = {kind:"end",end:endStreamFromJson(payload)}; }
+      catch { return this.#finish(id,new MuxConnectError("bad end-stream",2)); }
     } else if (flags === MuxFlag.Reset) {
-      let code = 2;
-      let message = "";
-      try {
-        const obj = JSON.parse(textDecoder.decode(payload));
-        code = CodeFromName[obj.code] ?? 2;
-        message = obj.message ?? "";
-      } catch { /* keep defaults */ }
-      const s = this.#streamState(streamId);
-      s.error = new MuxConnectError(message, code);
-      s.ended = true;
-      this.#push(streamId, { kind: "error", error: s.error });
-    } else {
-      this.#push(streamId, {
-        kind: "data",
-        payload,
-        compressed: (flags & MuxFlag.Compressed) !== 0,
-      });
-    }
-  }
-
-  #onClose() {
-    // Streams still open end as UNAVAILABLE, never
-    // silently (grpc-web#1563 lesson, as in Rust mux).
-    for (const [id, s] of this.#streams) {
-      if (!s.ended) {
-        s.error = new MuxConnectError("data channel closed", 14);
-        s.ended = true;
-        this.#push(id, { kind: "error", error: s.error });
-      }
-    }
+      let reset;
+      try { reset = JSON.parse(textDecoder.decode(payload)); } catch { /* unknown */ }
+      return this.#finish(id,new MuxConnectError(reset?.message ?? "",CodeFromName[reset?.code] ?? 2));
+    } else if (flags === 0 || flags === MuxFlag.Compressed) {
+      item = {kind:"data",payload,compressed:flags === MuxFlag.Compressed};
+    } else return this.reset(id,13,"invalid envelope flags");
+    if (!stream.push(item,len)) return this.reset(id,8,"receive queue full");
+    if (item.kind === "end") this.#finish(id);
   }
 
   /** Open a stream: send headers, return the stream id. */
   open(path, kind, metadata, { signal, timeoutMs } = {}) {
-    if (signal?.aborted) throw new MuxConnectError("canceled", 1);
-    if (timeoutMs != null && (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647)) {
+    if (signal?.aborted) throw new MuxConnectError("canceled",1);
+    if (this.#closed) throw new MuxConnectError("data channel closed",14);
+    if (timeoutMs != null && (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647))
       throw new RangeError("invalid Connect timeout");
-    }
-    if (this.#nextId > 0xffffffff) throw new MuxConnectError("stream IDs exhausted", 8);
+    if (this.#streams.size >= ACTIVE_STREAMS) throw new MuxConnectError("too many active streams",8);
+    if (this.#nextId > 0xffffffff) throw new MuxConnectError("stream IDs exhausted",8);
     const id = this.#nextId;
     this.#nextId += 2;
     const obj = Object.create(null);
     obj[":path"] = path;
-    for (const [k, v] of [...metadata, ["connect-kind", kind]]) {
-      (obj[k] ??= []).push(v);
-    }
-    const s = this.#streamState(id);
+    for (const [k,v] of [...metadata,["connect-kind",kind]]) (obj[k] ??= []).push(v);
+    const stream = new FrameQueue(this.#budget);
+    this.#streams.set(id,stream);
     const cancel = () => this.reset(id);
-    let timer;
-    s.cleanup = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", cancel);
-    };
+    let disarm;
+    stream.onEnd(() => {
+      disarm?.();
+      signal?.removeEventListener("abort",cancel);
+    });
     if (timeoutMs > 0) {
       const delay = Math.ceil(timeoutMs);
-      s.deadline = performance.now() + delay;
+      stream.deadline = performance.now()+delay;
       obj["connect-timeout-ms"] = [String(delay)];
-      timer = setTimeout(() => this.reset(id, 4, "deadline exceeded"), delay);
+      disarm = alarm(stream.deadline,() => this.reset(id,4,"deadline exceeded"));
     }
-    signal?.addEventListener("abort", cancel, { once: true });
+    signal?.addEventListener("abort",cancel,{once:true});
     try {
-      this.#channel.send(
-        encodeMuxFrame(id, encodeEnvelope(MuxFlag.Headers, textEncoder.encode(JSON.stringify(obj)))),
-      );
+      this.#channel.send(encodeMuxFrame(id,encodeEnvelope(MuxFlag.Headers,textEncoder.encode(JSON.stringify(obj)))));
     } catch (err) {
-      s.cleanup();
       this.#streams.delete(id);
+      this.#complete.delete(id);
+      stream.discard();
+      stream.end();
       throw err;
     }
     return id;
   }
 
-  active(id) { return this.#streams.get(id)?.ended === false; }
+  active(id) { return this.#streams.has(id); }
 
-  sendData(id, payload, compressed = false) {
+  onEnd(id,fn) {
+    const stream = this.#streams.get(id);
+    if (stream) stream.onEnd(fn);
+    else fn();
+  }
+
+  sendData(id,payload,compressed = false) {
     if (!this.active(id)) return;
-    this.#channel.send(
-      encodeMuxFrame(id, encodeEnvelope(compressed ? MuxFlag.Compressed : 0, payload)),
-    );
+    this.#channel.send(encodeMuxFrame(id,encodeEnvelope(compressed ? MuxFlag.Compressed : 0,payload)));
   }
 
   halfClose(id) {
-    if (!this.active(id)) return;
-    this.#channel.send(
-      encodeMuxFrame(id, encodeEnvelope(MuxFlag.EndStream, endStreamToJson({ metadata: {} }))),
-    );
+    if (this.active(id))
+      this.#channel.send(encodeMuxFrame(id,encodeEnvelope(MuxFlag.EndStream,endStreamToJson({}))));
   }
 
-  reset(id, code = 1, message = "canceled") {
+  reset(id,code = 1,message = "canceled") {
     if (!this.active(id)) return;
-    const s = this.#streams.get(id);
-    s.ended = true;
-    s.queue.length = 0;
-    this.#push(id, { kind: "error", error: new MuxConnectError(message, code) });
+    this.#finish(id,new MuxConnectError(message,code));
     try {
-      this.#channel.send(encodeMuxFrame(id, encodeEnvelope(MuxFlag.Reset,
-        textEncoder.encode(JSON.stringify({ code: CodeName[code] ?? "canceled", message })),
-      )));
-    } catch { /* Local cancellation also works after a transport failure. */ }
+      this.#channel.send(encodeMuxFrame(id,encodeEnvelope(MuxFlag.Reset,
+        textEncoder.encode(JSON.stringify({code:CodeName[code] ?? "canceled",message})))));
+    } catch { /* Cancellation also works after a transport failure. */ }
   }
 
-  /** One consumer per stream. Breaking iteration cancels pending work. */
-  async *events(id) {
-    const s = this.#streams.get(id);
-    if (!s) throw new MuxConnectError("unknown stream", 13);
-    try {
-      while (s.queue.length || !s.ended) {
-        yield s.queue.shift() ?? await new Promise(resolve => s.waiters.push(resolve));
-      }
-    } finally {
-      this.reset(id);
-      this.#streams.delete(id);
-    }
+  /** One consumer per stream. Return immediately wakes a pending next(). */
+  events(id) {
+    const stream = this.#streams.get(id) ?? this.#complete.get(id);
+    if (!stream || stream.reading) throw new MuxConnectError("unknown or consumed stream",13);
+    stream.reading = true;
+    this.#complete.delete(id);
+    let done = false;
+    return {
+      [Symbol.asyncIterator]() { return this; },
+      next:async () => {
+        if (done) return {done:true};
+        try { return await stream.next(); }
+        catch (error) {
+          if (done) return {done:true};
+          done = true;
+          return {done:false,value:{kind:"error",error}};
+        }
+      },
+      return:async value => {
+        done = true;
+        this.reset(id);
+        stream.discard();
+        return {value,done:true};
+      },
+    };
   }
 }
 
-/**
- * Server side of the mux: accepts streams on a frame
- * channel and dispatches to a handler. This is the
- * in-process bridge — Connect handlers fed directly
- * from data-channel frames, no HTTP anywhere. The Rust
- * gateway (apps/connect-gateway) is the same shape for
- * backends that already speak Connect HTTP; this bridge
- * is for handlers that live here (including a browser
- * peer: browser-to-browser Connect).
- *
- * dispatch: ({ streamId, path, kind, metadata, input })
- *   input: AsyncIterable<Uint8Array> request payloads
- *   returns: AsyncIterable<Uint8Array> response payloads
- * or throws { code, message } / MuxConnectError.
- */
 export class ConnectMuxServer {
   #channel;
   #dispatch;
   #streams = new Map();
+  #budget = new FrameBudget();
+  #closed = false;
 
-  constructor(frameChannel, dispatch) {
+  constructor(frameChannel,dispatch) {
     this.#channel = frameChannel;
     this.#dispatch = dispatch;
-    frameChannel.onMessage((bytes) => this.#onMessage(bytes));
-    frameChannel.onClose?.(() => this.#onClose());
+    frameChannel.onMessage(bytes => this.#onMessage(bytes));
+    frameChannel.onClose?.(() => {
+      this.#closed = true;
+      for (const [id,s] of this.#streams)
+        this.#finish(id,s,new MuxConnectError("data channel closed",14));
+    });
   }
 
-  #state(id) {
-    let s = this.#streams.get(id);
-    if (!s) {
-      s = { queue: [], waiters: [], ended: false, controller: new AbortController() };
-      this.#streams.set(id, s);
-    }
-    return s;
+  #send(id,flags,payload) {
+    this.#channel.send(encodeMuxFrame(id,encodeEnvelope(flags,payload)));
   }
 
-  #pushInput(id, item) {
-    const s = this.#state(id);
-    const waiter = s.waiters.shift();
-    if (waiter) waiter(item);
-    else s.queue.push(item);
-  }
-
-  #send(id, envelopeBytes) {
-    this.#channel.send(encodeMuxFrame(id, envelopeBytes));
-  }
-
-  #sendEnd(id, end) {
-    this.#send(id, encodeEnvelope(MuxFlag.EndStream, endStreamToJson(end)));
-  }
-
-  #onClose() {
-    for (const [id, s] of this.#streams) {
-      this.#cancel(id, s, new MuxConnectError("data channel closed", 14));
-    }
-  }
-
-  #cancel(id, s, error) {
-    s.ended = true;
-    clearTimeout(s.timer);
-    s.controller.abort(error);
-    s.queue.length = 0;
-    this.#pushInput(id, { kind: "error", error });
+  #finish(id,s,error) {
+    if (this.#streams.get(id) !== s) return;
     this.#streams.delete(id);
+    s.disarm?.();
+    this.#budget.forget(s.size);
+    s.queue.discard();
+    if (error) {
+      s.queue.fail(error);
+      s.controller.abort(error);
+    } else s.queue.end();
+    s.output?.stop();
+  }
+
+  #reject(id,code,message) {
+    const s = this.#streams.get(id);
+    if (s) this.#finish(id,s,new MuxConnectError(message,code));
+    try {
+      this.#send(id,MuxFlag.EndStream,endStreamToJson({error:{code:CodeName[code],message}}));
+    } catch { /* transport already unavailable */ }
   }
 
   #onMessage(bytes) {
-    if (bytes.length < 9) return;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const streamId = view.getUint32(0, false);
-    const flags = bytes[4];
-    const len = view.getUint32(5, false);
-    const existing = this.#streams.get(streamId);
+    if (this.#closed || bytes.length < 9) return;
+    const id = readU32BE(bytes, 0), flags = bytes[4], len = readU32BE(bytes, 5);
+    const existing = this.#streams.get(id);
     if (flags === MuxFlag.Headers ? existing : !existing) return;
-    if (len !== bytes.length - 9) {
-      if (existing) this.#cancel(streamId, existing, new MuxConnectError("invalid envelope length", 13));
-      this.#sendEnd(streamId, { error: { code: "internal", message: "invalid envelope length" } });
-      return;
-    }
+    if (len !== bytes.length-9) return this.#reject(id,13,"invalid envelope length");
+    if (len > MESSAGE_BYTES) return this.#reject(id,8,"envelope too large");
     const payload = bytes.subarray(9);
     if (flags === MuxFlag.Headers) {
       let headers;
-      try {
-        headers = JSON.parse(textDecoder.decode(payload));
-      } catch {
-        return;
-      }
-      if (typeof headers?.[":path"] !== "string") return;
-      const path = headers[":path"];
-      const kindValues = headers["connect-kind"] ?? [];
-      const metadata = [];
-      for (const [k, v] of Object.entries(headers)) {
-        if (k === ":path" || k === "connect-kind") continue;
-        for (const item of Array.isArray(v) ? v : [v]) metadata.push([k, item]);
-      }
-      const s = this.#state(streamId);
-      const signal = s.controller.signal;
+      try { headers = JSON.parse(textDecoder.decode(payload)); }
+      catch { return this.#reject(id,13,"invalid request headers"); }
+      if (typeof headers?.[":path"] !== "string") return this.#reject(id,3,"missing procedure");
       const timeout = headers["connect-timeout-ms"]?.[0];
+      if (timeout != null && !/^[0-9]{1,10}$/.test(timeout)) return this.#reject(id,3,"invalid timeout");
+      if (this.#streams.size >= ACTIVE_STREAMS || !this.#budget.retain(len))
+        return this.#reject(id,8,"channel capacity exceeded");
+      const s = {queue:new FrameQueue(this.#budget),controller:new AbortController(),size:len};
+      this.#streams.set(id,s);
       if (timeout != null) {
-        if (!/^[0-9]{1,10}$/.test(timeout)) {
-          this.#streams.delete(streamId);
-          this.#sendEnd(streamId, { error: { code: "invalid_argument", message: "invalid timeout" } });
-          return;
-        }
-        const deadline = Date.now() + Number(timeout);
-        const expire = () => {
-          const remaining = deadline - Date.now();
-          if (remaining > 0) {
-            s.timer = setTimeout(expire, Math.min(remaining, 2147483647));
-          } else {
-            this.#cancel(streamId, s, new MuxConnectError("deadline exceeded", 4));
-            this.#sendEnd(streamId, { error: { code: "deadline_exceeded", message: "deadline exceeded" } });
-          }
-        };
-        expire();
-        if (signal.aborted) return;
+        s.deadline = performance.now()+Number(timeout);
+        s.disarm = alarm(s.deadline,() => this.#reject(id,4,"deadline exceeded"));
+        if (s.controller.signal.aborted) return;
       }
-      const input = {
-        [Symbol.asyncIterator]: () => ({
-          next: () =>
-            new Promise((resolve, reject) => {
-              const item = s.queue.shift();
-              if (item) {
-                if (item.kind === "error") reject(item.error);
-                else resolve({ value: item, done: false });
-              } else if (s.ended) resolve({ value: undefined, done: true });
-              else {
-                s.waiters.push((it) => {
-                  if (it.kind === "error") reject(it.error);
-                  else resolve({ value: it, done: false });
-                });
-              }
-            }),
-          return: async () => ({ value: undefined, done: true }),
-        }),
-      };
-      const inputPayloads = {
-        async *[Symbol.asyncIterator]() {
-          for await (const item of input) {
-            if (item.kind === "data") {
-              yield item.compressed ? await gzipDecompress(item.payload) : item.payload;
-            } else return;
-          }
-        },
-      };
-      // Let the handler set initial metadata before the first response,
-      // including a trailers-only error or a stream with no messages.
-      const responseHeaders = Object.create(null);
-      const responseTrailers = Object.create(null);
-      let sentHeaders = false;
-      const flushHeaders = () => {
-        if (sentHeaders) return;
-        this.#send(streamId, encodeEnvelope(MuxFlag.Headers, textEncoder.encode(JSON.stringify(responseHeaders))));
-        sentHeaders = true;
-      };
-      (async () => {
-        try {
-          const outputs = await this.#dispatch({
-            streamId, signal,
-            path,
-            kind: kindValues[0] ?? "streaming",
-            metadata,
-            setHeaders: (md) => Object.assign(responseHeaders, md),
-            setTrailers: (md) => Object.assign(responseTrailers, md),
-            input: inputPayloads,
-          });
-          for await (const out of outputs) {
-            if (signal.aborted) return;
-            flushHeaders();
-            this.#send(streamId, encodeEnvelope(0, out));
-          }
-          if (signal.aborted) return;
-          flushHeaders();
-          this.#sendEnd(streamId, { metadata: responseTrailers });
-        } catch (err) {
-          if (signal.aborted) return;
-          flushHeaders();
-          const code =
-            err instanceof MuxConnectError
-              ? err.code
-              : typeof err?.code === "number"
-                ? err.code
-                : 2;
-          const message =
-            err instanceof MuxConnectError
-              ? err.rawMessage
-              : (err?.rawMessage ?? err?.message ?? String(err));
-          const endError = { code: CodeName[code] ?? "unknown", message };
-          if (Array.isArray(err?.details) && err.details.length) {
-            endError.details = err.details.map((d) => ({
-              type: d.type,
-              value:
-                d.value instanceof Uint8Array
-                  ? detailBase64(d.value)
-                  : d.value,
-              ...(d.debug !== undefined ? { debug: d.debug } : {}),
-            }));
-          }
-          this.#sendEnd(streamId, {
-            metadata: responseTrailers,
-            error: endError,
-          });
-        } finally {
-          clearTimeout(s.timer);
-          if (this.#streams.get(streamId) === s) this.#streams.delete(streamId);
-        }
-      })();
+      void this.#run(id,s,headers);
     } else if (flags === MuxFlag.EndStream) {
-      const s = this.#state(streamId);
-      s.ended = true;
-      this.#pushInput(streamId, { kind: "end" });
+      existing.queue.end();
     } else if (flags === MuxFlag.Reset) {
-      this.#cancel(streamId, existing, new MuxConnectError("stream reset", 1));
-    } else if (!existing.ended) {
-      this.#pushInput(streamId, {
-        kind: "data",
-        payload,
-        compressed: (flags & MuxFlag.Compressed) !== 0,
+      this.#finish(id,existing,new MuxConnectError("stream reset",1));
+    } else if (flags !== 0 && flags !== MuxFlag.Compressed) {
+      this.#reject(id,13,"invalid envelope flags");
+    } else if (!existing.queue.ended && !existing.queue.push({payload,compressed:flags===MuxFlag.Compressed})) {
+      this.#reject(id,8,"receive queue full");
+    }
+  }
+
+  async #run(id,s,headers) {
+    const {signal} = s.controller;
+    const input = {
+      async *[Symbol.asyncIterator]() {
+        for await (const item of s.queue) {
+          const payload = item.compressed ? await gzipDecompress(item.payload) : item.payload;
+          signal.throwIfAborted();
+          yield payload;
+        }
+      },
+    };
+    const metadata = [];
+    for (const [k,v] of Object.entries(headers)) {
+      if (k === ":path" || k === "connect-kind") continue;
+      for (const item of Array.isArray(v) ? v : [v]) metadata.push([k,item]);
+    }
+    const responseHeaders = Object.create(null), responseTrailers = Object.create(null);
+    let sentHeaders = false;
+    const flush = () => {
+      if (signal.aborted) return false;
+      if (s.deadline != null && performance.now() >= s.deadline) {
+        this.#reject(id,4,"deadline exceeded");
+        return false;
+      }
+      if (!sentHeaders) {
+        this.#send(id,MuxFlag.Headers,textEncoder.encode(JSON.stringify(muxMetadata(responseHeaders))));
+        sentHeaders = true;
+      }
+      return !signal.aborted;
+    };
+    try {
+      const outputs = await this.#dispatch({
+        streamId:id, signal, path:headers[":path"], kind:headers["connect-kind"]?.[0] ?? "streaming",
+        metadata, input,
+        setHeaders:md => Object.assign(responseHeaders,md),
+        setTrailers:md => Object.assign(responseTrailers,md),
       });
+      if (signal.aborted) return;
+      s.output = pullSource(outputs);
+      for await (const out of s.output) {
+        if (!flush()) return;
+        this.#send(id,0,out);
+      }
+      if (flush()) this.#send(id,MuxFlag.EndStream,endStreamToJson({metadata:responseTrailers}));
+    } catch (err) {
+      if (signal.aborted) return;
+      try {
+        const code = typeof err?.code === "number" ? err.code : 2;
+        const error = {code:CodeName[code] ?? "unknown",message:err?.rawMessage ?? err?.message ?? String(err)};
+        if (Array.isArray(err?.details) && err.details.length) {
+          error.details = err.details.map(d => ({
+            type:d.type, value:d.value instanceof Uint8Array ? detailBase64(d.value) : d.value,
+            ...(d.debug !== undefined ? {debug:d.debug} : {}),
+          }));
+        }
+        if (flush()) this.#send(id,MuxFlag.EndStream,endStreamToJson({metadata:responseTrailers,error}));
+      } catch (failure) {
+        this.#finish(id,s,failure);
+      }
+    } finally {
+      this.#finish(id,s);
     }
   }
 }
 
-/**
- * Feed a Connect service implementation (the impl object
- * shape connect-es routers accept: one function per
- * method, returning a message or an async iterable)
- * from mux streams. Methods are dispatched by path;
- * request/response messages pass through the codec.
- * Unary impls return a single message; client-streaming
- * impls receive an async iterable and return one
- * message — distinguished by method.methodKind.
- */
-export function serveConnectService(frameChannel, serviceDesc, impl, codec) {
-  const byPath = new Map();
-  for (const method of Object.values(serviceDesc.methods)) {
-    byPath.set(`/${serviceDesc.typeName}/${method.name}`, method);
+// Both server bindings describe the same four method shapes. Only the
+// codec and context cross the boundary between generated and ES handlers.
+async function* dispatch(shape, input, decode, encode, handler, ctx) {
+  if (!shape) throw new MuxConnectError("unknown method kind",12);
+  const requests = {
+    async *[Symbol.asyncIterator]() {
+      for await (const bytes of input) yield decode(bytes);
+    },
+  };
+  let request = requests;
+  if (!shape.input) {
+    const first = await requests[Symbol.asyncIterator]().next();
+    if (first.done) throw new MuxConnectError("missing request message",3);
+    request = first.value;
   }
-  return new ConnectMuxServer(frameChannel, async ({ path, kind, input, signal, metadata }) => {
+  ctx.signal.throwIfAborted();
+  const result = await handler(request,ctx);
+  ctx.signal.throwIfAborted();
+  if (shape.output) {
+    for await (const item of result) yield encode(item);
+  } else yield encode(result);
+}
+
+// Mux preserves repeated metadata and status details. Transcode only the
+// protobuf payload so those values need not pass through a second protocol.
+function checkDcs1Options(codec,options) {
+  if (options.dcs1 && (options.compress || (codec.contentType && codec.contentType !== "application/proto"))) {
+    throw new MuxConnectError("DCS1 requires protobuf and identity compression",3);
+  }
+}
+
+function serverPayloads(path,metadata,schema,decode,encode) {
+  const markers = metadata.filter(([k]) => k.toLowerCase() === "dc-codec");
+  if (markers.length > 1 || metadata.some(([k]) => k.toLowerCase() === "dc-struct-schema")) {
+    throw new MuxConnectError("ambiguous payload codec",3);
+  }
+  if (!markers.length) return {metadata,decode,encode};
+  if (!schema) throw new MuxConnectError("DCS1 disabled",12);
+  if (metadata.some(([k,v]) => k.toLowerCase() === "content-type" &&
+      v !== "application/proto" && v !== "application/connect+proto")) {
+    throw new MuxConnectError("conflicting DCS1 content type",3);
+  }
+  schema.checkMarker(path,markers[0][1]);
+  return {
+    metadata:metadata.filter(pair => pair !== markers[0]),
+    decode:bytes => decode(schema.toProtobuf(path,true,bytes)),
+    encode:value => schema.toStruct(path,false,encode(value)),
+  };
+}
+
+export function serveConnectService(frameChannel,serviceDesc,impl,codec,options = {}) {
+  checkDcs1Options(codec,options);
+  const byPath = new Map(Object.values(serviceDesc.methods).map(m => [`/${serviceDesc.typeName}/${m.name}`,m]));
+  return new ConnectMuxServer(frameChannel,({path,input,signal,metadata}) => {
     const method = byPath.get(path);
-    if (!method) {
-      throw new MuxConnectError(`unknown method ${path}`, 12);
-    }
-    const handler = impl[method.name] ?? impl[method.localName];
-    if (!handler) {
-      throw new MuxConnectError(`unimplemented ${path}`, 12);
-    }
-    const requests = {
-      async *[Symbol.asyncIterator]() {
-        for await (const bytes of input) {
-          yield codec.deserialize(method.input, bytes);
-        }
-      },
-    };
-    const ctx = { method, signal, requestHeader: metadataToHeaders(metadata) };
-    if (method.methodKind === "unary") {
-      const first = await requests[Symbol.asyncIterator]().next();
-      const res = await handler(first.value, ctx);
-      return (async function* () {
-        yield codec.serialize(method.output, res);
-      })();
-    }
-    if (method.methodKind === "client_streaming") {
-      const res = await handler(requests, ctx);
-      return (async function* () {
-        yield codec.serialize(method.output, res);
-      })();
-    }
-    // server_streaming: single request in, iterable out.
-    if (method.methodKind === "server_streaming") {
-      const first = await requests[Symbol.asyncIterator]().next();
-      const out = handler(first.value, ctx);
-      return (async function* () {
-        for await (const msg of out) yield codec.serialize(method.output, msg);
-      })();
-    }
-    // bidi_streaming: iterable in, iterable out.
-    const out = handler(requests, ctx);
-    return (async function* () {
-      for await (const msg of out) yield codec.serialize(method.output, msg);
-    })();
+    const handler = method && (impl[method.name] ?? impl[method.localName]);
+    if (!handler) throw new MuxConnectError(`unimplemented ${path}`,12);
+    const body = serverPayloads(path,metadata,options.dcs1,
+      bytes => codec.deserialize(method.input,bytes),
+      message => codec.serialize(method.output,message));
+    return dispatch(rpcKinds[method.methodKind],input,body.decode,body.encode,handler,
+      {method,signal,requestHeader:metadataToHeaders(body.metadata)});
   });
 }
 
-/**
- * Feed a GENERATED grpc-dc service (createXService
- * definition: methods with requestType/responseType
- * classes and handlers) from mux streams. This is the
- * generated Connect server: the same handler table a
- * grpc-dc Server serves (Server.addService) can be
- * registered here too — dual registration, one handler
- * served as gRPC-DC and as Connect-DC.
- */
-export function serveGeneratedService(frameChannel, serviceDef) {
-  const byPath = new Map();
-  for (const method of Object.values(serviceDef.methods)) {
-    byPath.set(method.path, method);
-  }
-  return new ConnectMuxServer(frameChannel, async ({ path, metadata, input, setHeaders, setTrailers, signal }) => {
+export function serveGeneratedService(frameChannel,serviceDef,options = {}) {
+  const byPath = new Map(Object.values(serviceDef.methods).map(m => [m.path,m]));
+  return new ConnectMuxServer(frameChannel,({path,metadata,input,setHeaders,setTrailers,signal}) => {
     const method = byPath.get(path);
-    if (!method) {
-      throw new MuxConnectError(`unknown method ${path}`, 12);
-    }
-    // Generated handlers expect the grpc-dc ctx shape
-    // (ctx.metadata as a plain object); build it from
-    // the mux headers metadata.
+    if (!method?.handler) throw new MuxConnectError(`unknown method ${path}`,12);
+    const body = serverPayloads(path,metadata,options.dcs1,
+      bytes => method.requestType.decode(bytes),
+      message => method.responseType.encode(message));
     const md = Object.create(null);
-    for (const [k, v] of metadata ?? []) {
-      if (md[k] === undefined) md[k] = v;
-      else if (Array.isArray(md[k])) md[k].push(v);
-      else md[k] = [md[k], v];
+    for (const [key,value] of body.metadata) {
+      if (md[key] === undefined) md[key] = value;
+      else if (Array.isArray(md[key])) md[key].push(value);
+      else md[key] = [md[key],value];
     }
-    const ctx = { metadata: md, method, setHeaders, setTrailers, signal };
-    const { requestType, responseType, handler, kind } = method;
-    const requests = {
-      async *[Symbol.asyncIterator]() {
-        for await (const bytes of input) {
-          yield requestType.decode(bytes);
-        }
-      },
-    };
-    if (kind === "unary") {
-      const first = await requests[Symbol.asyncIterator]().next();
-      const res = await handler(first.value, ctx);
-      return (async function* () {
-        yield responseType.encode(res);
-      })();
-    }
-    if (kind === "client-streaming") {
-      const res = await handler(requests, ctx);
-      return (async function* () {
-        yield responseType.encode(res);
-      })();
-    }
-    if (kind === "server-streaming") {
-      const first = await requests[Symbol.asyncIterator]().next();
-      const out = handler(first.value, ctx);
-      return (async function* () {
-        for await (const msg of out) yield responseType.encode(msg);
-      })();
-    }
-    // bidi
-    const out = handler(requests, ctx);
-    return (async function* () {
-      for await (const msg of out) yield responseType.encode(msg);
-    })();
+    return dispatch(grpcKinds[method.kind],input,body.decode,body.encode,method.handler,
+      {metadata:md,method,path,setHeaders,setTrailers,signal});
   });
 }
 
-/**
- * Connect-ES Transport speaking dc-connect mux framing.
- * Same codec contract as createConnectDcTransport.
- */
 /** gzip (de)compression via CompressionStream (browsers + Node 18+). */
 export async function gzipCompress(bytes) {
   const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
@@ -659,10 +522,33 @@ export async function gzipCompress(bytes) {
 
 export async function gzipDecompress(bytes) {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  // Bound the decoded payload before joining its chunks. This also
+  // covers compressed responses and requests read by a slow handler.
+  const reader = stream.getReader();
+  const chunks = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const {value,done} = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > MESSAGE_BYTES) {
+        void reader.cancel().catch(() => {});
+        throw new MuxConnectError("decompressed message too large",8);
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const bytesOut = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) { bytesOut.set(chunk,offset);offset += chunk.length; }
+  return bytesOut;
 }
 
 export function createConnectMuxTransport(frameChannel, codec, options = {}) {
+  const {dcs1} = options;
+  checkDcs1Options(codec,options);
+  const procedure = method => "/" + method.parent.typeName + "/" + method.name;
   const mux = new MuxClient(frameChannel, options);
   // A codec may declare its Connect content-type
   // (e.g. "application/json" for a protobuf-JSON
@@ -672,8 +558,12 @@ export function createConnectMuxTransport(frameChannel, codec, options = {}) {
   if (compress !== null && compress !== "gzip") {
     throw new Error(`createConnectMuxTransport: unsupported compress "${compress}"`);
   }
-  const codecMetadata = (header, streaming = false) => {
+  const codecMetadata = (method,header, streaming = false) => {
     const md = headersToMetadata(header);
+    if (md.some(([key]) => key === "dc-codec" || key === "dc-struct-schema")) {
+      throw new MuxConnectError("reserved payload metadata",3);
+    }
+    if (dcs1) md.push(["dc-codec",dcs1.marker(procedure(method))]);
     if (compress) {
       md.push(["connect-content-encoding", "gzip"]);
       md.push(["connect-accept-encoding", "gzip"]);
@@ -689,129 +579,99 @@ export function createConnectMuxTransport(frameChannel, codec, options = {}) {
     return md;
   };
 
-  return {
-    async unary(method, signal, timeoutMs, header, input) {
-      const id = mux.open(`/${method.parent.typeName}/${method.name}`, "unary", codecMetadata(header), { signal, timeoutMs });
+  const sendData = async (id,method,request) => {
+    let payload = codec.serialize(method.input,request);
+    if (dcs1) payload = dcs1.toStruct(procedure(method),true,payload);
+    if (payload.byteLength > MESSAGE_BYTES) throw new MuxConnectError("message too large",8);
+    if (compress) payload = await gzipCompress(payload);
+    mux.sendData(id,payload,Boolean(compress));
+  };
+  const failed = (id,error) => mux.reset(id,typeof error?.code === "number" ? error.code : 13,
+    error?.message ?? "request source failed");
+  async function result(method,id,stream) {
+    const header = new Headers(), trailer = new Headers(), events = mux.events(id);
+    function append(target,fields) {
+      for (const [key,values] of Object.entries(fields ?? {})) {
+        if (key === ":path" || key === "connect-kind") continue;
+        for (const value of Array.isArray(values) ? values : [values]) target.append(key,value);
+      }
+    }
+    async function* messages(first) {
       try {
-        let reqPayload = codec.serialize(method.input, input);
-        if (compress) reqPayload = await gzipCompress(reqPayload);
-        mux.sendData(id, reqPayload, Boolean(compress));
-        mux.halfClose(id);
-      } catch (error) {
-        mux.reset(id, 13, error.message);
-      }
-      let message;
-      const responseHeader = new Headers();
-      let trailer = new Headers();
-      for await (const ev of mux.events(id)) {
-        if (ev.kind === "headers") {
-          for (const [k, vs] of Object.entries(ev.headers)) {
-            if (k === ":path" || k === "connect-kind") continue;
-            for (const v of Array.isArray(vs) ? vs : [vs]) responseHeader.append(k, v);
+        for (let step = first ?? await events.next(); !step.done; step = await events.next()) {
+          const ev = step.value;
+          if (ev.kind === "headers") append(header,ev.headers);
+          else if (ev.kind === "error") throw ev.error;
+          else if (ev.kind === "data") {
+            const payload = ev.compressed ? await gzipDecompress(ev.payload) : ev.payload;
+            yield codec.deserialize(method.output,dcs1 ? dcs1.toProtobuf(procedure(method),false,payload) : payload);
+          } else if (ev.kind === "end") {
+            append(trailer,ev.end.metadata);
+            if (ev.end.error) {
+              const err = new MuxConnectError(ev.end.error.message ?? "",
+                CodeFromName[ev.end.error.code] ?? 2,trailer);
+              err.responseHeader = header;
+              err.details = ev.end.error.details ?? [];
+              throw err;
+            }
+            return;
           }
-        } else if (ev.kind === "data") {
-          const payload = ev.compressed ? await gzipDecompress(ev.payload) : ev.payload;
-          message = codec.deserialize(method.output, payload);
-        } else if (ev.kind === "end") {
-          trailer = metadataToHeaders(
-            Object.entries(ev.end.metadata).flatMap(([k, vs]) => vs.map((v) => [k, v])),
-          );
-          if (ev.end.error) {
-            const err = new MuxConnectError(
-              ev.end.error.message ?? "",
-              CodeFromName[ev.end.error.code] ?? 2,
-              trailer,
-            );
-            err.responseHeader = responseHeader;
-            err.details = ev.end.error.details ?? [];
-            throw err;
-          }
-        } else if (ev.kind === "error") {
-          throw ev.error;
         }
+      } finally { await events.return(); }
+    }
+    // Connect-ES reads initial metadata as soon as stream() returns.
+    // Consume at most one event before handing ownership to the caller.
+    let first = await events.next();
+    try {
+      if (first.value?.kind === "headers") {
+        append(header,first.value.headers);
+        first = null;
       }
-      if (message === undefined) {
-        throw new MuxConnectError("protocol error: missing response message", 13);
+      const reader = messages(first);
+      const response = {stream,service:method.parent,method,header,trailer};
+      if (stream) {
+        response.message = responsesIterable(reader,() => events.return());
+      } else {
+        let received = false;
+        for await (const message of reader) {
+          if (received) throw new MuxConnectError("multiple unary responses",13);
+          response.message = message;
+          received = true;
+        }
+        if (!received) throw new MuxConnectError("protocol error: missing response message",13);
       }
-      return { stream: false, service: method.parent, method, header: responseHeader, message, trailer };
-    },
+      return response;
+    } catch (error) {
+      await events.return();
+      throw error;
+    }
+  }
 
-    async stream(method, signal, timeoutMs, header, input) {
-      const id = mux.open(`/${method.parent.typeName}/${method.name}`, "streaming", codecMetadata(header, true), { signal, timeoutMs });
-      // Request pump (independent task: conversational bidi).
+  return {
+    async unary(method,signal,timeoutMs,header,input) {
+      const id = mux.open(procedure(method),"unary",codecMetadata(method,header),{signal,timeoutMs});
+      try {
+        await sendData(id,method,input);
+        mux.halfClose(id);
+      } catch (error) { failed(id,error); }
+      return result(method,id,false);
+    },
+    async stream(method,signal,timeoutMs,header,input) {
+      const id = mux.open(procedure(method),"streaming",codecMetadata(method,header,true),{signal,timeoutMs});
+      // The reply may finish while the application is still preparing a
+      // request. Return its iterator on every terminal path.
       (async () => {
         try {
-          for await (const req of input) {
-            if (!mux.active(id)) break;
-            let reqPayload = codec.serialize(method.input, req);
-            if (compress) reqPayload = await gzipCompress(reqPayload);
-            mux.sendData(id, reqPayload, Boolean(compress));
+          const source = pullSource(input);
+          mux.onEnd(id,source.stop);
+          for await (const req of source) {
+            if (!mux.active(id)) return;
+            await sendData(id,method,req);
           }
           mux.halfClose(id);
-        } catch {
-          mux.reset(id);
-        }
+        } catch (error) { failed(id,error); }
       })();
-      const trailer = new Headers();
-      const responseHeader = new Headers();
-      const fillHeaders = (headers) => {
-        for (const [k, vs] of Object.entries(headers ?? {})) {
-          if (k === ":path" || k === "connect-kind") continue;
-          for (const v of Array.isArray(vs) ? vs : [vs]) responseHeader.append(k, v);
-        }
-      };
-      // Connect copies response headers the moment
-      // stream() returns, and the headers frame only
-      // arrives as the first event: pull events until
-      // headers (or the first data/end) and buffer any
-      // data for the message iterable.
-      const buffered = [];
-      {
-        const it = mux.events(id)[Symbol.asyncIterator]();
-        var streamIter = it;
-        let step = await it.next();
-        while (!step.done && step.value.kind === "headers") {
-          fillHeaders(step.value.headers);
-          step = await it.next();
-        }
-        if (!step.done) buffered.push(step.value);
-      }
-      const message = (async function* () {
-        const all = (async function* () {
-          yield* buffered;
-          yield* { [Symbol.asyncIterator]: () => streamIter };
-        })();
-        try {
-          for await (const ev of all) {
-            if (ev.kind === "headers") {
-              fillHeaders(ev.headers);
-            } else if (ev.kind === "data") {
-              const payload = ev.compressed ? await gzipDecompress(ev.payload) : ev.payload;
-              yield codec.deserialize(method.output, payload);
-            } else if (ev.kind === "end") {
-              for (const [k, vs] of Object.entries(ev.end.metadata)) {
-                for (const v of vs) trailer.append(k, v);
-              }
-              if (ev.end.error) {
-                const err = new MuxConnectError(
-                  ev.end.error.message ?? "",
-                  CodeFromName[ev.end.error.code] ?? 2,
-                  trailer,
-                );
-                err.responseHeader = responseHeader;
-                err.details = ev.end.error.details ?? [];
-                throw err;
-              }
-              return;
-            } else if (ev.kind === "error") {
-              throw ev.error;
-            }
-          }
-        } finally {
-          await streamIter.return();
-        }
-      })();
-      return { stream: true, service: method.parent, method, header: responseHeader, trailer, message };
+      return result(method,id,true);
     },
   };
 }
@@ -820,20 +680,42 @@ export function createConnectMuxTransport(frameChannel, codec, options = {}) {
 // Use a dedicated channel since the Connect and grpc-dc protocols differ.
 export function connectFrameChannel(dc) {
   if (dc.readyState !== "open" || dc.ordered === false ||
-      dc.maxRetransmits != null || dc.maxPacketLifeTime != null) {
+      dc.maxRetransmits != null || dc.maxPacketLifeTime != null)
     throw new TypeError("Connect requires an open, ordered, reliable DataChannel");
-  }
   dc.binaryType = "arraybuffer";
-  return {
-    send: bytes => dc.send(bytes),
-    onMessage(fn) {
-      dc.addEventListener("message", ({data}) => {
-        if (data instanceof ArrayBuffer) fn(new Uint8Array(data));
-        else if (ArrayBuffer.isView(data)) fn(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-        else dc.close();
-      });
+  const messages = new Set(), closeHandlers = new Set();
+  let closed = false;
+  let detach;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    detach?.();
+    messages.clear();
+    for (const fn of closeHandlers) fn();
+    closeHandlers.clear();
+  };
+  const fail = () => {
+    close();
+    dc.close();
+  };
+  detach = listenDataChannel(dc, {
+    message: data => {
+      const bytes = binaryBytes(data);
+      if (!bytes) { fail(); return; }
+      for (const callback of messages) callback(bytes);
     },
-    onClose(fn) { dc.addEventListener("close", fn, { once: true }); },
+    close, error: close,
+  }, fail);
+  if (closed) detach();
+  return {
+    send(bytes) {
+      if (closed) throw new MuxConnectError("data channel closed",14);
+      if (dc.bufferedAmount > BUFFER_BYTES - bytes.byteLength)
+        throw new MuxConnectError("send queue full",8);
+      dc.send(bytes);
+    },
+    onMessage(fn) { if (!closed) messages.add(fn); },
+    onClose(fn) { if (closed) fn(); else closeHandlers.add(fn); },
   };
 }
 
@@ -852,7 +734,8 @@ export function createConnectMuxChannel(frameChannel, options = {}) {
     const result = unary
       ? await transport.unary(...args, request)
       : await transport.stream(...args, kind === "serverStream" ? [request] : request);
-    opts.onHeaders?.(Object.fromEntries(result.header));
+    try { opts.onHeaders?.(Object.fromEntries(result.header)); }
+    catch (error) { if (!unary) await result.message.return(); throw error; }
     const trailers = () => opts.onTrailers?.(Object.fromEntries(result.trailer));
     if (unary) {
       trailers();
@@ -865,7 +748,7 @@ export function createConnectMuxChannel(frameChannel, options = {}) {
         trailers();
       }
     }
-    if (kind !== "clientStream") return responses();
+    if (kind !== "clientStream") return responsesIterable(responses(),() => result.message.return());
     let response;
     for await (const message of responses()) {
       if (response !== undefined) throw new MuxConnectError("multiple responses to client stream", 13);
@@ -893,7 +776,7 @@ export function connectDuplexChannel(dc, service, { creator, ...options }) {
       });
     },
   });
-  serveGeneratedService(side(false), service);
+  serveGeneratedService(side(false), service, options);
   return createConnectMuxChannel(side(true), { ...options, parity: creator ? "odd" : "even" });
 }
 
@@ -901,40 +784,59 @@ export function connectDuplexChannel(dc, service, { creator, ...options }) {
 // including inline Wasm and worker bridges. Pass a new dc-connect-wasm
 // ConnectAdapter for one endpoint. Ownership ends when the channel closes.
 export function adaptConnectDataChannel(dc, adapter) {
+  return adaptFrameChannel(dc, adapter, "Connect");
+}
+
+// All frame adapters share lifetime, backpressure, binary conversion and
+// ordered delivery. Only codecs with validated call IDs may return a reset.
+export function adaptFrameChannel(dc, adapter, label) {
   if (dc.ordered === false || dc.maxRetransmits != null || dc.maxPacketLifeTime != null ||
       dc.readyState === "closed" || dc.readyState === "closing") {
-    throw new TypeError("Connect requires an ordered, reliable DataChannel");
+    throw new TypeError(label + " requires an ordered, reliable DataChannel");
   }
   dc.binaryType = "arraybuffer";
   const bytes = value => {
-    if (value instanceof ArrayBuffer) return new Uint8Array(value);
-    if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-    throw new TypeError("expected a binary DataChannel message");
+    const result = binaryBytes(value);
+    if (!result) throw new TypeError("expected a binary DataChannel message");
+    return result;
   };
   const target = new EventTarget();
-  let closed = false;
-  const fail = error => {
-    target.dispatchEvent(Object.assign(new Event("error"), { error }));
-    dc.close();
-  };
-  const receive = event => {
-    try {
-      const frame = adapter.decode(bytes(event.data));
-      target.dispatchEvent(new MessageEvent("message", { data: frame.slice().buffer }));
-    } catch (error) { fail(error); }
-  };
-  dc.addEventListener("message", receive);
-  for (const type of ["open", "error", "bufferedamountlow"]) {
-    dc.addEventListener(type, () => target.dispatchEvent(new Event(type)));
-  }
-  dc.addEventListener("close", () => {
+  let closed = false, detach;
+  const close = () => {
+    if (closed) return;
     closed = true;
-    dc.removeEventListener("message", receive);
+    detach?.();
     adapter.free();
     target.dispatchEvent(new Event("close"));
-  }, { once: true });
+  };
+  const shutdown = () => {
+    if (closed) return;
+    try { dc.close(); } finally { close(); }
+  };
+  const fail = error => {
+    target.dispatchEvent(Object.assign(new Event("error"), { error }));
+    shutdown();
+  };
+  detach = listenDataChannel(dc, {
+    message: data => {
+      let frame;
+      try { frame = adapter.decode(bytes(data)); }
+      catch (error) {
+        if (!(error?.reset instanceof Uint8Array)) throw error;
+        dc.send(error.reset);
+        frame = error.reset;
+      }
+      // A terminal status can cross queued writes. The adapter consumes them.
+      if (frame.length) target.dispatchEvent(new MessageEvent("message", { data: frame.slice().buffer }));
+    },
+    open: () => target.dispatchEvent(new Event("open")),
+    bufferedamountlow: () => target.dispatchEvent(new Event("bufferedamountlow")),
+    error: event => fail(event.error),
+    close,
+  }, fail);
+  if (closed) detach();
   Object.defineProperties(target, {
-    readyState: { get: () => dc.readyState },
+    readyState: { get: () => closed ? "closed" : dc.readyState },
     bufferedAmount: { get: () => dc.bufferedAmount },
     bufferedAmountLowThreshold: {
       get: () => dc.bufferedAmountLowThreshold,
@@ -942,10 +844,22 @@ export function adaptConnectDataChannel(dc, adapter) {
     },
   });
   target.binaryType = "arraybuffer";
-  target.close = () => dc.close();
+  target.close = shutdown;
   target.send = data => {
-    if (closed) throw new Error("Connect adapter closed");
-    dc.send(adapter.encode(bytes(data)));
+    if (closed) throw new Error(label + " adapter closed");
+    let frame;
+    try { frame = adapter.encode(bytes(data)); }
+    catch (error) {
+      if (error?.reset instanceof Uint8Array) dc.send(error.reset);
+      throw error;
+    }
+    if (frame.length) {
+      try { dc.send(frame); }
+      catch (error) {
+        if (!closed) adapter.sendFailed?.(frame);
+        throw error;
+      }
+    }
   };
   return target;
 }

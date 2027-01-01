@@ -5,48 +5,10 @@ package echo
 import grpcdc.Marshaler
 import grpcdc.Unmarshaler
 
-object EchoPb {
-    class Writer {
-        private val out = java.io.ByteArrayOutputStream()
-        fun varint(value: Long) { var v = value; while ((v and -0x80L) != 0L) { out.write(((v and 0x7f) or 0x80).toInt()); v = v ushr 7 }; out.write(v.toInt()) }
-        fun varint(value: ULong) { varint(value.toLong()) }
-        fun tag(field: Int, wire: Int) { varint(((field shl 3) or wire).toLong()) }
-        fun bytesField(field: Int, payload: ByteArray) { tag(field, 2); varint(payload.size.toLong()); out.write(payload) }
-        fun stringField(field: Int, value: String) { if (value.isEmpty()) return; bytesField(field, value.toByteArray(Charsets.UTF_8)) }
-        fun fixedInt(value: Int) { for (i in 0 until 4) out.write((value shr (8 * i)) and 0xff) }
-        fun fixedUInt(value: UInt) { fixedInt(value.toInt()) }
-        fun fixedLong(value: Long) { for (i in 0 until 8) out.write(((value shr (8 * i)) and 0xff).toInt()) }
-        fun fixedULong(value: ULong) { fixedLong(value.toLong()) }
-        fun fixedFloat(value: Float) { fixedInt(value.toBits()) }
-        fun fixedDouble(value: Double) { fixedLong(value.toBits()) }
-        fun raw(payload: ByteArray) { out.write(payload) }
-        fun toBytes(): ByteArray = out.toByteArray()
-    }
-
-    fun bitsToFloat(u: UInt): Float = Float.fromBits(u.toInt())
-    fun bitsToDouble(u: ULong): Double = Double.fromBits(u.toLong())
-
-    class Field(val number: Int, val wire: Int, val varintValue: Long, val bytesValue: ByteArray, val fixedValue: Long, val rawValue: ByteArray)
-
-    class Reader(private val buf: ByteArray) {
-        private var pos = 0
-        fun done(): Boolean = pos >= buf.size
-        fun varint(): Long { var result = 0L; var shift = 0; while (true) { if (pos >= buf.size) throw IllegalArgumentException("truncated varint"); val b = buf[pos++].toInt() and 0xff; result = result or ((b and 0x7f).toLong() shl shift); if ((b and 0x80) == 0) return result; shift += 7; if (shift >= 64) throw IllegalArgumentException("varint too long") } }
-        fun take(n: Int): ByteArray { if (pos + n > buf.size) throw IllegalArgumentException("truncated field"); val v = buf.copyOfRange(pos, pos + n); pos += n; return v }
-        fun fixed32(): UInt { val b = take(4); return (b[0].toInt() and 0xff).toUInt() or ((b[1].toInt() and 0xff).toUInt() shl 8) or ((b[2].toInt() and 0xff).toUInt() shl 16) or ((b[3].toInt() and 0xff).toUInt() shl 24) }
-        fun fixed64(): ULong { val b = take(8); var v = 0UL; for (i in 0 until 8) v = v or ((b[i].toInt() and 0xff).toULong() shl (8 * i)); return v }
-        fun next(): Field? {
-            if (pos >= buf.size) return null
-            val start = pos
-            val tag = varint(); val number = (tag shr 3).toInt(); val wire = (tag and 7).toInt()
-            return when (wire) {
-                0 -> { val v = varint(); Field(number, wire, v, ByteArray(0), 0, buf.copyOfRange(start, pos)) }
-                2 -> { val n = varint().toInt(); val b = take(n); Field(number, wire, 0, b, 0, buf.copyOfRange(start, pos)) }
-                1 -> { val b = take(8); var v = 0L; for (i in 0 until 8) v = v or ((b[i].toInt() and 0xff).toLong() shl (8 * i)); Field(number, wire, 0, b, v, buf.copyOfRange(start, pos)) }
-                5 -> { val b = take(4); val v = (b[0].toInt() and 0xff) or ((b[1].toInt() and 0xff) shl 8) or ((b[2].toInt() and 0xff) shl 16) or ((b[3].toInt() and 0xff) shl 24); Field(number, wire, 0, b, v.toLong(), buf.copyOfRange(start, pos)) }
-                else -> throw IllegalArgumentException("bad wire type " + wire)
-            }
-        }
+object EchoPb : grpcdc.GrpcDcProtobuf() {
+    internal val descriptor: ByteArray by lazy {
+        val hex = arrayOf<String>("0ac1090a0a6563686f2e70726f746f12046563686f22580a0b4563686f5265717565737412180a076d65737361676518012001280952076d65737361676512140a05636f756e741802200128055205636f756e7412190a0864656c61795f6d73180320012805520764656c61794d73223e0a0c4563686f526573706f6e736512180a076d65737361676518012001280952076d65737361676512140a05696e6465781802200128055205696e64657832db010a044563686f122e0a05556e61727912112e6563686f2e4563686f526571756573741a122e6563686f2e4563686f526573706f6e736512370a0c53657276657253747265616d12112e6563686f2e4563686f526571756573741a122e6563686f2e4563686f526573706f6e7365300112370a0c436c69656e7453747265616d12112e6563686f2e4563686f526571756573741a122e6563686f2e4563686f526573706f6e7365280112310a044269646912112e6563686f2e4563686f526571756573741a122e6563686f2e4563686f526573706f6e7365280130014aac060a061204000015010a080a010c12030000120a080a0102120302000d0a0a0a0204001204040008010a0a0a0304000112030408130a0b0a040400020012030502150a0c0a05040002000512030502080a0c0a05040002000112030509100a0c0a05040002000312030513140a3f0a040400020112030602122232207365727665722d73747265616d696e673a206e756d626572206f6620726573706f6e73657320746f2070726f647563650a0a0c0a05040002010512030602070a0c0a050400020101120306080d0a0c0a05040002010312030610110a390a04040002021203070215222c2069676e6f72656420627920746865207265666572656e636520736572766572733b2072657365727665640a0a0c0a05040002020512030702070a0c0a05040002020112030708100a0c0a05040002020312030713140a0a0a02040112040a000d010a0a0a0304010112030a08140a0b0a040401020012030b02150a0c0a05040102000512030b02080a0c0a05040102000112030b09100a0c0a05040102000312030b13140a0b0a040401020112030c02120a0c0a05040102010512030c02070a0c0a05040102010112030c080d0a0c0a05040102010312030c10110a490a0206001204100015011a3d2045786572636973657320616c6c20666f75722067525043206d6574686f6420736861706573206f766572206f6e6520446174614368616e6e656c2e0a0a0a0a03060001120310080c0a0b0a040600020012031102300a0c0a050600020001120311060b0a0c0a0506000200021203110c170a0c0a050600020003120311222e0a0b0a0406000201120312023e0a0c0a05060002010112031206120a0c0a050600020102120312131e0a0c0a050600020106120312292f0a0c0a050600020103120312303c0a0b0a0406000202120313023e0a0c0a05060002020112031306120a0c0a05060002020512031313190a0c0a0506000202021203131a250a0c0a050600020203120313303c0a0b0a0406000203120314023d0a0c0a050600020301120314060a0a0c0a0506000203051203140b110a0c0a050600020302120314121d0a0c0a050600020306120314282e0a0c0a0506000203031203142f3b620670726f746f33").joinToString("")
+        ByteArray(hex.length / 2) { i -> ((hex[i * 2].digitToInt(16) shl 4) or hex[i * 2 + 1].digitToInt(16)).toByte() }
     }
 
 }
@@ -66,26 +28,27 @@ object EchoPb {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = EchoPb.Writer()
         message = ""
         count = 0
         delayMs = 0
         val pbR = EchoPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    message = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    message = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     count = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     delayMs = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
     override fun marshalStruct(): ByteArray = EchoRequestStruct.marshal(this)
     override fun unmarshalStruct(data: ByteArray) {
@@ -109,22 +72,23 @@ object EchoPb {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = EchoPb.Writer()
         message = ""
         index = 0
         val pbR = EchoPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    message = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    message = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     index = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
     override fun marshalStruct(): ByteArray = EchoResponseStruct.marshal(this)
     override fun unmarshalStruct(data: ByteArray) {

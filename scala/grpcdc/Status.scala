@@ -30,6 +30,23 @@ object StatusException {
  * the application's problem).
  */
 object Tracing {
+  private[grpcdc] trait WireControl {
+    def pbWrite(value: Long, output: Array[Byte]): Int
+    def pbScan(data: Array[Byte], pos: Int, wire: Int, output: Array[Byte]): Int
+  }
+  private[grpcdc] trait Control extends WireControl {
+    def encode(millis: Long): String
+    def parse(data: Array[Byte]): java.time.Duration
+    def sampled(data: Array[Byte]): Int
+    def writeFrame(kind: Int, id: Long, size: Int, out: Array[Byte]): Int
+    def readFrame(data: Array[Byte]): Long
+    def writeJson(kind: Int, tag: Int, text: String, md: Map[String, String]): Array[Byte]
+    def readJson(kind: Int, data: Array[Byte]): Map[String, Any]
+  }
+  @volatile private[grpcdc] var control: Control = null
+  private[grpcdc] var browserWire: WireControl = null
+  private[grpcdc] def protobuf: WireControl = if (control == null) browserWire else control
+
   /** Span observer callbacks (kind is "client" or "server"). */
   trait Tracer {
     def onStart(kind: String, method: String, traceId: String, spanId: String, parentSpanId: String): Unit
@@ -45,7 +62,8 @@ object Tracing {
   case class Parent(traceId: String, spanId: String, sampled: Boolean)
 
   @volatile private var tracer: Tracer = null
-  private val rng = new java.security.SecureRandom()
+  // Reading the optional codec setting must not initialize JVM-only tracing in Scala.js.
+  private lazy val rng = new java.security.SecureRandom()
 
   def setTracer(t: Tracer): Unit = {
     tracer = t
@@ -73,6 +91,11 @@ object Tracing {
 
   def parseTraceparent(value: String): Parent = {
     if (value == null) return null
+    val core = control
+    if (core != null) {
+      val sampled = core.sampled(value.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+      return if (sampled < 0) null else Parent(value.substring(3, 35), value.substring(36, 52), sampled != 0)
+    }
     val parts = value.split("-", 5)
     if (parts.length < 4 || (parts(0) == "00" && parts.length != 4)) return null
     if (parts(0).length != 2 || parts(0) == "ff" || parts(3).length != 2) return null

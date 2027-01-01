@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,25 +21,76 @@ static void hexof(const uint8_t *b, size_t n, char *out) {
     out[2 * n] = 0;
 }
 
+static uint8_t nibble(char c) {
+    return (uint8_t)(c <= '9' ? c - '0' : c - 'a' + 10);
+}
+
+static uint8_t *unhex(const char *text, size_t len) {
+    uint8_t *buf = (uint8_t *)malloc(len);
+    for (size_t i = 0; i < len; i++)
+        buf[i] = (uint8_t)((nibble(text[2 * i]) << 4) | nibble(text[2 * i + 1]));
+    return buf;
+}
+
+static void check_protobuf(const char *path, bool repeated) {
+    FILE *fp = fopen(path, "r");
+    if (!fp) exit(1);
+    char *line = NULL;
+    size_t cap = 0;
+    int index = 0;
+    while (getline(&line, &cap, fp) >= 0) {
+        index++;
+        char *expected = strchr(line, ' ');
+        if (!expected) exit(1);
+        size_t size = (size_t)(expected - line) / 2;
+        expected++;
+        expected[strcspn(expected, "\r\n")] = 0;
+        uint8_t *bytes = unhex(line, size);
+        bool ok;
+        MsgsPbBytes out = {0};
+        if (repeated) {
+            WireSample m;
+            ok = WireSample_unmarshal_checked(&m, bytes, size);
+            if (ok) out = WireSample_marshal(&m);
+            WireSample_clear_decoded(&m);
+        } else {
+            Inner m;
+            ok = Inner_unmarshal_checked(&m, bytes, size);
+            if (ok) out = Inner_marshal(&m);
+            Inner_clear_decoded(&m);
+        }
+        char *got = (char *)malloc(out.len * 2 + 2);
+        if (ok) hexof(out.data, out.len, got);
+        else strcpy(got, "-");
+        if (strcmp(got, expected)) {
+            fprintf(stderr, "%s vector %d failed\n", path, index);
+            exit(1);
+        }
+        free(bytes);
+        free(out.data);
+        free(got);
+    }
+    if (!index || ferror(fp)) exit(1);
+    free(line);
+    fclose(fp);
+}
+
 int main(int argc, char **argv) {
+    if (argc != 5) return 1;
+    check_protobuf(argv[3], false);
+    check_protobuf(argv[4], true);
     const char *goldenHex = argv[1];
     size_t glen = strlen(goldenHex) / 2;
-    uint8_t *golden = (uint8_t *)malloc(glen);
-    for (size_t i = 0; i < glen; i++) {
-        unsigned int v;
-        sscanf(goldenHex + 2 * i, "%2x", &v);
-        golden[i] = (uint8_t)v;
-    }
+    uint8_t *golden = unhex(goldenHex, glen);
 
     Outer m;
     memset(&m, 0, sizeof(m));
-    Inner inner; memset(&inner, 0, sizeof(inner));
-    inner.v = dupstr("x"); inner.n = -3;
-    m.inner = &inner;
+    m.inner = (Inner *)calloc(1, sizeof(Inner));
+    m.inner->v = dupstr("x"); m.inner->n = -3;
     m.hue = Hue_RED;
     m.nums = (int32_t *)malloc(3 * sizeof(int32_t));
     m.nums[0] = 1; m.nums[1] = -2; m.nums[2] = 300; m.nums_count = 3;
-    m.by_name = (Outer_ByNameEntry *)malloc(2 * sizeof(Outer_ByNameEntry));
+    m.by_name = (Outer_ByNameEntry *)calloc(2, sizeof(Outer_ByNameEntry));
     m.by_name[0].key = dupstr("b"); m.by_name[0].value.v = dupstr("second"); m.by_name[0].value.n = 0;
     m.by_name[1].key = dupstr("a"); m.by_name[1].value.v = dupstr("first"); m.by_name[1].value.n = 9;
     m.by_name_count = 2;
@@ -72,12 +124,7 @@ int main(int argc, char **argv) {
 
     const char *golden2Hex = argv[2];
     size_t g2len = strlen(golden2Hex) / 2;
-    uint8_t *golden2 = (uint8_t *)malloc(g2len);
-    for (size_t i = 0; i < g2len; i++) {
-        unsigned int v;
-        sscanf(golden2Hex + 2 * i, "%2x", &v);
-        golden2[i] = (uint8_t)v;
-    }
+    uint8_t *golden2 = unhex(golden2Hex, g2len);
 
     P2 p2;
     memset(&p2, 0, sizeof(p2));
@@ -103,6 +150,12 @@ int main(int argc, char **argv) {
     char *rt2Hex = (char *)malloc(2 * rt2.len + 1);
     hexof(rt2.data, rt2.len, rt2Hex);
     if (strcmp(rt2Hex, golden2Hex) != 0) { printf("ROUNDTRIP2_MISMATCH\n"); return 1; }
+    Outer_clear_decoded(&m);
+    Outer_clear_decoded(&back);
+    P2_clear_decoded(&p2);
+    P2_clear_decoded(&back2);
+    free(golden); free(got.data); free(gotHex); free(rt.data); free(rtHex);
+    free(golden2); free(got2.data); free(got2Hex); free(rt2.data); free(rt2Hex);
     printf("DECODE_OK\n");
     return 0;
 }

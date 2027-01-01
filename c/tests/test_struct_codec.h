@@ -64,6 +64,17 @@ static void test_struct_codec(void) {
         grpcdc_channel channel;
         EchoClient client = struct_setup(pair, &channel, 1, 1);
 
+        /* A local encode error must leave the channel usable for the
+           following unary call. A dangling protobuf tag is malformed. */
+        uint8_t bad_tag = 0x80;
+        EchoRequest invalid;
+        EchoRequest_init(&invalid);
+        invalid.unknown_fields.data = &bad_tag;
+        invalid.unknown_fields.len = 1;
+        EchoResponse ignored;
+        grpcdc_status failed = EchoClient_unary(&client, &invalid, &ignored, NULL, 0, 0);
+        check(failed.code == GRPCDC_INTERNAL, "struct encode failure before opening");
+
         EchoRequest req;
         EchoRequest_init(&req);
         req.message = "hello";

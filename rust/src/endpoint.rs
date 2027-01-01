@@ -36,11 +36,90 @@ pub enum StreamEvent {
     Rst(Status),
 }
 
+/// Each reader owns a budget. Charge even empty DATA frames, and keep
+/// the reservation until the last slice of the original buffer is gone.
+/// The public event receiver remains compatible with existing consumers.
+pub const MAX_RECEIVE_BYTES: usize = 4 * crate::codec::MAX_DATA_PAYLOAD;
+pub const MAX_QUEUED_FRAMES: usize = 4096;
+pub const MAX_ACTIVE_STREAMS: usize = 4096;
+
+#[derive(Clone, Default)]
+pub struct ReceiveBudget(Arc<Mutex<(usize, usize)>>);
+
+struct ReservedBytes {
+    bytes: Bytes,
+    _permit: QueuePermit,
+}
+
+impl AsRef<[u8]> for ReservedBytes {
+    fn as_ref(&self) -> &[u8] { &self.bytes }
+}
+
+pub(crate) struct QueuePermit {
+    size: usize,
+    budget: ReceiveBudget,
+}
+
+impl Drop for QueuePermit {
+    fn drop(&mut self) {
+        let mut used = self.budget.0.lock().unwrap();
+        used.0 -= 1;
+        used.1 -= self.size;
+    }
+}
+
+pub(crate) fn exhausted() -> Status {
+    Status::new(crate::Code::ResourceExhausted, "RPC receive limit exceeded")
+}
+
+impl ReceiveBudget {
+    /// Cover object queues as well as zero-copy payloads. Even an empty
+    /// payload needs one slot. Dropping a queue releases all its permits.
+    pub(crate) fn try_reserve(&self, size: usize) -> Option<QueuePermit> {
+        let mut used = self.0.lock().unwrap();
+        if used.0 >= MAX_QUEUED_FRAMES || size > MAX_RECEIVE_BYTES - used.1 {
+            return None;
+        }
+        used.0 += 1;
+        used.1 += size;
+        Some(QueuePermit { size, budget: self.clone() })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn usage(&self) -> (usize, usize) {
+        *self.0.lock().unwrap()
+    }
+
+    /// Zero-copy reservation shared by native endpoints and the Wasm host.
+    pub fn reserve(&self, bytes: Bytes) -> Result<Bytes, Status> {
+        let permit = self.try_reserve(bytes.len()).ok_or_else(exhausted)?;
+        Ok(Bytes::from_owner(ReservedBytes { bytes, _permit: permit }))
+    }
+}
+
 struct StreamTx {
     events: UnboundedSender<StreamEvent>,
     // Dropping this sender wakes an idle request source on every exit path.
-    pump: Option<tokio::sync::oneshot::Sender<()>>,
+    pump: Option<tokio::sync::oneshot::Sender<Status>>,
+    headers: bool,
+    half_closed: bool,
 }
+
+impl StreamTx {
+    fn new(events: UnboundedSender<StreamEvent>) -> Self {
+        Self { events, pump: None, headers: false, half_closed: false }
+    }
+
+    fn finish(self, event: StreamEvent) {
+        if let (Some(pump), StreamEvent::Rst(status)) = (self.pump, &event) {
+            let _ = pump.send(status.clone());
+        }
+        let _ = self.events.unbounded_send(event);
+    }
+}
+
+/// Called before dispatch with the RPC path and request metadata.
+pub type ServerInterceptor = Arc<dyn Fn(&str, &crate::status::Metadata) -> Result<(), Status> + Send + Sync>;
 
 /// Installed per endpoint. Begin returns one completion callback per handler.
 pub type RpcMonitor = Arc<dyn Fn(&str) -> Box<dyn FnOnce(&str) + Send> + Send + Sync>;
@@ -65,17 +144,23 @@ pub struct Endpoint {
     monitor: RwLock<Option<RpcMonitor>>,
     transport: Arc<dyn DcTransport>,
     streams: Mutex<HashMap<u32, StreamTx>>,
-    services: RwLock<HashMap<String, crate::server::MethodDef>>,
+    receive: ReceiveBudget,
+    closed: std::sync::atomic::AtomicBool,
+    services: RwLock<HashMap<String, crate::server::MethodHandler>>,
     fallback: RwLock<Option<crate::server::MethodHandler>>,
     next_id: AtomicU32,
     send_lock: AsyncMutex<()>,
     traces: Mutex<HashMap<u32, (crate::status::TraceContext, String)>>,
     rendezvous_auth: RwLock<Option<Arc<crate::server::RendezvousAuth>>>,
-    interceptors: RwLock<Vec<Arc<dyn Fn(&str, &crate::status::Metadata) -> Result<(), Status> + Send + Sync>>>,
+    interceptors: RwLock<Vec<ServerInterceptor>>,
     struct_codec: std::sync::atomic::AtomicBool,
 }
 
 impl Endpoint {
+    pub fn link_stats(&self) -> crate::link_stats::LinkStats {
+        self.transport.link_stats()
+    }
+
     pub fn set_monitor(&self, monitor: Option<RpcMonitor>) {
         *self.monitor.write().unwrap() = monitor;
     }
@@ -84,6 +169,8 @@ impl Endpoint {
         Arc::new(Self {
             transport,
             streams: Mutex::new(HashMap::new()),
+            receive: ReceiveBudget::default(),
+            closed: std::sync::atomic::AtomicBool::new(false),
             services: RwLock::new(HashMap::new()),
             fallback: RwLock::new(None),
             next_id: AtomicU32::new(match parity {
@@ -119,7 +206,9 @@ impl Endpoint {
 
     /// Fire the client span-end hook for a stream, if traced.
     pub fn end_stream_trace(&self, id: u32, status_name: &str) {
-        if let Some((ctx, path)) = self.traces.lock().unwrap().remove(&id) {
+        // Observer code may re-enter the endpoint. Take the span out first.
+        let span = self.traces.lock().unwrap().remove(&id);
+        if let Some((ctx, path)) = span {
             crate::status::trace_end("client", &path, Some(&ctx), status_name);
         }
     }
@@ -128,8 +217,13 @@ impl Endpoint {
         let mut services = self.services.write().unwrap();
         for method in service.methods {
             let path = format!("/{}/{}", service.name, method.name);
-            services.insert(path, method);
+            services.insert(path, method.handler);
         }
+    }
+
+    /// Register an owned path for a dynamic host without leaking a static name.
+    pub fn register_handler(&self, path: String, handler: crate::server::MethodHandler) {
+        self.services.write().unwrap().insert(path, handler);
     }
 
     /// Remove every method of `name` (runtime unregistration:
@@ -167,7 +261,7 @@ impl Endpoint {
     /// run. The closure receives the path and call metadata.
     pub fn add_interceptor(
         &self,
-        interceptor: Arc<dyn Fn(&str, &crate::status::Metadata) -> Result<(), Status> + Send + Sync>,
+        interceptor: ServerInterceptor,
     ) {
         self.interceptors.write().unwrap().push(interceptor);
     }
@@ -179,19 +273,40 @@ impl Endpoint {
         *self.fallback.write().unwrap() = Some(handler);
     }
 
-    /// Allocate a locally-initiated stream and register its event sink.
-    pub fn open_stream(&self) -> (u32, UnboundedReceiver<StreamEvent>) {
+    fn insert_stream(&self, id: u32, tx: StreamTx) -> Result<(), Status> {
+        let mut streams = self.streams.lock().unwrap();
+        if self.closed.load(Ordering::Acquire) {
+            return Err(Status::unavailable("data channel closed"));
+        }
+        if streams.len() >= MAX_ACTIVE_STREAMS || streams.contains_key(&id) {
+            return Err(exhausted());
+        }
+        streams.insert(id, tx);
+        Ok(())
+    }
+
+    /// The fallible form rejects at capacity before sending HEADERS.
+    pub fn try_open_stream(&self) -> Result<(u32, UnboundedReceiver<StreamEvent>), Status> {
         let id = self.next_id.fetch_add(2, Ordering::Relaxed);
         let (tx, rx) = mpsc::unbounded();
-        self.streams.lock().unwrap().insert(id, StreamTx { events: tx, pump: None });
-        (id, rx)
+        self.insert_stream(id, StreamTx::new(tx))?;
+        Ok((id, rx))
+    }
+
+    /// Raw callers still receive a terminal event on admission failure.
+    pub fn open_stream(&self) -> (u32, UnboundedReceiver<StreamEvent>) {
+        self.try_open_stream().unwrap_or_else(|status| {
+            let (tx, rx) = mpsc::unbounded();
+            let _ = tx.unbounded_send(StreamEvent::Rst(status));
+            (self.next_id.fetch_add(2, Ordering::Relaxed), rx)
+        })
     }
 
     pub fn close_stream(&self, id: u32) {
         self.streams.lock().unwrap().remove(&id);
     }
 
-    pub(crate) fn watch_pump(&self, id: u32) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    pub(crate) fn watch_pump(&self, id: u32) -> Option<tokio::sync::oneshot::Receiver<Status>> {
         let mut streams = self.streams.lock().unwrap();
         let stream = streams.get_mut(&id)?;
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -204,34 +319,55 @@ impl Endpoint {
     pub(crate) fn finish_stream(&self, id: u32, event: StreamEvent) -> bool {
         let stream = self.streams.lock().unwrap().remove(&id);
         if let Some(tx) = stream {
-            let _ = tx.events.unbounded_send(event);
+            tx.finish(event);
             return true;
         }
         false
     }
 
     pub async fn send_frame(&self, frame: Frame) -> Result<(), Status> {
-        let bytes = frame.encode()?;
         let _guard = self.send_lock.lock().await;
-        self.transport.send(bytes).await
+        self.transport.send_frame(frame).await
     }
 
     // Check under the send lock so a queued request cannot overtake a reset.
     pub(crate) async fn send_request(&self, frame: Frame) -> Result<(), Status> {
-        let bytes = frame.encode()?;
         let _guard = self.send_lock.lock().await;
         if !self.has_stream(frame.stream_id) {
             return Ok(());
         }
-        self.transport.send(bytes).await
+        self.transport.send_frame(frame).await
     }
 
-    fn deliver(&self, stream_id: u32, event: StreamEvent) {
-        let mut streams = self.streams.lock().unwrap();
-        if let Some(tx) = streams.get(&stream_id) {
-            if tx.events.unbounded_send(event).is_err() {
-                streams.remove(&stream_id);
+    async fn deliver(&self, id: u32, event: StreamEvent) {
+        let status = {
+            let mut streams = self.streams.lock().unwrap();
+            let Some(tx) = streams.get_mut(&id) else { return };
+            // Only one HEADERS and one HALF_CLOSE per stream. Terminal
+            // events bypass the DATA budget so exhaustion always wakes readers.
+            let queued = match event {
+                StreamEvent::Data(bytes) if !tx.half_closed =>
+                    self.receive.reserve(bytes).map(StreamEvent::Data),
+                StreamEvent::Headers(_) if !tx.headers => { tx.headers = true; Ok(event) }
+                StreamEvent::HalfClose if !tx.half_closed => { tx.half_closed = true; Ok(event) }
+                _ => Err(Status::internal("unexpected stream event")),
+            };
+            match queued {
+                Ok(msg) => {
+                    // A server handler may already have consumed its only
+                    // request. The client guard owns outbound cancellation.
+                    let _ = tx.events.unbounded_send(msg);
+                    return;
+                }
+                Err(status) => status,
             }
+        };
+        self.reject_stream(id, status).await;
+    }
+
+    async fn reject_stream(&self, id: u32, status: Status) {
+        if self.finish_stream(id, StreamEvent::Rst(status.clone())) {
+            if let Ok(reset) = Frame::rst(id, &status) { let _ = self.send_frame(reset).await; }
         }
     }
 
@@ -240,42 +376,59 @@ impl Endpoint {
     }
 
     /// Frame reader loop. Runs until the transport closes, then fails every
-    /// live stream with UNAVAILABLE.
+    /// live stream with the transport error or UNAVAILABLE.
     pub async fn run(self: Arc<Self>) {
+        self.run_with_status().await;
+    }
+
+    /// Fail live streams on EOF, then drain the transport. Return the
+    /// read error first, otherwise a shutdown error or UNAVAILABLE for
+    /// orderly EOF. An individual stream reset does not stop the reader.
+    pub async fn run_with_status(self: Arc<Self>) -> Status {
+        let mut read_error = None;
         while let Some(msg) = self.transport.next().await {
             let mut msg = match msg {
                 Ok(m) => m,
-                Err(_) => break,
+                Err(error) => {
+                    if error.code == crate::Code::ResourceExhausted {
+                        if let Some(id) = self.transport.discard_oversized_data().await {
+                            self.reject_stream(id, error).await;
+                            continue;
+                        }
+                    }
+                    read_error = Some(error);
+                    break;
+                }
             };
             let frame = match Frame::take_frame(&mut msg) {
                 Ok(f) => f,
                 Err(status) if status.code == crate::wire_gen::Code::ResourceExhausted => {
                     // The decoder validated the header and length before enforcing the limit.
                     let id = u32::from_be_bytes([msg[1], msg[2], msg[3], msg[4]]);
-                    if self.finish_stream(id, StreamEvent::Rst(status.clone())) {
-                        if let Ok(rst) = Frame::rst(id, &status) {
-                            let _ = self.send_frame(rst).await;
-                        }
-                    }
+                    self.reject_stream(id, status).await;
                     continue;
                 }
                 Err(_) => continue, // malformed frame: drop, keep the channel up
             };
             self.dispatch(frame).await;
         }
+        self.closed.store(true, Ordering::Release);
         let leftover: Vec<StreamTx> =
             self.streams.lock().unwrap().drain().map(|(_, tx)| tx).collect();
+        let closed = || Status::unavailable("data channel closed");
         for tx in leftover {
-            let _ = tx.events.unbounded_send(StreamEvent::Rst(Status::unavailable("data channel closed")));
+            tx.finish(StreamEvent::Rst(read_error.clone().unwrap_or_else(closed)));
         }
+        let drain_error = self.transport.finish_endpoint().await.err();
+        read_error.or(drain_error).unwrap_or_else(closed)
     }
 
     async fn dispatch(self: &Arc<Self>, frame: Frame) {
         match frame.frame_type {
             frame_type::HEADERS => self.on_headers(frame).await,
-            frame_type::DATA => self.deliver(frame.stream_id, StreamEvent::Data(frame.payload)),
+            frame_type::DATA => self.deliver(frame.stream_id, StreamEvent::Data(frame.payload)).await,
             frame_type::TRAILERS => { if let Ok(status) = frame.parse_status() { self.finish_stream(frame.stream_id, StreamEvent::Trailers(status)); } },
-            frame_type::HALF_CLOSE => self.deliver(frame.stream_id, StreamEvent::HalfClose),
+            frame_type::HALF_CLOSE => self.deliver(frame.stream_id, StreamEvent::HalfClose).await,
             frame_type::RST => { let status = frame.parse_status().unwrap_or_else(|_| Status::cancelled("stream reset")); self.finish_stream(frame.stream_id, StreamEvent::Rst(status)); },
             _ => {} // unknown frame type: ignore for forward compatibility
         }
@@ -292,7 +445,7 @@ impl Endpoint {
         match headers.path.clone() {
             None => {
                 // Server initial metadata for one of our outbound streams.
-                self.deliver(frame.stream_id, StreamEvent::Headers(headers));
+                self.deliver(frame.stream_id, StreamEvent::Headers(headers)).await;
             }
             Some(path) => {
                 if self.has_stream(frame.stream_id) {
@@ -313,7 +466,7 @@ impl Endpoint {
                 }
                 let handler = {
                     let services = self.services.read().unwrap();
-                    services.get(&path).map(|m| m.handler.clone())
+                    services.get(&path).cloned()
                         .or_else(|| self.fallback.read().unwrap().clone())
                 };
                 let Some(handler) = handler else {
@@ -380,7 +533,15 @@ impl Endpoint {
                     }
                 };
                 let (tx, rx) = mpsc::unbounded();
-                self.streams.lock().unwrap().insert(frame.stream_id, StreamTx { events: tx, pump: None });
+                let (stop, stopped) = tokio::sync::oneshot::channel();
+                let mut stream = StreamTx::new(tx);
+                stream.pump = Some(stop);
+                if let Err(status) = self.insert_stream(frame.stream_id, stream) {
+                    if let Ok(frame) = Frame::rst(frame.stream_id, &status) {
+                        let _ = self.send_frame(frame).await;
+                    }
+                    return;
+                }
                 // No eager HEADERS: initial metadata flushes
                 // lazily via the sink (first DATA, or below on a
                 // DATA-less success) so handlers can set_headers
@@ -420,9 +581,13 @@ impl Endpoint {
                 let ep = self.clone();
                 let stream_id = frame.stream_id;
                 crate::spawn_task(async move {
-                    let mut status = match handler(call).await {
-                        Ok(()) => Status::ok(),
-                        Err(s) => s,
+                    // A reset or closed transport must also release an idle
+                    // unary call, even if the handler never polls the request.
+                    let mut status = match futures_util::future::select(handler(call), stopped).await {
+                        futures_util::future::Either::Left((result, _)) =>
+                            result.err().unwrap_or_else(Status::ok),
+                        futures_util::future::Either::Right((reason, _)) =>
+                            reason.unwrap_or_else(|_| Status::cancelled("call stopped")),
                     };
                     if let Some(finish) = finish {
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| finish(status.code.name())));
@@ -433,6 +598,7 @@ impl Endpoint {
                         trace_ctx.as_ref(),
                         status.code.name(),
                     );
+                    if !ep.has_stream(stream_id) { return; }
                     if status.is_ok() {
                         let _ = flush_sink.flush_headers().await;
                     }

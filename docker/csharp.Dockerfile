@@ -5,9 +5,20 @@
 # docker/interop.Dockerfile for cross-language runs.
 #   docker build -f docker/csharp.Dockerfile -t grpc-dc-csharp .
 #   docker run --rm grpc-dc-csharp
+FROM rust:1-bookworm AS runtime
+WORKDIR /src
+COPY rust ./rust
+COPY crates/dc-connect ./crates/dc-connect
+COPY webrtc/rust ./webrtc/rust
+COPY crates/kafka-native ./crates/kafka-native
+COPY crates/kafka-service ./crates/kafka-service
+RUN cd rust && cargo build --release --locked --lib
 FROM mcr.microsoft.com/dotnet/sdk:8.0
 WORKDIR /src
-RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs git && rm -rf /var/lib/apt/lists/*
+COPY --from=runtime /src/rust/target/release/libgrpc_dc.so ./rust/target/release/libgrpc_dc.so
+ENV GRPCDC_STRUCTDC_LIB=/src/rust/target/release/libgrpc_dc.so
+ENV LD_LIBRARY_PATH=/src/rust/target/release
 COPY csharp ./csharp
 COPY fixtures ./fixtures
 COPY bin ./bin
@@ -16,4 +27,4 @@ COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
 RUN cd csharp && dotnet build tests/Tests.csproj --nologo -v q && dotnet build examples/EchoServerStdio/EchoServerStdio.csproj --nologo -v q && dotnet build examples/EchoClientStdio/EchoClientStdio.csproj --nologo -v q && dotnet build examples/DynamicEchoServerStdio/DynamicEchoServerStdio.csproj --nologo -v q
-CMD ["sh", "-c", "cd csharp && dotnet run --project tests --no-build -- TestCodec && dotnet run --project tests --no-build -- TestClientInterceptors && dotnet run --project tests --no-build -- TestEcho && dotnet run --project tests --no-build -- TestBdd && dotnet run --project tests --no-build -- TestBddSchemas && dotnet run --project tests --no-build -- TestPbMessages"]
+CMD ["sh", "-c", "cd csharp && dotnet run --project tests --no-build -- TestCodec && dotnet run --project tests --no-build -- TestClientInterceptors && dotnet run --project tests --no-build -- TestStructCodec && dotnet run --project tests --no-build -- TestEcho && dotnet run --project tests --no-build -- TestBdd && dotnet run --project tests --no-build -- TestDeadline && dotnet run --project tests --no-build -- TestTracing && dotnet run --project tests --no-build -- TestEventBus && dotnet run --project tests --no-build -- TestBddSchemas && dotnet run --project tests --no-build -- TestPbMessages"]

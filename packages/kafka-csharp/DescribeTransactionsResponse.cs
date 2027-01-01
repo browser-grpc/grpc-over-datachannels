@@ -15,24 +15,22 @@ public sealed class DescribeTransactionsResponse : IMarshaler, IUnmarshaler {
     public byte[] MarshalDc() {
         var w = new KafkaPb.Writer();
         if (Transactions != null) foreach (var x in Transactions) w.BytesField(1, x.MarshalDc());
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Transactions = new System.Collections.Generic.List<DescribedTransaction>();
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     var item = new DescribedTransaction();
                     item.UnmarshalDc(field.BytesValue);
                     Transactions.Add(item);
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

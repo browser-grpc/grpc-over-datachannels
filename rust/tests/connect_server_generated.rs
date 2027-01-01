@@ -13,77 +13,19 @@
 #[path = "../gen/echo_pb.rs"]
 mod pb;
 
-#[path = "../examples/echo_demo/pb_message_impl.rs"]
-mod pb_message_impl;
-
 #[path = "../gen/echo_grpc_dc.rs"]
 mod stub;
 
 use bytes::Bytes;
 use dc_connect::{HeadersPayload, Mux, MuxEvent};
-use futures_util::{StreamExt, TryStreamExt};
 use grpc_dc::connect_server::serve_connect_mux;
-use grpc_dc::{
-    loopback_pair, CallCtx, Channel, DcTransport, Message, RequestStream, ResponseStream,
-    Server, Status,
-};
+use grpc_dc::{loopback_pair, Channel, DcTransport, Server};
 use std::sync::Arc;
-use stub::{echo_service, Echo, EchoClient};
+use stub::{echo_service, EchoClient};
 
-struct EchoService;
-
-#[grpc_dc::async_trait]
-impl Echo for EchoService {
-    async fn unary(&self, req: pb::EchoRequest, _ctx: CallCtx) -> Result<pb::EchoResponse, Status> {
-        if req.message == "fail" {
-            return Err(Status::invalid_argument("asked to fail"));
-        }
-        Ok(pb::EchoResponse { message: format!("echo: {}", req.message), index: 0, ..Default::default() })
-    }
-
-    async fn server_stream(
-        &self,
-        req: pb::EchoRequest,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        let responses = (0..req.count.max(0)).map(move |i| {
-            Ok(pb::EchoResponse { message: req.message.clone(), index: i, ..Default::default() })
-        });
-        Ok(Box::pin(futures_util::stream::iter(responses)))
-    }
-
-    async fn client_stream(
-        &self,
-        reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<pb::EchoResponse, Status> {
-        let parts: Vec<String> = reqs.map_ok(|r| r.message).try_collect().await?;
-        Ok(pb::EchoResponse { message: parts.join("+"), index: parts.len() as i32, ..Default::default() })
-    }
-
-    async fn bidi(
-        &self,
-        reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        let stream = futures_util::stream::unfold((reqs, 0i32), |(mut reqs, mut index)| async move {
-            match reqs.next().await {
-                Some(Ok(req)) => {
-                    let resp = pb::EchoResponse { message: req.message, index, ..Default::default() };
-                    index += 1;
-                    Some((Ok(resp), (reqs, index)))
-                }
-                Some(Err(e)) => Some((Err(e), (reqs, index))),
-                None => None,
-            }
-        });
-        Ok(Box::pin(stream))
-    }
-}
-
-fn req(message: &str, count: i32) -> pb::EchoRequest {
-    pb::EchoRequest { message: message.into(), count, delay_ms: 0, ..Default::default() }
-}
+#[path = "support/echo_service.rs"]
+pub mod fixture;
+use fixture::{req, TestEcho};
 
 struct Client {
     mux: Arc<std::sync::Mutex<Mux>>,
@@ -183,7 +125,7 @@ impl Client {
 
 #[tokio::test]
 async fn connect_client_vs_generated_server() {
-    let service = echo_service(Arc::new(EchoService));
+    let service = echo_service(Arc::new(TestEcho::UnaryFailure));
 
     // Dual registration: the same ServiceDef serves gRPC-DC.
     let (ga, gb) = loopback_pair();

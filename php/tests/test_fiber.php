@@ -19,11 +19,11 @@ final class TestFiber
         return new \EchoPb\EchoRequest($message, $count);
     }
 
-    private static function clientPair(): array
+    private static function clientPair(?EchoService $service = null): array
     {
         [$a, $b] = \Grpcdc\memoryTransportPair();
         $server = new \Grpcdc\Server();
-        \EchoGrpcDc\registerEchoServer($server, new EchoService());
+        \EchoGrpcDc\registerEchoServer($server, $service ?? new EchoService());
         $serverEp = $server->serveTransport($b);
         $channel = new \Grpcdc\Channel($a);
         T::wirePeerPumps($channel->endpoint, $serverEp);
@@ -32,6 +32,25 @@ final class TestFiber
 
     public static function run(): void
     {
+        // Callers can still construct transports with shared ArrayObjects.
+        $in = new \ArrayObject(["first", "second"]);
+        $out = new \ArrayObject();
+        $legacy = new \Grpcdc\MemoryTransport($in, $out);
+        T::assertEq($legacy->recvMessage(), "first");
+        $in->append("third");
+        T::assertEq($legacy->recvMessage(), "second");
+        T::assertEq($legacy->recvMessage(), "third");
+        T::assertEq($legacy->recvMessage(), null);
+        $legacy->send("reply");
+        T::assertEq($out[0], "reply");
+        $legacy->close();
+        try {
+            $legacy->recvMessage();
+            throw new \Exception("expected transport close");
+        } catch (\Grpcdc\CallClosed $e) {
+            T::check($legacy->gone, "legacy queue closed");
+        }
+
         [$channel] = self::clientPair();
         $client = new \EchoGrpcDc\EchoClientFiber(new \Grpcdc\FiberChannel($channel));
 
@@ -73,8 +92,22 @@ final class TestFiber
 
         // Cancellation: a long stream is aborted; the fiber sees the
         // cancellation status and the channel stays usable.
+        $fast = new class extends EchoService {
+            public int $produced = 0;
+
+            public function ServerStream(\EchoPb\EchoRequest $req, \EchoGrpcDc\SendStream $stream): void
+            {
+                for ($i = 0; $i < $req->count; $i++) {
+                    $this->produced++;
+                    $stream->send(new \EchoPb\EchoResponse($req->message, $i));
+                }
+            }
+        };
+        [$channel] = self::clientPair($fast);
+        $client = new \EchoGrpcDc\EchoClientFiber(new \Grpcdc\FiberChannel($channel));
         $stream = $client->ServerStream(self::req("tick", 100000));
         T::assertEq($stream->next()->index, 0, "cancel first");
+        T::check($fast->produced < 100, "producer monopolized the peer pump");
         $stream->cancel();
         try {
             while (true) {
@@ -86,5 +119,6 @@ final class TestFiber
         }
         $resp = $client->Unary(self::req("after"));
         T::assertEq($resp->message, "echo: after", "fiber after cancel");
+        T::check($fast->produced < 100, "cancel did not stop the producer");
     }
 }

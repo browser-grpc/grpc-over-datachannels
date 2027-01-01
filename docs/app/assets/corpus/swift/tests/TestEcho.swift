@@ -31,6 +31,33 @@ private final class AsyncEchoService: EchoGrpcDc.EchoServerAsync {
     }
 }
 
+/// Keep a read blocked until cancellation, independent of host load.
+/// A task running Recv directly on the single cooperative thread cannot
+/// schedule another consumer while waiting for the peer.
+private func CheckAsyncReader() throws {
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let stopped = DispatchSemaphore(value: 0)
+    let started = ProducedCounter()
+    let stream: AsyncThrowingStream<Int, Error> = GrpcResponseStream({
+        started.inc()
+        entered.signal()
+        _ = release.wait(timeout: .now() + 10)
+        throw StatusException(Wire.CodeCancelled, "cancelled")
+    }, cancel: { release.signal() })
+    try Check(started.get() == 0, "async receive before demand")
+    let task = Task.detached {
+        var iterator = stream.makeAsyncIterator()
+        defer { stopped.signal() }
+        return try await iterator.next()
+    }
+    defer { release.signal() }
+    try Check(entered.wait(timeout: .now() + 5) == .success, "receive never started")
+    task.cancel()
+    try Check(stopped.wait(timeout: .now() + 5) == .success, "cancel did not wake receive")
+    try Check(started.get() == 1, "multiple receives for one request")
+}
+
 private func RunAsync() throws {
     // Async client surface against the sync loopback server.
     let client = Setup()
@@ -113,6 +140,7 @@ func TestEcho() throws {
     try Check(withMd.message == "echo: hello [meta]", "metadata: \(withMd)")
 
     try RunAsync()
+    try CheckAsyncReader()
 
     // Breaking a server stream cancels it server-side: breaking
     // the async sequence must RST the call so the slow handler

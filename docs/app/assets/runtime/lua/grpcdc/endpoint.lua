@@ -33,6 +33,7 @@ function StreamInput:get()
     local event = self.items[self.first]
     self.items[self.first] = nil
     self.first = self.first + 1
+    if self.first > self.last then self.first, self.last = 1, 0 end
     return event
   end
   return nil
@@ -70,7 +71,8 @@ local function nowSeconds()
 end
 
 --- Per-call context: metadata sent in HEADERS, plus deadline.
-local function newCallContext(metadata)
+local function newCallContext(metadata, clock, parseTimeout)
+  clock = clock or nowSeconds
   local ctx = { metadata = metadata, responseHeaders = {}, responseTrailers = {} }
   --- Record response initial metadata (sent lazily, before
   --- the first response message).
@@ -82,14 +84,14 @@ local function newCallContext(metadata)
   function ctx:setTrailers(md)
     for k, v in pairs(md) do self.responseTrailers[k] = v end
   end
-  local remaining = Codec.parseTimeout(metadata ~= nil and metadata["grpc-timeout"] or nil)
-  local now = nowSeconds()
+  local remaining = (parseTimeout or Codec.parseTimeout)(metadata ~= nil and metadata["grpc-timeout"] or nil)
+  local now = clock()
   if remaining ~= nil and now ~= nil then
     ctx.deadline = now + remaining
   end
   function ctx:timeRemaining()
     if self.deadline == nil then return nil end
-    local current = nowSeconds()
+    local current = clock()
     if current == nil then return nil end
     return math.max(0, self.deadline - current)
   end
@@ -119,6 +121,14 @@ function ResponseSink:send(payload)
   end
   self:flushHeaders()
   self.endpoint:sendFrame(Codec.encodeFrame(wire.FRAME_DATA, self.streamId, payload))
+  local transport = self.endpoint.yieldToPeer and self.endpoint or self.endpoint.transport
+  if transport.yieldToPeer then
+    self.batch = (self.batch or 0) + 1
+    if self.batch == 4 then
+      self.batch = 0
+      transport:yieldToPeer()
+    end
+  end
 end
 
 function ResponseSink:flushHeaders()
@@ -316,7 +326,7 @@ function Endpoint:onHeaders(streamId, payload)
   -- sink (first DATA, or below on a DATA-less success) so
   -- handlers can setHeaders first. Errors end trailers-only,
   -- as gRPC allows.
-  local ctx = newCallContext(headers.metadata)
+  local ctx = newCallContext(headers.metadata, self.clock, self.parseTimeout)
   sink.respHeaders = ctx.responseHeaders
   sink.respTrailers = ctx.responseTrailers
   local callOk, result = pcall(self.dispatcher, ctx, headers, input, sink)
@@ -326,6 +336,8 @@ function Endpoint:onHeaders(streamId, payload)
   else
     status = statusModule.toStatus(result)
   end
+  -- A cancelled stream has no peer left to receive a terminal response.
+  if self.streams[streamId] ~= input then return end
   if status:isOk() then
     pcall(function() sink:flushHeaders() end)
   end

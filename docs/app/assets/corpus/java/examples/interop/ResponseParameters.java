@@ -20,8 +20,7 @@ public final class ResponseParameters implements grpcdc.Marshaler, grpcdc.Unmars
         if (size != 0) { pbW.tag(1, 0); pbW.varint(size); }
         if (intervalUs != 0) { pbW.tag(2, 0); pbW.varint(intervalUs); }
         if (compressed != null) pbW.bytesField(3, compressed.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -30,22 +29,21 @@ public final class ResponseParameters implements grpcdc.Marshaler, grpcdc.Unmars
         size = 0;
         intervalUs = 0;
         compressed = null;
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     size = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     intervalUs = (int) pbField.varintValue;
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     compressed = new BoolValue();
                     compressed.unmarshalDc(pbField.bytesValue);
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

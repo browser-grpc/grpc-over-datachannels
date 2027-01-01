@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "The dc-connect core compiled to wasm32 for browser shims: Connect envelope codec + stream mux, Rust core inside"
 license = "Apache-2.0"
+repository = "https://github.com/browser-grpc/dc-connect"
 
 [lib]
 crate-type = ["cdylib"]

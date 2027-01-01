@@ -20,8 +20,7 @@ public final class Assignment implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         if (generationId != 0) { pbW.tag(1, 0); pbW.varint(generationId); }
         pbW.stringField(2, memberId);
         if (partitions != null) for (TopicPartition pbX : partitions) pbW.bytesField(3, pbX.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -30,23 +29,22 @@ public final class Assignment implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         generationId = 0;
         memberId = "";
         partitions = new java.util.ArrayList<>();
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     generationId = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     memberId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     TopicPartition pbItem = new TopicPartition();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     partitions.add(pbItem);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

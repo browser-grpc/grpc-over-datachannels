@@ -19,12 +19,21 @@
 //! server-streaming (a stream of responses), client-streaming (a stream of
 //! requests, one response), and bidirectional streaming.
 
+extern crate self as grpc_dc;
+
 pub mod channel;
 pub mod codec;
+pub mod compression;
+pub mod protobuf;
+pub mod control;
+pub mod control_json;
+pub mod frame;
+#[cfg(feature = "wasm-coverage")]
+pub mod control_probe;
 pub mod dynamic;
+pub mod dcs1;
 pub mod structdc;
-// The C ABI is also built for wasm32: crates/dc-structdc-wasm
-// links it as a staticlib into other languages' Wasm builds.
+// The shared codec C ABI is also available to wasm32 builds.
 pub mod structdc_ffi;
 pub mod endpoint;
 pub mod eventbus;
@@ -33,10 +42,22 @@ pub mod eventbus_git;
 pub mod message;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http2;
+#[cfg(all(feature = "http2-tls", not(target_arch = "wasm32")))]
+pub mod http2_tls;
+#[cfg(all(any(feature = "http2-tls", feature = "kafka-tls"), not(target_arch = "wasm32")))]
+pub mod tls;
 pub mod link_stats;
 pub mod server;
 #[cfg(feature = "connect")]
 pub mod connect_server;
+#[cfg(feature = "connect")]
+pub use dc_connect::session;
+#[cfg(feature = "connect")]
+pub mod session_transport;
+#[cfg(all(feature = "connect", target_arch = "wasm32"))]
+pub use dc_connect::scatter;
+#[cfg(all(feature = "connect", not(target_arch = "wasm32")))]
+pub mod scatter;
 pub mod status;
 pub mod transport;
 #[cfg(feature = "webrtc")]
@@ -50,6 +71,10 @@ pub mod webrtc_transport;
 pub mod wire_gen;
 
 pub use async_trait::async_trait;
+/// Import this as `prost` to use [`impl_message_via_prost!`] without
+/// declaring a separate dependency.
+#[cfg(feature = "prost")]
+pub use prost;
 pub use futures_core;
 pub use channel::{CallOptions, Channel};
 pub use codec::Frame;
@@ -147,7 +172,7 @@ pub mod platform_time {
 /// Sleep seam for deadline enforcement, mirroring spawn_task.
 /// Public so wasm host crates can delay handlers (slow-call tests):
 /// native builds use Tokio's timer; wasm32 builds use the host
-/// JavaScript `setTimeout` through a Promise (window or worker).
+/// JavaScript `setTimeout` with cancellation (window, worker or Node).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sleep(duration: std::time::Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(tokio::time::sleep(duration))
@@ -174,29 +199,47 @@ impl<F: std::future::Future> std::future::Future for SendFuture<F> {
     }
 }
 
-/// Sleep seam (wasm32: host `setTimeout`, see above).
+// Keep the host handle and callback together. Completing a call drops
+// its deadline future, so even a long timeout releases the closure and
+// cannot keep a Node process alive. Node handles are objects, not u32s.
+#[cfg(target_arch = "wasm32")]
+mod host_timer {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_name = setTimeout)]
+        fn schedule(callback: &Closure<dyn FnMut()>, millis: i32) -> JsValue;
+        #[wasm_bindgen(js_name = clearTimeout)]
+        fn clear(handle: &JsValue);
+    }
+
+    struct Timer {
+        handle: JsValue,
+        _callback: Closure<dyn FnMut()>,
+    }
+
+    impl Drop for Timer {
+        fn drop(&mut self) { clear(&self.handle); }
+    }
+
+    pub async fn wait(duration: std::time::Duration) {
+        let mut remaining = duration.as_nanos().div_ceil(1_000_000);
+        loop {
+            let millis = remaining.min(i32::MAX as u128) as i32;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let callback = Closure::once(move || { let _ = tx.send(()); });
+            let _timer = Timer { handle: schedule(&callback, millis), _callback: callback };
+            let _ = rx.await;
+            remaining -= millis as u128;
+            if remaining == 0 { return; }
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn sleep(duration: std::time::Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-    Box::pin(SendFuture(async move {
-        let millis = duration.as_millis().min(i32::MAX as u128) as i32;
-        let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-            let callback = wasm_bindgen::closure::Closure::once_into_js(move || {
-                let _ = resolve.call0(&wasm_bindgen::JsValue::NULL);
-            });
-            let global = js_sys::global();
-            if let Ok(set_timeout) =
-                js_sys::Reflect::get(&global, &wasm_bindgen::JsValue::from_str("setTimeout"))
-            {
-                let function = js_sys::Function::from(set_timeout);
-                let _ = function.call2(
-                    &global,
-                    callback.as_ref(),
-                    &wasm_bindgen::JsValue::from_f64(millis as f64),
-                );
-            }
-        });
-        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-    }))
+    Box::pin(SendFuture(host_timer::wait(duration)))
 }
 
 /// Spawn a background task — the runtime's single executor seam.

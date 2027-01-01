@@ -14,23 +14,21 @@ public final class DescribeTransactionsRequest implements grpcdc.Marshaler, grpc
     public byte[] marshalDc() {
         KafkaPb.Writer pbW = new KafkaPb.Writer();
         if (transactionalIds != null) for (String pbX : transactionalIds) pbW.bytesField(1, pbX.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         transactionalIds = new java.util.ArrayList<>();
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     transactionalIds.add(new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8));
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

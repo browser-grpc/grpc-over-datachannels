@@ -11,6 +11,7 @@ import os
 import sys
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "examples"))
@@ -18,7 +19,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "examples"))
 import grpcdc
 import echo_grpc_dc
 from grpcdc.codec import encode_timeout, parse_timeout
-from grpcdc.wire_gen import CODE_UNAVAILABLE
+from grpcdc.endpoint import EVENT_RST, EVENT_TRAILERS, StreamEvent
+from grpcdc.wire_gen import CODE_CANCELLED, CODE_DEADLINE_EXCEEDED, CODE_UNAVAILABLE
 from echo_pb import EchoRequest, EchoResponse
 from echo_service import EchoService
 
@@ -77,6 +79,30 @@ class TestTimeoutCodec(unittest.TestCase):
         self.assertIsNone(parse_timeout("10x"))
         self.assertIsNone(parse_timeout("m"))
         self.assertIsNone(parse_timeout(None))
+
+
+class TestDeadlineBoundary(unittest.TestCase):
+    def test_terminal_status_racing_the_local_deadline(self):
+        # Simulate the receive thread winning the condition variable while
+        # the waiting application is paused at the deadline.
+        for when in (0.999, 1.0, 1.001):
+            for kind in (EVENT_TRAILERS, EVENT_RST):
+                with self.subTest(when=when, kind=kind):
+                    endpoint, inbox = Mock(), Mock()
+                    inbox.get.return_value = StreamEvent(
+                        kind, status=grpcdc.StatusError(CODE_CANCELLED, "peer cancelled")
+                    )
+                    stream = grpcdc.ClientStream(endpoint, 7, inbox)
+                    stream.deadline = 1.0
+                    with patch("grpcdc.channel._monotonic", side_effect=[0.0, when]):
+                        with self.assertRaises(grpcdc.StatusError) as ctx:
+                            stream.recv(EchoResponse())
+                    self.assertEqual(ctx.exception.code, CODE_CANCELLED if when < 1 else CODE_DEADLINE_EXCEEDED)
+                    inbox.get.assert_called_once_with(timeout=1)
+                    if when < 1:
+                        endpoint.cancel_stream.assert_not_called()
+                    else:
+                        endpoint.cancel_stream.assert_called_once_with(7)
 
 
 class TestDeadlines(unittest.TestCase):

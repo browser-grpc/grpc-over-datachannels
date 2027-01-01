@@ -78,6 +78,11 @@ public final class Tracing {
         if (value == null) {
             return null;
         }
+        Codec.Control core = Codec.control;
+        if (core != null) {
+            int sampled = core.sampled(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return sampled < 0 ? null : new Parent(value.substring(3, 35), value.substring(36, 52), sampled != 0);
+        }
         String[] parts = value.split("-", 5);
         if (parts.length < 4 || (parts[0].equals("00") && parts.length != 4)
                 || parts[0].length() != 2 || parts[0].equals("ff") || parts[3].length() != 2

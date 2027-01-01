@@ -35,8 +35,7 @@ public final class GroupSubscribeRequest implements grpcdc.Marshaler, grpcdc.Unm
         pbW.stringField(6, autoOffsetReset);
         if (readCommitted) { pbW.tag(7, 0); pbW.varint((readCommitted ? 1 : 0)); }
         pbW.stringField(8, groupProtocol);
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -50,36 +49,35 @@ public final class GroupSubscribeRequest implements grpcdc.Marshaler, grpcdc.Unm
         autoOffsetReset = "";
         readCommitted = false;
         groupProtocol = "";
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     groupId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     topics.add(new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8));
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     groupInstanceId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 4 -> {
+                case (4 << 3) | 0 -> {
                     sessionTimeoutMs = (int) pbField.varintValue;
                 }
-                case 5 -> {
+                case (5 << 3) | 0 -> {
                     maxPollRecords = (int) pbField.varintValue;
                 }
-                case 6 -> {
+                case (6 << 3) | 2 -> {
                     autoOffsetReset = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 7 -> {
+                case (7 << 3) | 0 -> {
                     readCommitted = pbField.varintValue != 0;
                 }
-                case 8 -> {
+                case (8 << 3) | 2 -> {
                     groupProtocol = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

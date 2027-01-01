@@ -1,0 +1,36 @@
+
+µ
+
+mesh.protogrpcdc.mesh.v1"¼
+Advertisement
+mesh (	Rmesh
+key (Rkey
+sequence (Rsequence
+issued (Rissued
+expires (Rexpires
+udp (	Rudp
+tcp (	Rtcp 
+certificate (Rcertificate
+hint	 (Rhint
+
+allocation
+ (	R
+allocation
+relay (Rrelay
+rpc (	Rrpc
+capacity (Rcapacity
+used (Rused
+provider (	Rprovider+
+allocation_server (	RallocationServer
+	transport (	R	transport"^
+
+Invitation
+body (Rbody
+	signature (R	signature
+
+membership (R
+membership"%
+	Directory
+records (	Rrecords2I
+	Discovery<
+Sync.grpcdc.mesh.v1.Directory.grpcdc.mesh.v1.Directorybproto3

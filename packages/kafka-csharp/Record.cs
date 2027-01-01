@@ -27,8 +27,7 @@ public sealed class Record : IMarshaler, IUnmarshaler {
         if (Headers != null) foreach (var x in Headers) w.BytesField(3, x.MarshalDc());
         if (TimestampMs != 0) { w.Tag(4, 0); w.Varint(TimestampMs); }
         if (NullKey) { w.Tag(5, 0); w.Varint((NullKey ? 1 : 0)); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -37,34 +36,33 @@ public sealed class Record : IMarshaler, IUnmarshaler {
         Headers = new System.Collections.Generic.List<Header>();
         TimestampMs = 0;
         NullKey = false;
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Key = field.BytesValue;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     Value = field.BytesValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     var item = new Header();
                     item.UnmarshalDc(field.BytesValue);
                     Headers.Add(item);
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 0: {
                     TimestampMs = field.VarintValue;
                     break;
                 }
-                case 5: {
+                case (5 << 3) | 0: {
                     NullKey = field.VarintValue != 0;
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

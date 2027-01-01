@@ -18,27 +18,25 @@ public sealed class MetadataRequest : IMarshaler, IUnmarshaler {
         var w = new KafkaPb.Writer();
         if (Topics != null) foreach (var x in Topics) w.BytesField(1, System.Text.Encoding.UTF8.GetBytes(x));
         if (AllowAutoTopicCreation) { w.Tag(2, 0); w.Varint((AllowAutoTopicCreation ? 1 : 0)); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Topics = new System.Collections.Generic.List<string>();
         AllowAutoTopicCreation = false;
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Topics.Add(System.Text.Encoding.UTF8.GetString(field.BytesValue));
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     AllowAutoTopicCreation = field.VarintValue != 0;
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

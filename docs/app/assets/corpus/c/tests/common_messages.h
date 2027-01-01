@@ -3,61 +3,38 @@
 #ifndef GRPCDC_COMMON_MESSAGES_H
 #define GRPCDC_COMMON_MESSAGES_H
 
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+#include "grpc_dc_protobuf.h"
 
-typedef struct { uint8_t *data; size_t len; } CommonPbBytes;
-
-static inline CommonPbBytes CommonPb_bytes_empty(void) { CommonPbBytes b; b.data = NULL; b.len = 0; return b; }
-static inline CommonPbBytes CommonPb_bytes_copy(const uint8_t *data, size_t len) { CommonPbBytes b; b.data = (uint8_t *)malloc(len ? len : 1); if (len) memcpy(b.data, data, len); b.len = len; return b; }
-static inline char *CommonPb_strdup_bytes(const uint8_t *data, size_t len) { char *s = (char *)malloc(len + 1); if (len) memcpy(s, data, len); s[len] = 0; return s; }
-
-typedef struct { uint8_t *data; size_t len; size_t cap; } CommonPbWriter;
-
-static inline void CommonPb_writer_init(CommonPbWriter *w) { w->data = NULL; w->len = 0; w->cap = 0; }
-static inline void CommonPb_writer_free(CommonPbWriter *w) { free(w->data); w->data = NULL; w->len = w->cap = 0; }
-static inline void CommonPb_writer_reserve(CommonPbWriter *w, size_t n) { if (w->len + n > w->cap) { size_t cap = w->cap ? w->cap * 2 : 64; while (cap < w->len + n) cap *= 2; w->data = (uint8_t *)realloc(w->data, cap); w->cap = cap; } }
-static inline void CommonPb_writer_varint(CommonPbWriter *w, uint64_t v) { CommonPb_writer_reserve(w, 10); while (v > 0x7f) { w->data[w->len++] = (uint8_t)((v & 0x7f) | 0x80); v >>= 7; } w->data[w->len++] = (uint8_t)v; }
-static inline void CommonPb_writer_tag(CommonPbWriter *w, int field, int wire) { CommonPb_writer_varint(w, (uint64_t)((field << 3) | wire)); }
-static inline void CommonPb_writer_bytes_field(CommonPbWriter *w, int field, const uint8_t *payload, size_t len) { CommonPb_writer_tag(w, field, 2); CommonPb_writer_varint(w, (uint64_t)len); CommonPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void CommonPb_writer_string_field(CommonPbWriter *w, int field, const char *value) { if (!value || !value[0]) return; CommonPb_writer_bytes_field(w, field, (const uint8_t *)value, strlen(value)); }
-static inline void CommonPb_writer_raw(CommonPbWriter *w, const uint8_t *payload, size_t len) { CommonPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void CommonPb_writer_fixed_u32(CommonPbWriter *w, uint32_t v) { CommonPb_writer_reserve(w, 4); for (int i = 0; i < 4; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void CommonPb_writer_fixed_u64(CommonPbWriter *w, uint64_t v) { CommonPb_writer_reserve(w, 8); for (int i = 0; i < 8; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void CommonPb_writer_fixed_i32(CommonPbWriter *w, int32_t v) { CommonPb_writer_fixed_u32(w, (uint32_t)v); }
-static inline void CommonPb_writer_fixed_i64(CommonPbWriter *w, int64_t v) { CommonPb_writer_fixed_u64(w, (uint64_t)v); }
-static inline void CommonPb_writer_fixed_f32(CommonPbWriter *w, float v) { uint32_t u; memcpy(&u, &v, 4); CommonPb_writer_fixed_u32(w, u); }
-static inline void CommonPb_writer_fixed_f64(CommonPbWriter *w, double v) { uint64_t u; memcpy(&u, &v, 8); CommonPb_writer_fixed_u64(w, u); }
-static inline float CommonPb_fixed_to_f32(uint32_t u) { float v; memcpy(&v, &u, 4); return v; }
-static inline double CommonPb_fixed_to_f64(uint64_t u) { double v; memcpy(&v, &u, 8); return v; }
-static inline CommonPbBytes CommonPb_writer_to_bytes(CommonPbWriter *w) { CommonPbBytes b; b.data = w->data; b.len = w->len; w->data = NULL; w->len = w->cap = 0; return b; }
-
-typedef struct { int number; int wire; uint64_t varint_value; CommonPbBytes bytes_value; uint64_t fixed_value; CommonPbBytes raw_value; } CommonPbField;
-
-typedef struct { const uint8_t *buf; size_t len; size_t pos; } CommonPbReader;
-
-static inline void CommonPb_reader_init(CommonPbReader *r, const uint8_t *buf, size_t len) { r->buf = buf; r->len = len; r->pos = 0; }
-static inline bool CommonPb_reader_done(const CommonPbReader *r) { return r->pos >= r->len; }
-static inline uint64_t CommonPb_reader_varint(CommonPbReader *r) { uint64_t result = 0; int shift = 0; while (1) { if (r->pos >= r->len) return result; uint8_t b = r->buf[r->pos++]; result |= (uint64_t)(b & 0x7f) << shift; if ((b & 0x80) == 0) return result; shift += 7; if (shift >= 64) return result; } }
-static inline uint32_t CommonPb_reader_fixed_u32(CommonPbReader *r) { uint32_t v = 0; for (int i = 0; i < 4; i++) { if (r->pos < r->len) v |= (uint32_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline uint64_t CommonPb_reader_fixed_u64(CommonPbReader *r) { uint64_t v = 0; for (int i = 0; i < 8; i++) { if (r->pos < r->len) v |= (uint64_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline bool CommonPb_reader_next(CommonPbReader *r, CommonPbField *field) {
-    if (r->pos >= r->len) return false;
-    size_t start = r->pos;
-    uint64_t tag = CommonPb_reader_varint(r); field->number = (int)(tag >> 3); field->wire = (int)(tag & 7);
-    field->varint_value = 0; field->fixed_value = 0; field->bytes_value.data = NULL; field->bytes_value.len = 0;
-    switch (field->wire) {
-        case 0: field->varint_value = CommonPb_reader_varint(r); break;
-        case 2: { uint64_t n = CommonPb_reader_varint(r); if (r->pos + (size_t)n > r->len) n = r->len - r->pos; field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = (size_t)n; r->pos += (size_t)n; break; }
-        case 1: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 8 <= r->len - r->pos ? 8 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        case 5: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 4 <= r->len - r->pos ? 4 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        default: return false;
-    }
-    field->raw_value.data = (uint8_t *)(r->buf + start); field->raw_value.len = r->pos - start;
-    return true;
-}
+typedef GrpcDcSharedPbBytes CommonPbBytes;
+#define CommonPb_bytes_empty GrpcDcSharedPb_bytes_empty
+#define CommonPb_bytes_copy GrpcDcSharedPb_bytes_copy
+#define CommonPb_strdup_bytes GrpcDcSharedPb_strdup_bytes
+typedef GrpcDcSharedPbWriter CommonPbWriter;
+#define CommonPb_writer_init GrpcDcSharedPb_writer_init
+#define CommonPb_writer_free GrpcDcSharedPb_writer_free
+#define CommonPb_writer_reserve GrpcDcSharedPb_writer_reserve
+#define CommonPb_writer_varint GrpcDcSharedPb_writer_varint
+#define CommonPb_writer_tag GrpcDcSharedPb_writer_tag
+#define CommonPb_writer_bytes_field GrpcDcSharedPb_writer_bytes_field
+#define CommonPb_writer_string_field GrpcDcSharedPb_writer_string_field
+#define CommonPb_writer_raw GrpcDcSharedPb_writer_raw
+#define CommonPb_writer_fixed_u32 GrpcDcSharedPb_writer_fixed_u32
+#define CommonPb_writer_fixed_u64 GrpcDcSharedPb_writer_fixed_u64
+#define CommonPb_writer_fixed_i32 GrpcDcSharedPb_writer_fixed_i32
+#define CommonPb_writer_fixed_i64 GrpcDcSharedPb_writer_fixed_i64
+#define CommonPb_writer_fixed_f32 GrpcDcSharedPb_writer_fixed_f32
+#define CommonPb_writer_fixed_f64 GrpcDcSharedPb_writer_fixed_f64
+#define CommonPb_fixed_to_f32 GrpcDcSharedPb_fixed_to_f32
+#define CommonPb_fixed_to_f64 GrpcDcSharedPb_fixed_to_f64
+#define CommonPb_writer_to_bytes GrpcDcSharedPb_writer_to_bytes
+typedef GrpcDcSharedPbField CommonPbField;
+typedef GrpcDcSharedPbReader CommonPbReader;
+#define CommonPb_reader_init GrpcDcSharedPb_reader_init
+#define CommonPb_reader_done GrpcDcSharedPb_reader_done
+#define CommonPb_reader_varint GrpcDcSharedPb_reader_varint
+#define CommonPb_reader_fixed_u32 GrpcDcSharedPb_reader_fixed_u32
+#define CommonPb_reader_fixed_u64 GrpcDcSharedPb_reader_fixed_u64
+#define CommonPb_reader_next GrpcDcSharedPb_reader_next
 
 typedef struct Item Item;
 typedef struct GetRequest GetRequest;
@@ -81,13 +58,19 @@ struct Ack {
 
 static inline void Item_init(Item *m);
 static inline CommonPbBytes Item_marshal(const Item *m);
+static inline bool Item_unmarshal_checked(Item *m, const uint8_t *data, size_t len);
 static inline void Item_unmarshal(Item *m, const uint8_t *data, size_t len);
+static inline void Item_clear_decoded(Item *m);
 static inline void GetRequest_init(GetRequest *m);
 static inline CommonPbBytes GetRequest_marshal(const GetRequest *m);
+static inline bool GetRequest_unmarshal_checked(GetRequest *m, const uint8_t *data, size_t len);
 static inline void GetRequest_unmarshal(GetRequest *m, const uint8_t *data, size_t len);
+static inline void GetRequest_clear_decoded(GetRequest *m);
 static inline void Ack_init(Ack *m);
 static inline CommonPbBytes Ack_marshal(const Ack *m);
+static inline bool Ack_unmarshal_checked(Ack *m, const uint8_t *data, size_t len);
 static inline void Ack_unmarshal(Ack *m, const uint8_t *data, size_t len);
+static inline void Ack_clear_decoded(Ack *m);
 
 static inline void Item_init(Item *m) {
     memset(m, 0, sizeof(*m));
@@ -102,30 +85,42 @@ static inline CommonPbBytes Item_marshal(const Item *m) {
     return CommonPb_writer_to_bytes(&w);
 }
 
-static inline void Item_unmarshal(Item *m, const uint8_t *data, size_t len) {
+static inline bool Item_unmarshal_checked(Item *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->sku = "";
+    m->sku = NULL;
+    CommonPbWriter unknown; CommonPb_writer_init(&unknown);
     CommonPbReader r; CommonPb_reader_init(&r, data, len);
     CommonPbField field;
     while (CommonPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->sku);
                     m->sku = CommonPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->quantity = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                CommonPbBytes raw = CommonPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: CommonPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = CommonPb_writer_to_bytes(&unknown);
+    if (r.failed) { Item_clear_decoded(m); return false; }
+    if (!m->sku) m->sku = CommonPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void Item_unmarshal(Item *m, const uint8_t *data, size_t len) {
+    (void)Item_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Item_clear_decoded(Item *m) {
+    if (!m) return;
+    free(m->sku);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void GetRequest_init(GetRequest *m) {
@@ -140,26 +135,38 @@ static inline CommonPbBytes GetRequest_marshal(const GetRequest *m) {
     return CommonPb_writer_to_bytes(&w);
 }
 
-static inline void GetRequest_unmarshal(GetRequest *m, const uint8_t *data, size_t len) {
+static inline bool GetRequest_unmarshal_checked(GetRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->sku = "";
+    m->sku = NULL;
+    CommonPbWriter unknown; CommonPb_writer_init(&unknown);
     CommonPbReader r; CommonPb_reader_init(&r, data, len);
     CommonPbField field;
     while (CommonPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->sku);
                     m->sku = CommonPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                CommonPbBytes raw = CommonPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: CommonPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = CommonPb_writer_to_bytes(&unknown);
+    if (r.failed) { GetRequest_clear_decoded(m); return false; }
+    if (!m->sku) m->sku = CommonPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void GetRequest_unmarshal(GetRequest *m, const uint8_t *data, size_t len) {
+    (void)GetRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void GetRequest_clear_decoded(GetRequest *m) {
+    if (!m) return;
+    free(m->sku);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void Ack_init(Ack *m) {
@@ -173,25 +180,34 @@ static inline CommonPbBytes Ack_marshal(const Ack *m) {
     return CommonPb_writer_to_bytes(&w);
 }
 
-static inline void Ack_unmarshal(Ack *m, const uint8_t *data, size_t len) {
+static inline bool Ack_unmarshal_checked(Ack *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    CommonPbWriter unknown; CommonPb_writer_init(&unknown);
     CommonPbReader r; CommonPb_reader_init(&r, data, len);
     CommonPbField field;
     while (CommonPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->ok = (field.varint_value != 0);
                     break;
                 }
-            default: {
-                CommonPbBytes raw = CommonPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: CommonPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = CommonPb_writer_to_bytes(&unknown);
+    if (r.failed) { Ack_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void Ack_unmarshal(Ack *m, const uint8_t *data, size_t len) {
+    (void)Ack_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Ack_clear_decoded(Ack *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 #endif /* GRPCDC_COMMON_MESSAGES_H */

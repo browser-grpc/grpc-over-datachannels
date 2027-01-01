@@ -4,6 +4,7 @@
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY rust ./rust
+COPY crates/dc-connect ./crates/dc-connect
 COPY crates/kafka-native ./crates/kafka-native
 COPY crates/kafka-service ./crates/kafka-service
 COPY apps/kafka-proxy ./apps/kafka-proxy

@@ -14,24 +14,22 @@ public final class CreateTopologyRequest implements grpcdc.Marshaler, grpcdc.Unm
     public byte[] marshalDc() {
         Kafka_streamsPb.Writer pbW = new Kafka_streamsPb.Writer();
         if (topology != null) pbW.bytesField(1, topology.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         topology = null;
-        Kafka_streamsPb.Reader pbR = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streamsPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     topology = new Topology();
                     topology.unmarshalDc(pbField.bytesValue);
                 }
-                default -> { unknownFields = Kafka_streamsPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

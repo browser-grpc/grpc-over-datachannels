@@ -82,7 +82,7 @@ class Endpoint : public std::enable_shared_from_this<Endpoint> {
 
     /// Timed Get: kTimeout when the wait expires with no event.
     GetResult GetFor(StreamEvent& out, std::chrono::milliseconds timeout) {
-      const auto deadline = std::chrono::steady_clock::now() + timeout;
+      const auto deadline = Codec::Deadline(timeout);
       while (true) {
         Endpoint* pump = nullptr;
         {
@@ -506,7 +506,7 @@ class Endpoint : public std::enable_shared_from_this<Endpoint> {
         if (auto it = headers.metadata.find("grpc-timeout");
             it != headers.metadata.end()) {
           if (auto remaining = Codec::ParseTimeout(it->second)) {
-            ctx.deadline = std::chrono::steady_clock::now() + *remaining;
+            ctx.deadline = Codec::Deadline(*remaining);
           }
         }
         status = dispatcher(ctx, headers, stream_input, sink);

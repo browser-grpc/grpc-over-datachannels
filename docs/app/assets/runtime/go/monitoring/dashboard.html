@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>grpc-dc • Server monitor</title>
+<style>
+:root{color-scheme:light;--ink:#132c3b;--dim:#52697a;--line:#d8e3e7;--teal:#00796c}
+*{box-sizing:border-box}body{margin:0;background:#f4f7f8;color:var(--ink);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{background:#102f40;color:white}main,nav{max-width:1180px;margin:auto;padding:0 24px}nav,.row{display:flex;align-items:center;gap:18px;flex-wrap:wrap}nav{height:64px}nav b{font-size:21px;letter-spacing:-1px}nav span{color:#b4cad4}
+#state{margin-left:auto;color:#ffc489}#state.live{color:#73ebc3}main{padding-bottom:42px}h1{letter-spacing:-1px;font-size:29px;margin:27px 0 16px}h2{font-size:17px;margin:0 0 14px}small,.muted{color:var(--dim);font-size:13px}
+.row>:first-child{margin-right:auto}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}.pair{grid-template-columns:1.5fr 1fr}section,article{border:1px solid var(--line);background:white;border-radius:13px;padding:20px;min-width:0}section,.pair{margin-top:16px}
+strong{display:block;font-size:30px;letter-spacing:-1px;margin:5px 0}svg{display:block;width:100%;height:110px;background:repeating-linear-gradient(#fff,#fff 26px,#edf2f4 26px,#edf2f4 27px)}.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:14px}th,td{text-align:right;padding:11px 10px;border-bottom:1px solid #e9eff1}th{color:var(--dim);font-size:12px;font-weight:600;background:#f5f8f9}th:first-child,td:first-child{text-align:left}td:first-child,code{font:13px ui-monospace,monospace}tr:last-child td{border:0}.bad{color:#ad4117}p{margin:8px 0}a{color:var(--teal)}#rate{color:var(--teal)}@media(max-width:760px){.grid{grid-template-columns:1fr 1fr;gap:10px}.pair{grid-template-columns:1fr}main,nav{padding-left:14px;padding-right:14px}article,section{padding:14px}nav span{display:none}strong{font-size:25px}}
+#waterfall[hidden]{display:none}
+#legs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:20px}
+#legs summary{color:var(--teal);cursor:pointer;font-weight:600;overflow-wrap:anywhere}
+#legs summary small{display:block;margin:4px 0 4px 18px;font-weight:400}
+#legs dl{margin-bottom:0;display:grid;grid-template-columns:1fr auto;gap:5px;font-size:13px}
+#legs dt{color:var(--dim)}#legs dd{margin:0;text-align:right}
+#waterfall select{max-width:100%;font:13px monospace;color:#153847;padding:7px;border:1px solid #bbccd4;border-radius:6px;background:white}
+#waterfall .row{flex-wrap:wrap;gap:9px}
+#timeline{margin-top:14px}
+.lane{display:grid;grid-template-columns:minmax(130px,35%) 1fr 95px;gap:12px;align-items:center;font-size:13px;min-height:38px;border-top:1px solid #e9eef1}
+.lane code{overflow-wrap:anywhere}
+.track{height:18px;background:repeating-linear-gradient(90deg,#e7eef2 0 1px,transparent 1px 25%);position:relative}
+.track span{background:#087b78;position:absolute;height:13px;top:2px;min-width:2px;border-radius:3px}
+.track .failure{background:#b24434}
+.lane small{text-align:right;font-variant-numeric:tabular-nums}
+@media(max-width:540px){.lane{grid-template-columns:1fr 86px;gap:5px;padding:8px 0}.lane code{grid-column:1/-1}}
+</style>
+<header><nav><b>grpc-dc</b><span>Server monitor</span><div id="state" role="status">Connecting…</div></nav></header>
+<main>
+<div class="row"><h1>Server activity</h1><small id="uptime"></small><a href="/api/stats">View JSON</a></div>
+<div class="grid">
+<article>Active peers<strong id="peers">—</strong><small id="route">Waiting for transport</small></article>
+<article>Active RPCs<strong id="active">—</strong><small id="calls">Calls in flight</small></article>
+<article>Throughput<strong id="rate">—</strong><small>Completed RPCs / sec</small></article>
+<article>Errors<strong id="errors">—</strong><small id="failed">Non-OK calls</small></article>
+</div>
+<div class="grid pair">
+<article><div class="row"><h2>Request rate</h2><small id="peak"></small></div>
+<svg viewBox="0 0 600 110" preserveAspectRatio="none" role="img" aria-label="Recent requests per second"><path id="fill" fill="#ddf6ef"/><path id="line" stroke="#008879" fill="none" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg>
+<div class="row"><small>Last 60 samples</small><small>Now</small></div></article>
+<article><h2>Transport</h2><p id="bytes"></p><p id="link" class="muted"></p><p id="relay" class="muted"></p><p id="mesh" class="muted"></p><h2>STUN discovery</h2><p id="nat" class="muted"></p></article>
+</div>
+<section><div class="row"><h2>RPC methods</h2><small>Latency in ms · last 256 calls per method</small></div><div class="scroll">
+<table><thead><tr><th>Method</th><th>Active</th><th>Calls</th><th>Errors</th><th>Cancelled</th><th>Deadlines</th><th>p50</th><th>p95</th><th>p99</th></tr></thead><tbody id="methods"></tbody></table></div></section>
+<section id="counters" hidden>
+<div class="row"><h2>Link measurements</h2><small>Latest sample · shared across calls</small></div>
+<div id="legs"></div>
+</section>
+<section id="waterfall" hidden>
+<div class="row"><h2>Trace waterfall</h2><label for="trace">Trace</label>
+<select id="trace"></select></div>
+<small id="range"></small><div id="timeline"></div>
+</section>
+<section><h2>Recent sampled spans</h2><div class="scroll"><table><thead><tr><th>Method</th><th>Trace ID</th><th>Span ID</th><th>Status</th><th>ms</th></tr></thead><tbody id="spans"></tbody></table></div></section>
+</main>
+<script>
+const el=id=>document.getElementById(id),put=(id,x)=>el(id).textContent=x;
+function table(id,rows,empty){
+ const body=el(id);body.replaceChildren();
+ if(!rows.length){const cell=body.insertRow().insertCell();cell.colSpan=9;cell.className='muted';cell.textContent=empty}
+ for(const row of rows){const tr=body.insertRow();for(const value of row)tr.insertCell().textContent=value}
+}
+function drawLink(link){
+ const legs=el('legs');
+ el('counters').hidden=!link;
+ for(const [name,title,unit] of [['sctp','SCTP','packets'],['tcp','TCP','frames'],['http2','HTTP/2','frames']]){
+   const values=link?.[name];
+   let panel=el('leg-'+name);
+   if(!values){panel?.remove();continue}
+   if(!panel){
+     panel=document.createElement('details');panel.id='leg-'+name;
+     const summary=document.createElement('summary');summary.textContent=title;
+     summary.append(document.createElement('small'));
+     panel.append(summary,document.createElement('dl'));legs.append(panel);
+   }
+   const sent=values[unit+'_sent'];
+   panel.querySelector('small').textContent=sent.toLocaleString()+' '+(sent===1?unit.slice(0,-1):unit)+' sent · '+values[unit+'_received'].toLocaleString()+' received';
+   const counts=panel.querySelector('dl');counts.replaceChildren();
+   for(const [key,value] of Object.entries(values)){
+     const dt=document.createElement('dt'),dd=document.createElement('dd');
+     dt.textContent=key.replace(/^tcp_/,'').replaceAll('_',' ').replace('rtt ms','RTT (ms)');
+     dd.textContent=value.toLocaleString();counts.append(dt,dd);
+   }
+ }
+}
+let pinned="",latest=[];
+el("trace").onchange=()=>{pinned=el("trace").value;drawTrace(latest)};
+function drawTrace(spans){
+ const ids=[...new Set(spans.map(s=>s.TraceID))];
+ el("waterfall").hidden=!ids.length;
+ const select=el("trace");
+ if(!ids.includes(pinned)) pinned="";
+ const options=[new Option("Latest",""),...ids.map(id=>new Option(id,id))];
+ if([...select.options].map(o=>o.value).join()!=options.map(o=>o.value).join()){
+   select.replaceChildren(...options);select.value=pinned;
+ }
+ const timeline=el("timeline");timeline.replaceChildren();
+ if(!ids.length)return;
+ const rows=spans.filter(s=>s.TraceID===(pinned||ids[0])).sort((a,b)=>a.StartMS-b.StartMS);
+ const start=rows[0].StartMS,end=Math.max(...rows.map(s=>s.StartMS+s.DurationMS));
+ const width=Math.max(0.001,end-start);
+ put("range",rows.length+" retained · "+(end-start).toFixed(2)+" ms · local elapsed time");
+ const byId=new Map(rows.map(s=>[s.SpanID,s]));
+ for(const s of rows){
+   const seen=new Set([s.SpanID]);
+   let parent=s.ParentSpanID;
+   while(byId.has(parent)&&!seen.has(parent)){seen.add(parent);parent=byId.get(parent).ParentSpanID}
+   const lane=document.createElement("div"),label=document.createElement("code");
+   lane.className="lane";label.textContent=(seen.size>1?"↳ ":"")+s.Method;
+   label.style.paddingLeft=Math.min(seen.size-1,5)*10+"px";
+   const track=document.createElement("div"),bar=document.createElement("span");
+   track.className="track";bar.style.left=(100*(s.StartMS-start)/width)+"%";
+   bar.style.width=(100*s.DurationMS/width)+"%";
+   if(s.Status!=="OK")bar.className="failure";
+   const info=document.createElement("small");info.textContent=s.Status+" · "+s.DurationMS.toFixed(2)+" ms";
+   lane.title="+"+(s.StartMS-start).toFixed(2)+" ms · "+s.SpanID+(s.ParentSpanID?" · parent "+s.ParentSpanID:"");
+   track.append(bar);lane.append(label,track,info);timeline.append(lane);
+ }
+}
+const events=new EventSource('/api/events'),historyPoints=[];
+let prev;
+events.onerror=()=>{put('state','○ Reconnecting…');el('state').className='';prev=null};
+events.onmessage=e=>{
+ const s=JSON.parse(e.data),t=s.Transport,n=s.NAT,dt=prev?(s.UptimeMS-prev.UptimeMS)/1000:0;
+ put('state',s.Ready?'● Live':'○ Not ready');el('state').className=s.Ready?'live':'';
+ put('uptime','Uptime '+Math.floor(s.UptimeMS/60000)+'m '+Math.floor(s.UptimeMS/1000%60)+'s');
+ put('peers',s.Peers);put('active',s.Active);put('calls',s.Calls.toLocaleString()+' completed');
+ put('errors',s.Errors);el('errors').className=s.Errors?'bad':'';
+ put('failed',s.Canceled+' cancelled · '+s.Deadlines+' deadlines');
+ put('route',(s.ICE?'ICE '+s.ICE+' · ':'')+(t?t.Direct+' direct · '+t.Relayed+' relayed':'Route unavailable'));
+ put('link',t?[(s.RTTUnknown?'RTT unavailable':t.RTTMS+' ms RTT'),t.LossPercent+'% loss',
+   ...(s.RetransmitsUnknown?[]:[t.Retransmits+' retransmits'])].join(' · '):s.Link?'See link measurements below':'No transport telemetry');
+ drawLink(s.Link);
+ const mesh=s.Mesh;
+ put('mesh',mesh?'Mesh '+mesh.State+' · '+mesh.Peers+' peers · '+mesh.Missed+' misses · '+mesh.Recoveries+' recoveries'+(mesh.UDP?' · UDP verified':'')+(mesh.TCP?' · TCP verified':'')+(mesh.Relay?' · TURN server':'')+(mesh.Allocation?' · TURN allocation':''):'');
+ const r=s.Relay;
+ if(r){
+   const label={serving:'Relay',listening:'Relay listener',recovering:'Relay reconnecting',timeout:'Relay after direct timeout',failed:'Relay after direct failure',forced:'Relay required',direct:'Direct connection'};
+   const items=[label[r.State]];
+   if(r.Limit)items.push(r.Allocations+'/'+r.Limit+' allocations',r.BytesPerSecond+' B/s');
+   if(r.PerAllocationLimit)items.push(r.PerAllocationLimit+' B/s per allocation',r.Denied+' denied');
+   if(r.LatencyUS)items.push((r.LatencyUS/1000).toFixed(2)+' ms '+(r.Limit?'TURN control':'setup'));
+   put('relay',items.join(' · '));
+ }else put('relay','');
+ put('nat',n?n.Mappings+' observed · '+n.Refreshes+' probes · '+n.Timeouts+' timeouts'+(n.Inconsistent?' · differing mappings':''):'No listener observations');
+ if(dt>0){
+  const rate=Math.max(0,(s.Calls-prev.Calls)/dt);put('rate',rate.toFixed(1));
+  historyPoints.push(rate);if(historyPoints.length>60)historyPoints.shift();
+  const peak=Math.max(...historyPoints);put('peak','Peak '+peak.toFixed(1)+' RPC/s');
+  const points=historyPoints.map((v,i)=>((60-historyPoints.length+i)*600/59)+' '+(108-v*104/Math.max(1,peak)));
+  put('bytes',((s.Sent-prev.Sent)/dt/1024).toFixed(1)+' KiB/s sent · '+((s.Received-prev.Received)/dt/1024).toFixed(1)+' received');
+  el('line').setAttribute('d','M'+points.join(' L'));el('fill').setAttribute('d','M'+points.join(' L')+' L600 110 L'+points[0].split(' ')[0]+' 110 Z');
+ }
+ prev=s;
+ table('methods',s.Methods.map(m=>[m.Name,m.Active,m.Calls,m.Errors,m.Canceled,m.Deadlines,...[m.P50,m.P95,m.P99].map(v=>v.toFixed(2))]),'Waiting for calls');
+ latest=s.Spans.reverse();drawTrace(latest);
+ table('spans',s.Spans.map(x=>[x.Method,x.TraceID,x.SpanID,x.Status,x.DurationMS.toFixed(2)]),'No sampled spans received');
+};
+</script>
+</html>

@@ -14,25 +14,23 @@ public final class ProcessResult implements grpcdc.Marshaler, grpcdc.Unmarshaler
     public byte[] marshalDc() {
         Kafka_streams_processorPb.Writer pbW = new Kafka_streams_processorPb.Writer();
         if (records != null) for (OutRecord pbX : records) pbW.bytesField(1, pbX.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         records = new java.util.ArrayList<>();
-        Kafka_streams_processorPb.Reader pbR = new Kafka_streams_processorPb.Reader(data);
-        Kafka_streams_processorPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streams_processorPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     OutRecord pbItem = new OutRecord();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     records.add(pbItem);
                 }
-                default -> { unknownFields = Kafka_streams_processorPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

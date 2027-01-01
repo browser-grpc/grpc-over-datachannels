@@ -12,74 +12,19 @@
 #[path = "../examples/interop_server_stdio/pb_glue.rs"]
 mod pb;
 
-#[path = "../gen/test_grpc_dc.rs"]
-mod test_stub;
+#[path = "oracle_support/interop.rs"]
+mod interop;
 
 use grpc_dc::http2::proxy::serve_dc_to_http2_conn;
 use grpc_dc::http2::H2ClientConn;
 use grpc_dc::{loopback_pair, Channel, DcTransport};
-use std::net::TcpListener;
-use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use test_stub::TestServiceClient;
 
-/// Availability skip that hard-fails when GRPC_DC_REQUIRE_ORACLE
-/// is set (the CI image sets it; its Dockerfile builds every
-/// oracle, so a missing one there is build breakage).
-#[track_caller]
-fn oracle_skip(reason: &str) {
-    if std::env::var_os("GRPC_DC_REQUIRE_ORACLE").is_some() {
-        panic!("oracle required but unavailable: {reason}");
-    }
-    eprintln!("skip: {reason}");
-}
-
-fn root() -> String {
-    format!("{}/..", env!("CARGO_MANIFEST_DIR"))
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
-fn wait_port(port: u16, what: &str) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return;
-        }
-        assert!(std::time::Instant::now() < deadline, "{what} did not start");
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-}
-
-struct KillOnDrop(Child);
-
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
+pub mod oracle_support;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rust_client_through_wrapper_calls_go_reference_server() {
-    let root = root();
-    let binary = format!("{root}/oracle/go-interop/interop-server");
-    if !std::path::Path::new(&binary).exists() {
-        oracle_skip("go interop server not built (oracle/go-interop)");
-        return;
-    }
-    let port = free_port();
-    let _server = KillOnDrop(
-        Command::new(&binary)
-            .args(["-port", &port.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn go interop server"),
-    );
-    wait_port(port, "go interop server");
+    let Some((_server, port)) = oracle_support::reference("go") else { return };
     let authority = format!("127.0.0.1:{port}");
     let h2 = Arc::new(H2ClientConn::connect(&authority).await.unwrap());
 
@@ -92,23 +37,9 @@ async fn rust_client_through_wrapper_calls_go_reference_server() {
         let _ = serve_dc_to_http2_conn(wrapper_transport, h2, &authority).await;
     });
 
-    let client = TestServiceClient::new(Channel::new(client_transport));
-
-    let empty = client.empty_call(pb::Empty::default()).await.unwrap();
-    assert_eq!(empty, pb::Empty::default());
-
-    let large = client
-        .unary_call(pb::SimpleRequest {
-            response_size: 314_159,
-            payload: Some(Box::new(pb::Payload {
-                body: vec![0u8; 271_828],
-                ..Default::default()
-            })),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(large.payload.unwrap().body.len(), 314_159);
+    let channel = Channel::new(client_transport);
+    interop::check_unary(&channel).await;
+    interop::check_orca(&channel).await;
 
     wrapper.abort();
 }

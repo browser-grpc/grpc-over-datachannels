@@ -9,14 +9,12 @@ const transport_mod = @import("transport.zig");
 const Status = status_mod.Status;
 const Codec = codec_mod.Codec;
 
-/// Cleartext HTTP/2 frame transport (RFC 9113, generated from
+/// HTTP/2 frame transport (RFC 9113, generated from
 /// http2-spec.rkt) over a TCP socket: a generated client can
 /// dial a stock gRPC server directly (grpc-java server,
 /// grpc-go server), no bridge process. Client endpoints only.
-/// TLS is not offered: Zig's stdlib TLS client cannot verify
-/// or negotiate ALPN h2 here, so dialTls returns
-/// error.TlsUnsupported rather than silently dialing
-/// cleartext.
+/// dialTls uses the optional Rust client for verified TLS and h2 ALPN.
+/// Link libc and set GRPC_DC_HTTP2_LIB to the absolute library path.
 pub const Http2Transport = struct {
     pub const h2_data: u8 = 0x0;
     pub const h2_headers: u8 = 0x1;
@@ -25,6 +23,7 @@ pub const Http2Transport = struct {
     pub const h2_ping: u8 = 0x6;
     pub const h2_window_update: u8 = 0x8;
     pub const h2_continuation: u8 = 0x9;
+    const reset_codes = [_]i32{ 13, 13, 13, 8, 13, 13, 13, 14, 1, 13, 13, 8, 7, 13 };
     pub const flag_end_stream: u8 = 0x1;
     pub const flag_end_headers: u8 = 0x4;
     pub const flag_ack: u8 = 0x1;
@@ -321,34 +320,78 @@ pub const Http2Transport = struct {
     headers_seen: std.AutoHashMap(u32, void),
     compress_out: std.AutoHashMap(u32, void),
     decompress_in: std.AutoHashMap(u32, void),
-    closed: bool = false,
-    socket_closed: bool = false,
+    closing: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     reader_thread: ?std.Thread = null,
     recv_buffer: std.ArrayList(u8) = .empty,
 
     /// Cleartext (h2c, prior knowledge) connection to authority.
     pub fn dial(alloc: std.mem.Allocator, authority: []const u8) !*Http2Transport {
-        return init(alloc, authority, false);
+        return init(alloc, authority, null);
     }
 
-    /// TLS is not offered by the generated Zig transport:
-    /// std.crypto.tls cannot negotiate ALPN h2 with
-    /// verification here, so this returns error.TlsUnsupported
-    /// rather than silently dialing cleartext.
+    pub const TlsOptions = struct {
+        server_name: []const u8 = "",
+        ca_file: []const u8 = "",
+    };
+
+    const TlsDial = *const fn ([*:0]const u8, [*:0]const u8, [*:0]const u8) callconv(.c) c_int;
+    var tls_lock: std.Thread.Mutex = .{};
+    var tls_dial: ?TlsDial = null;
+
+    fn loadTls(alloc: std.mem.Allocator) !TlsDial {
+        if (comptime !@import("builtin").link_libc) return error.TlsLibraryUnavailable;
+        tls_lock.lock();
+        defer tls_lock.unlock();
+        if (tls_dial) |dial_fn| return dial_fn;
+        const path = std.process.getEnvVarOwned(alloc, "GRPC_DC_HTTP2_LIB") catch return error.TlsLibraryUnavailable;
+        defer alloc.free(path);
+        if (!std.fs.path.isAbsolute(path)) return error.TlsLibraryUnavailable;
+        // Never unload a successful library. It owns the TLS workers.
+        var lib = try std.DynLib.open(path);
+        errdefer lib.close();
+        const dial_fn = lib.lookup(TlsDial, "grpc_dc_http2_tls_dial_v1") orelse return error.TlsLibraryUnavailable;
+        tls_dial = dial_fn;
+        return dial_fn;
+    }
+
     pub fn dialTls(alloc: std.mem.Allocator, authority: []const u8) !*Http2Transport {
-        _ = alloc;
-        _ = authority;
-        return error.TlsUnsupported;
+        return dialTlsWithOptions(alloc, authority, .{});
     }
 
-    fn init(alloc: std.mem.Allocator, authority: []const u8, tls: bool) !*Http2Transport {
-        const self = try alloc.create(Http2Transport);
-        errdefer alloc.destroy(self);
-        var host: []const u8 = authority;
-        var port: u16 = if (tls) 443 else 80;
+    /// Verify the TLS name and ALPN h2. Empty options use the authority
+    /// and system trust bundle. Use ca_file for an explicit trust root.
+    pub fn dialTlsWithOptions(alloc: std.mem.Allocator, authority: []const u8, options: TlsOptions) !*Http2Transport {
+        return init(alloc, authority, options);
+    }
+
+    fn tlsStream(alloc: std.mem.Allocator, authority: []const u8, options: TlsOptions) !std.net.Stream {
+        const dial_fn = try loadTls(alloc);
+        for ([_][]const u8{authority, options.server_name, options.ca_file}) |s| {
+            if (std.mem.indexOfScalar(u8, s, 0) != null) return error.InvalidTlsArgument;
+        }
+        const endpoint = try alloc.dupeZ(u8, authority);
+        defer alloc.free(endpoint);
+        const name = try alloc.dupeZ(u8, options.server_name);
+        defer alloc.free(name);
+        const ca = try alloc.dupeZ(u8, options.ca_file);
+        defer alloc.free(ca);
+        const fd = dial_fn(endpoint, name, ca);
+        return switch (fd) {
+            -1 => error.InvalidTlsArgument,
+            -2 => error.TlsConfigurationFailed,
+            -3 => error.TcpConnectFailed,
+            -4 => error.TlsHandshakeFailed,
+            else => if (fd < 0) error.TlsIoFailed else std.net.Stream{ .handle = fd },
+        };
+    }
+
+    fn plainStream(authority: []const u8) !std.net.Stream {
+        var host = authority;
+        var port: u16 = 80;
         if (std.mem.lastIndexOfScalar(u8, authority, ':')) |colon| {
             host = authority[0..colon];
-            port = std.fmt.parseInt(u16, authority[colon + 1 ..], 10) catch port;
+            port = try std.fmt.parseInt(u16, authority[colon + 1 ..], 10);
+            if (port == 0) return error.InvalidPort;
         }
         const address = std.net.Address.parseIp(host, port) catch blk: {
             if (std.mem.eql(u8, host, "localhost")) {
@@ -357,10 +400,23 @@ pub const Http2Transport = struct {
             return error.UnknownHost;
         };
         const stream = try std.net.tcpConnectToAddress(address);
+        errdefer stream.close();
+        if (std.posix.TCP != void and @hasDecl(std.posix.TCP, "NODELAY")) {
+            const one: c_int = 1;
+            try std.posix.setsockopt(stream.handle, std.posix.IPPROTO.TCP, std.posix.TCP.NODELAY, std.mem.asBytes(&one));
+        }
+        return stream;
+    }
+
+    fn init(alloc: std.mem.Allocator, authority: []const u8, tls: ?TlsOptions) !*Http2Transport {
+        const self = try alloc.create(Http2Transport);
+        errdefer alloc.destroy(self);
+        const stream = if (tls) |options| try tlsStream(alloc, authority, options) else try plainStream(authority);
+        errdefer stream.close();
         self.* = .{
             .alloc = alloc,
             .authority = authority,
-            .scheme = if (tls) "https" else "http",
+            .scheme = if (tls != null) "https" else "http",
             .stream = stream,
             .stream_windows = std.AutoHashMap(u32, i64).init(alloc),
             .data_buffers = std.AutoHashMap(u32, std.ArrayList(u8)).init(alloc),
@@ -372,7 +428,7 @@ pub const Http2Transport = struct {
         // Connection preface + an empty SETTINGS frame.
         try self.writeRaw("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
         try self.writeFrame(h2_settings, 0, 0, "");
-        self.reader_thread = std.Thread.spawn(.{}, readerLoop, .{self}) catch null;
+        self.reader_thread = try std.Thread.spawn(.{}, readerLoop, .{self});
         return self;
     }
 
@@ -383,6 +439,7 @@ pub const Http2Transport = struct {
     fn writeRaw(self: *Http2Transport, bytes: []const u8) !void {
         self.send_mutex.lock();
         defer self.send_mutex.unlock();
+        if (self.closing.load(.acquire)) return error.Closed;
         try self.stream.writeAll(bytes);
     }
 
@@ -399,6 +456,7 @@ pub const Http2Transport = struct {
         header[8] = @intCast(stream_id & 0xff);
         self.send_mutex.lock();
         defer self.send_mutex.unlock();
+        if (self.closing.load(.acquire)) return error.Closed;
         try self.stream.writeAll(&header);
         try self.stream.writeAll(payload);
     }
@@ -408,6 +466,10 @@ pub const Http2Transport = struct {
             .bytes => |f| f,
             .status => return,
         };
+        self.enqueue(frame);
+    }
+
+    fn enqueue(self: *Http2Transport, frame: []u8) void {
         self.queue_mutex.lock();
         defer self.queue_mutex.unlock();
         self.queue.append(self.alloc, frame) catch {
@@ -422,37 +484,39 @@ pub const Http2Transport = struct {
             .bytes => |f| f,
             .status => return,
         };
-        // headersFrame includes the 9-byte frame header; emit()
-        // re-encodes, so queue only the payload.
-        self.emit(wire.frameHeaders, stream_id, frame[Codec.header_len..]);
-        self.alloc.free(frame);
+        self.enqueue(frame);
     }
 
-    fn emitTrailersFrame(self: *Http2Transport, stream_id: u32, code: i32, message: []const u8, metadata: ?*const std.StringHashMap([]const u8)) void {
+    fn emitStatusFrame(self: *Http2Transport, kind: u8, stream_id: u32, code: i32, message: []const u8, metadata: ?*const std.StringHashMap([]const u8)) void {
         var st = Status.init(code, message);
+        var pairs: std.ArrayList(status_mod.TrailerPair) = .empty;
+        defer pairs.deinit(self.alloc);
         if (metadata) |md| {
-            var pairs: std.ArrayList(status_mod.TrailerPair) = .empty;
-            defer pairs.deinit(self.alloc);
             var it = md.iterator();
             while (it.next()) |entry| {
                 pairs.append(self.alloc, .{ .key = entry.key_ptr.*, .value = entry.value_ptr.* }) catch {};
             }
             st.trailers = pairs.items;
         }
-        const frame = switch (Codec.statusFrame(self.alloc, wire.frameTrailers, stream_id, st)) {
+        const frame = switch (Codec.statusFrame(self.alloc, kind, stream_id, st)) {
             .bytes => |f| f,
             .status => return,
         };
-        self.emit(wire.frameTrailers, stream_id, frame[Codec.header_len..]);
-        self.alloc.free(frame);
+        self.enqueue(frame);
     }
 
     fn readerLoop(self: *Http2Transport) void {
+        defer {
+            self.close();
+            self.send_mutex.lock();
+            self.stream.close();
+            self.send_mutex.unlock();
+        }
         var chunk: [65536]u8 = undefined;
-        while (!self.closed) {
+        while (!self.closing.load(.acquire)) {
             var fds = [_]std.posix.pollfd{.{ .fd = self.stream.handle, .events = std.posix.POLL.IN, .revents = 0 }};
             const ready = std.posix.poll(&fds, 100) catch break;
-            if (self.closed) break;
+            if (self.closing.load(.acquire)) break;
             if (ready == 0) continue;
             const n = self.stream.read(&chunk) catch break;
             if (n == 0) break;
@@ -476,18 +540,6 @@ pub const Http2Transport = struct {
                 self.alloc.free(payload);
             }
         }
-        self.markClosed();
-        self.queue_mutex.lock();
-        self.queue_closed = true;
-        self.queue_cond.broadcast();
-        self.queue_mutex.unlock();
-    }
-
-    fn markClosed(self: *Http2Transport) void {
-        self.flow_mutex.lock();
-        self.closed = true;
-        self.flow_cond.broadcast();
-        self.flow_mutex.unlock();
     }
 
     fn onFrame(self: *Http2Transport, frame_type: u8, flags: u8, stream_id: u32, payload: []const u8) void {
@@ -532,7 +584,9 @@ pub const Http2Transport = struct {
                 }
             },
             h2_rst_stream => {
-                self.emit(wire.frameRst, stream_id, "{\"code\":8,\"message\":\"rst stream\"}");
+                const reset = if (payload.len == 4) std.mem.readInt(u32, payload[0..4], .big) else reset_codes.len;
+                const code = if (reset < reset_codes.len) reset_codes[reset] else wire.codeUnknown;
+                self.emitStatusFrame(wire.frameRst, stream_id, code, "rst stream", null);
             },
             h2_headers, h2_continuation => {
                 const entry = self.header_blocks.getOrPut(stream_id) catch return;
@@ -562,7 +616,7 @@ pub const Http2Transport = struct {
                     self.drainMessages(stream_id);
                 }
                 if ((flags & flag_end_stream) != 0) {
-                    self.emitTrailersFrame(stream_id, 2, "missing grpc-status", null);
+                    self.emitStatusFrame(wire.frameTrailers, stream_id, 2, "missing grpc-status", null);
                 }
             },
             else => {},
@@ -616,14 +670,14 @@ pub const Http2Transport = struct {
             const code = std.fmt.parseInt(i32, status.?, 10) catch 2;
             const decoded = percentDecode(self.alloc, message orelse "");
             defer if (decoded) |d| self.alloc.free(d);
-            self.emitTrailersFrame(stream_id, code, decoded orelse "", &metadata);
+            self.emitStatusFrame(wire.frameTrailers, stream_id, code, decoded orelse "", &metadata);
         } else if (first) {
             self.emitHeadersFrame(stream_id, &metadata);
             if (end_stream) {
-                self.emitTrailersFrame(stream_id, 2, "missing grpc-status", &metadata);
+                self.emitStatusFrame(wire.frameTrailers, stream_id, 2, "missing grpc-status", &metadata);
             }
         } else if (end_stream) {
-            self.emitTrailersFrame(stream_id, 2, "missing grpc-status", &metadata);
+            self.emitStatusFrame(wire.frameTrailers, stream_id, 2, "missing grpc-status", &metadata);
         }
     }
 
@@ -754,10 +808,10 @@ pub const Http2Transport = struct {
                 while (sent < bytes.len) {
                     var allowance: usize = 0;
                     self.flow_mutex.lock();
-                    while (!self.closed and (self.conn_window <= 0 or (self.stream_windows.get(stream_id) orelse self.peer_initial_window) <= 0)) {
+                    while (!self.closing.load(.acquire) and (self.conn_window <= 0 or (self.stream_windows.get(stream_id) orelse self.peer_initial_window) <= 0)) {
                         self.flow_cond.wait(&self.flow_mutex);
                     }
-                    if (self.closed) {
+                    if (self.closing.load(.acquire)) {
                         self.flow_mutex.unlock();
                         return error.Closed;
                     }
@@ -805,10 +859,14 @@ pub const Http2Transport = struct {
     }
 
     pub fn close(self: *Http2Transport) void {
-        self.markClosed();
-        if (self.socket_closed) return;
-        self.socket_closed = true;
-        self.stream.close();
+        // Serialize shutdown with the reader's final close. Repeated close
+        // must never touch an fd that has been returned to the OS.
+        self.flow_mutex.lock();
+        if (!self.closing.swap(true, .acq_rel)) {
+            std.posix.shutdown(self.stream.handle, .both) catch {};
+        }
+        self.flow_cond.broadcast();
+        self.flow_mutex.unlock();
         self.queue_mutex.lock();
         self.queue_closed = true;
         self.queue_cond.broadcast();

@@ -30,8 +30,7 @@ public sealed class SimpleResponse : IMarshaler, IUnmarshaler {
         w.StringField(4, ServerId);
         if ((int) GrpclbRouteType != 0) { w.Tag(5, 0); w.Varint((int) GrpclbRouteType); }
         w.StringField(6, Hostname);
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -41,37 +40,36 @@ public sealed class SimpleResponse : IMarshaler, IUnmarshaler {
         ServerId = "";
         GrpclbRouteType = GrpclbRouteType.GRPCLB_ROUTE_TYPE_UNKNOWN;
         Hostname = "";
-        var r = new MessagesPb.Reader(data);
-        MessagesPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = MessagesPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Payload = new Payload();
                     Payload.UnmarshalDc(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     Username = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     OauthScope = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 2: {
                     ServerId = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 5: {
+                case (5 << 3) | 0: {
                     GrpclbRouteType = (GrpclbRouteType) (int) field.VarintValue;
                     break;
                 }
-                case 6: {
+                case (6 << 3) | 2: {
                     Hostname = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

@@ -2,8 +2,9 @@
 <meta charset="utf-8">
 <title>grpc-dc native WASM Rust server test</title>
 <script type="module">
-import { echoChannel } from "./connect-endpoint.mjs";
-import init, { echo_server, echo_server_tracing, echo_tracing_spans } from "/browser-test/wasm_rust_gen/grpc_dc_wasm_rust.js";
+import { offer } from "./rtc-fixtures.generated.mjs";
+import { echoChannel, loadRustEcho } from "./connect-endpoint.mjs";
+const { echo_server, echo_server_tracing, echo_tracing_spans } = await loadRustEcho();
 
 // The calls originate in the Rust grpc_dc runtime compiled to
 // wasm32 (frame codec, endpoint multiplexer, generated Echo stub —
@@ -11,16 +12,9 @@ import init, { echo_server, echo_server_tracing, echo_tracing_spans } from "/bro
 // RTCDataChannel send/receive pair into the Rust transport.
 // Signaling mirrors wasm_page.html.
 const pc = new RTCPeerConnection();
-window.__pc = pc;
 const dc = await echoChannel(pc, false);
-window.__dc = dc;
-
-window.__acceptAnswer = async (sdp) => {
-  await pc.setRemoteDescription({ type: "answer", sdp });
-};
 
 async function makeTransport() {
-  await init();
   if (dc.readyState !== "open") {
     await new Promise((resolve) => dc.addEventListener("open", resolve, { once: true }));
   }
@@ -52,13 +46,5 @@ window.__runServerTracing = async () => {
 };
 window.__tracingSpans = () => JSON.parse(echo_tracing_spans());
 
-const offer = await pc.createOffer();
-await pc.setLocalDescription(offer);
-await new Promise((resolve) => {
-  if (pc.iceGatheringState === "complete") resolve();
-  else pc.addEventListener("icegatheringstatechange", () => {
-    if (pc.iceGatheringState === "complete") resolve();
-  });
-});
-window.__offer = pc.localDescription.sdp;
+await offer(pc,dc);
 </script>

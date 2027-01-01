@@ -5,50 +5,7 @@ package grpc.testing
 import grpcdc.Marshaler
 import grpcdc.Unmarshaler
 
-object MessagesPb {
-    class Writer {
-        private val out = java.io.ByteArrayOutputStream()
-        fun varint(value: Long) { var v = value; while ((v and -0x80L) != 0L) { out.write(((v and 0x7f) or 0x80).toInt()); v = v ushr 7 }; out.write(v.toInt()) }
-        fun varint(value: ULong) { varint(value.toLong()) }
-        fun tag(field: Int, wire: Int) { varint(((field shl 3) or wire).toLong()) }
-        fun bytesField(field: Int, payload: ByteArray) { tag(field, 2); varint(payload.size.toLong()); out.write(payload) }
-        fun stringField(field: Int, value: String) { if (value.isEmpty()) return; bytesField(field, value.toByteArray(Charsets.UTF_8)) }
-        fun fixedInt(value: Int) { for (i in 0 until 4) out.write((value shr (8 * i)) and 0xff) }
-        fun fixedUInt(value: UInt) { fixedInt(value.toInt()) }
-        fun fixedLong(value: Long) { for (i in 0 until 8) out.write(((value shr (8 * i)) and 0xff).toInt()) }
-        fun fixedULong(value: ULong) { fixedLong(value.toLong()) }
-        fun fixedFloat(value: Float) { fixedInt(value.toBits()) }
-        fun fixedDouble(value: Double) { fixedLong(value.toBits()) }
-        fun raw(payload: ByteArray) { out.write(payload) }
-        fun toBytes(): ByteArray = out.toByteArray()
-    }
-
-    fun bitsToFloat(u: UInt): Float = Float.fromBits(u.toInt())
-    fun bitsToDouble(u: ULong): Double = Double.fromBits(u.toLong())
-
-    class Field(val number: Int, val wire: Int, val varintValue: Long, val bytesValue: ByteArray, val fixedValue: Long, val rawValue: ByteArray)
-
-    class Reader(private val buf: ByteArray) {
-        private var pos = 0
-        fun done(): Boolean = pos >= buf.size
-        fun varint(): Long { var result = 0L; var shift = 0; while (true) { if (pos >= buf.size) throw IllegalArgumentException("truncated varint"); val b = buf[pos++].toInt() and 0xff; result = result or ((b and 0x7f).toLong() shl shift); if ((b and 0x80) == 0) return result; shift += 7; if (shift >= 64) throw IllegalArgumentException("varint too long") } }
-        fun take(n: Int): ByteArray { if (pos + n > buf.size) throw IllegalArgumentException("truncated field"); val v = buf.copyOfRange(pos, pos + n); pos += n; return v }
-        fun fixed32(): UInt { val b = take(4); return (b[0].toInt() and 0xff).toUInt() or ((b[1].toInt() and 0xff).toUInt() shl 8) or ((b[2].toInt() and 0xff).toUInt() shl 16) or ((b[3].toInt() and 0xff).toUInt() shl 24) }
-        fun fixed64(): ULong { val b = take(8); var v = 0UL; for (i in 0 until 8) v = v or ((b[i].toInt() and 0xff).toULong() shl (8 * i)); return v }
-        fun next(): Field? {
-            if (pos >= buf.size) return null
-            val start = pos
-            val tag = varint(); val number = (tag shr 3).toInt(); val wire = (tag and 7).toInt()
-            return when (wire) {
-                0 -> { val v = varint(); Field(number, wire, v, ByteArray(0), 0, buf.copyOfRange(start, pos)) }
-                2 -> { val n = varint().toInt(); val b = take(n); Field(number, wire, 0, b, 0, buf.copyOfRange(start, pos)) }
-                1 -> { val b = take(8); var v = 0L; for (i in 0 until 8) v = v or ((b[i].toInt() and 0xff).toLong() shl (8 * i)); Field(number, wire, 0, b, v, buf.copyOfRange(start, pos)) }
-                5 -> { val b = take(4); val v = (b[0].toInt() and 0xff) or ((b[1].toInt() and 0xff) shl 8) or ((b[2].toInt() and 0xff) shl 16) or ((b[3].toInt() and 0xff) shl 24); Field(number, wire, 0, b, v.toLong(), buf.copyOfRange(start, pos)) }
-                else -> throw IllegalArgumentException("bad wire type " + wire)
-            }
-        }
-    }
-
+object MessagesPb : grpcdc.GrpcDcProtobuf() {
     fun LoadBalancerStatsResponseRpcsByPeerEntryEncode(key: String, value: Int): ByteArray {
         val pbW = Writer()
         pbW.stringField(1, key)
@@ -62,9 +19,9 @@ object MessagesPb {
         val pbR = Reader(bytes)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> key = String(pbField.bytesValue, Charsets.UTF_8)
-                2 -> value = pbField.varintValue.toInt()
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> key = pbField.bytesValue.decodeToString()
+                16L -> value = pbField.varintValue.toInt()
                 else -> {}
             }
         }
@@ -84,9 +41,9 @@ object MessagesPb {
         val pbR = Reader(bytes)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> key = String(pbField.bytesValue, Charsets.UTF_8)
-                2 -> value.unmarshalDc(pbField.bytesValue)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> key = pbField.bytesValue.decodeToString()
+                18L -> value.unmarshalDc(pbField.bytesValue)
                 else -> {}
             }
         }
@@ -106,9 +63,9 @@ object MessagesPb {
         val pbR = Reader(bytes)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> key = String(pbField.bytesValue, Charsets.UTF_8)
-                2 -> value = pbField.varintValue.toInt()
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> key = pbField.bytesValue.decodeToString()
+                16L -> value = pbField.varintValue.toInt()
                 else -> {}
             }
         }
@@ -128,9 +85,9 @@ object MessagesPb {
         val pbR = Reader(bytes)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> key = String(pbField.bytesValue, Charsets.UTF_8)
-                2 -> value = pbField.varintValue.toInt()
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> key = pbField.bytesValue.decodeToString()
+                16L -> value = pbField.varintValue.toInt()
                 else -> {}
             }
         }
@@ -150,9 +107,9 @@ object MessagesPb {
         val pbR = Reader(bytes)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> key = String(pbField.bytesValue, Charsets.UTF_8)
-                2 -> value = pbField.varintValue.toInt()
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> key = pbField.bytesValue.decodeToString()
+                16L -> value = pbField.varintValue.toInt()
                 else -> {}
             }
         }
@@ -172,9 +129,9 @@ object MessagesPb {
         val pbR = Reader(bytes)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> key = String(pbField.bytesValue, Charsets.UTF_8)
-                2 -> value = pbField.varintValue.toInt()
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> key = pbField.bytesValue.decodeToString()
+                16L -> value = pbField.varintValue.toInt()
                 else -> {}
             }
         }
@@ -194,9 +151,9 @@ object MessagesPb {
         val pbR = Reader(bytes)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> key = String(pbField.bytesValue, Charsets.UTF_8)
-                2 -> value.unmarshalDc(pbField.bytesValue)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> key = pbField.bytesValue.decodeToString()
+                18L -> value.unmarshalDc(pbField.bytesValue)
                 else -> {}
             }
         }
@@ -216,9 +173,9 @@ object MessagesPb {
         val pbR = Reader(bytes)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> key = pbField.varintValue.toInt()
-                2 -> value = pbField.varintValue.toInt()
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> key = pbField.varintValue.toInt()
+                16L -> value = pbField.varintValue.toInt()
                 else -> {}
             }
         }
@@ -238,9 +195,9 @@ object MessagesPb {
         val pbR = Reader(bytes)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> key = String(pbField.bytesValue, Charsets.UTF_8)
-                2 -> value = MessagesPb.bitsToDouble(pbField.fixedValue.toULong())
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> key = pbField.bytesValue.decodeToString()
+                17L -> value = MessagesPb.bitsToDouble(pbField.fixedValue.toULong())
                 else -> {}
             }
         }
@@ -260,9 +217,9 @@ object MessagesPb {
         val pbR = Reader(bytes)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> key = String(pbField.bytesValue, Charsets.UTF_8)
-                2 -> value = MessagesPb.bitsToDouble(pbField.fixedValue.toULong())
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> key = pbField.bytesValue.decodeToString()
+                17L -> value = MessagesPb.bitsToDouble(pbField.fixedValue.toULong())
                 else -> {}
             }
         }
@@ -308,18 +265,19 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         value = false
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     value = pbField.varintValue != 0L
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class Payload(
@@ -335,22 +293,23 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         type = PayloadType.COMPRESSABLE
         body = ByteArray(0)
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     type = PayloadType.fromNumber(pbField.varintValue.toInt())
                 }
-                2 -> {
+                18L -> {
                     body = pbField.bytesValue
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class EchoStatus(
@@ -366,22 +325,23 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         code = 0
         message = ""
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     code = pbField.varintValue.toInt()
                 }
-                2 -> {
-                    message = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    message = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class SimpleRequest(
@@ -415,7 +375,7 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         responseType = PayloadType.COMPRESSABLE
         responseSize = 0
         payload = null
@@ -430,48 +390,49 @@ enum class GrpclbRouteType(val number: Int) {
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     responseType = PayloadType.fromNumber(pbField.varintValue.toInt())
                 }
-                2 -> {
+                16L -> {
                     responseSize = pbField.varintValue.toInt()
                 }
-                3 -> {
+                26L -> {
                     payload = Payload()
                     payload!!.unmarshalDc(pbField.bytesValue)
                 }
-                4 -> {
+                32L -> {
                     fillUsername = pbField.varintValue != 0L
                 }
-                5 -> {
+                40L -> {
                     fillOauthScope = pbField.varintValue != 0L
                 }
-                6 -> {
+                50L -> {
                     responseCompressed = BoolValue()
                     responseCompressed!!.unmarshalDc(pbField.bytesValue)
                 }
-                7 -> {
+                58L -> {
                     responseStatus = EchoStatus()
                     responseStatus!!.unmarshalDc(pbField.bytesValue)
                 }
-                8 -> {
+                66L -> {
                     expectCompressed = BoolValue()
                     expectCompressed!!.unmarshalDc(pbField.bytesValue)
                 }
-                9 -> {
+                72L -> {
                     fillServerId = pbField.varintValue != 0L
                 }
-                10 -> {
+                80L -> {
                     fillGrpclbRouteType = pbField.varintValue != 0L
                 }
-                11 -> {
+                90L -> {
                     orcaPerQueryReport = TestOrcaReport()
                     orcaPerQueryReport!!.unmarshalDc(pbField.bytesValue)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class SimpleResponse(
@@ -495,7 +456,7 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         payload = null
         username = ""
         oauthScope = ""
@@ -505,29 +466,30 @@ enum class GrpclbRouteType(val number: Int) {
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     payload = Payload()
                     payload!!.unmarshalDc(pbField.bytesValue)
                 }
-                2 -> {
-                    username = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    username = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
-                    oauthScope = String(pbField.bytesValue, Charsets.UTF_8)
+                26L -> {
+                    oauthScope = pbField.bytesValue.decodeToString()
                 }
-                4 -> {
-                    serverId = String(pbField.bytesValue, Charsets.UTF_8)
+                34L -> {
+                    serverId = pbField.bytesValue.decodeToString()
                 }
-                5 -> {
+                40L -> {
                     grpclbRouteType = GrpclbRouteType.fromNumber(pbField.varintValue.toInt())
                 }
-                6 -> {
-                    hostname = String(pbField.bytesValue, Charsets.UTF_8)
+                50L -> {
+                    hostname = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class StreamingInputCallRequest(
@@ -543,24 +505,25 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         payload = null
         expectCompressed = null
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     payload = Payload()
                     payload!!.unmarshalDc(pbField.bytesValue)
                 }
-                2 -> {
+                18L -> {
                     expectCompressed = BoolValue()
                     expectCompressed!!.unmarshalDc(pbField.bytesValue)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class StreamingInputCallResponse(
@@ -574,18 +537,19 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         aggregatedPayloadSize = 0
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     aggregatedPayloadSize = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ResponseParameters(
@@ -603,27 +567,28 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         size = 0
         intervalUs = 0
         compressed = null
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     size = pbField.varintValue.toInt()
                 }
-                2 -> {
+                16L -> {
                     intervalUs = pbField.varintValue.toInt()
                 }
-                3 -> {
+                26L -> {
                     compressed = BoolValue()
                     compressed!!.unmarshalDc(pbField.bytesValue)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class StreamingOutputCallRequest(
@@ -645,7 +610,7 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         responseType = PayloadType.COMPRESSABLE
         responseParameters = mutableListOf()
         payload = null
@@ -654,30 +619,31 @@ enum class GrpclbRouteType(val number: Int) {
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     responseType = PayloadType.fromNumber(pbField.varintValue.toInt())
                 }
-                2 -> {
+                18L -> {
                     val pbItem = ResponseParameters()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     responseParameters.add(pbItem)
                 }
-                3 -> {
+                26L -> {
                     payload = Payload()
                     payload!!.unmarshalDc(pbField.bytesValue)
                 }
-                7 -> {
+                58L -> {
                     responseStatus = EchoStatus()
                     responseStatus!!.unmarshalDc(pbField.bytesValue)
                 }
-                8 -> {
+                66L -> {
                     orcaOobReport = TestOrcaReport()
                     orcaOobReport!!.unmarshalDc(pbField.bytesValue)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class StreamingOutputCallResponse(
@@ -691,19 +657,20 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         payload = null
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     payload = Payload()
                     payload!!.unmarshalDc(pbField.bytesValue)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ReconnectParams(
@@ -717,18 +684,19 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         maxReconnectBackoffMs = 0
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     maxReconnectBackoffMs = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ReconnectInfo(
@@ -748,29 +716,31 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         passed = false
         backoffMs = mutableListOf()
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     passed = pbField.varintValue != 0L
                 }
-                2 -> {
+                16L, 18L -> {
                     if (pbField.wire == 2) {
                         val pbSub = MessagesPb.Reader(pbField.bytesValue)
                         while (!pbSub.done()) {
-                            backoffMs.add(pbSub.varint().toInt())
+                            val raw = pbSub.varint()
+                            backoffMs.add(raw.toInt())
                         }
                     } else {
                         backoffMs.add(pbField.varintValue.toInt())
                     }
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class LoadBalancerStatsRequest(
@@ -786,22 +756,23 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         numRpcs = 0
         timeoutSec = 0
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     numRpcs = pbField.varintValue.toInt()
                 }
-                2 -> {
+                16L -> {
                     timeoutSec = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class LoadBalancerStatsResponse(
@@ -819,28 +790,29 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         rpcsByPeer = mutableMapOf()
         numFailures = 0
         rpcsByMethod = mutableMapOf()
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbKv = MessagesPb.LoadBalancerStatsResponseRpcsByPeerEntryDecode(pbField.bytesValue)
                     rpcsByPeer[pbKv.first] = pbKv.second
                 }
-                2 -> {
+                16L -> {
                     numFailures = pbField.varintValue.toInt()
                 }
-                3 -> {
+                26L -> {
                     val pbKv = MessagesPb.LoadBalancerStatsResponseRpcsByMethodEntryDecode(pbField.bytesValue)
                     rpcsByMethod[pbKv.first] = pbKv.second
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
      class RpcsByPeer(
         var rpcsByPeer: MutableMap<String, Int> = mutableMapOf(),
@@ -853,19 +825,20 @@ enum class GrpclbRouteType(val number: Int) {
             return pbW.toBytes()
         }
         override fun unmarshalDc(data: ByteArray) {
-            unknownFields = ByteArray(0)
+            val pbUnknown = MessagesPb.Writer()
             rpcsByPeer = mutableMapOf()
             val pbR = MessagesPb.Reader(data)
             while (true) {
                 val pbField = pbR.next() ?: break
-                when (pbField.number) {
-                1 -> {
+                when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbKv = MessagesPb.LoadBalancerStatsResponseRpcsByPeerRpcsByPeerEntryDecode(pbField.bytesValue)
                     rpcsByPeer[pbKv.first] = pbKv.second
                 }
-                    else -> { unknownFields = unknownFields + pbField.rawValue }
+                    else -> pbUnknown.raw(pbField.rawValue)
                 }
             }
+            unknownFields = pbUnknown.toBytes()
         }
          class RpcsByPeerEntry(
             var key: String = "",
@@ -880,22 +853,23 @@ enum class GrpclbRouteType(val number: Int) {
                 return pbW.toBytes()
             }
             override fun unmarshalDc(data: ByteArray) {
-                unknownFields = ByteArray(0)
+                val pbUnknown = MessagesPb.Writer()
                 key = ""
                 value = 0
                 val pbR = MessagesPb.Reader(data)
                 while (true) {
                     val pbField = pbR.next() ?: break
-                    when (pbField.number) {
-                1 -> {
-                    key = String(pbField.bytesValue, Charsets.UTF_8)
+                    when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    key = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     value = pbField.varintValue.toInt()
                 }
-                        else -> { unknownFields = unknownFields + pbField.rawValue }
+                        else -> pbUnknown.raw(pbField.rawValue)
                     }
                 }
+                unknownFields = pbUnknown.toBytes()
             }
         }
     }
@@ -912,22 +886,23 @@ enum class GrpclbRouteType(val number: Int) {
             return pbW.toBytes()
         }
         override fun unmarshalDc(data: ByteArray) {
-            unknownFields = ByteArray(0)
+            val pbUnknown = MessagesPb.Writer()
             key = ""
             value = 0
             val pbR = MessagesPb.Reader(data)
             while (true) {
                 val pbField = pbR.next() ?: break
-                when (pbField.number) {
-                1 -> {
-                    key = String(pbField.bytesValue, Charsets.UTF_8)
+                when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    key = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     value = pbField.varintValue.toInt()
                 }
-                    else -> { unknownFields = unknownFields + pbField.rawValue }
+                    else -> pbUnknown.raw(pbField.rawValue)
                 }
             }
+            unknownFields = pbUnknown.toBytes()
         }
     }
      class RpcsByMethodEntry(
@@ -943,23 +918,24 @@ enum class GrpclbRouteType(val number: Int) {
             return pbW.toBytes()
         }
         override fun unmarshalDc(data: ByteArray) {
-            unknownFields = ByteArray(0)
+            val pbUnknown = MessagesPb.Writer()
             key = ""
             value = null
             val pbR = MessagesPb.Reader(data)
             while (true) {
                 val pbField = pbR.next() ?: break
-                when (pbField.number) {
-                1 -> {
-                    key = String(pbField.bytesValue, Charsets.UTF_8)
+                when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    key = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                18L -> {
                     value = LoadBalancerStatsResponse.RpcsByPeer()
                     value!!.unmarshalDc(pbField.bytesValue)
                 }
-                    else -> { unknownFields = unknownFields + pbField.rawValue }
+                    else -> pbUnknown.raw(pbField.rawValue)
                 }
             }
+            unknownFields = pbUnknown.toBytes()
         }
     }
 }
@@ -973,14 +949,15 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class LoadBalancerAccumulatedStatsResponse(
@@ -1000,7 +977,7 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         numRpcsStartedByMethod = mutableMapOf()
         numRpcsSucceededByMethod = mutableMapOf()
         numRpcsFailedByMethod = mutableMapOf()
@@ -1008,26 +985,27 @@ enum class GrpclbRouteType(val number: Int) {
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbKv = MessagesPb.LoadBalancerAccumulatedStatsResponseNumRpcsStartedByMethodEntryDecode(pbField.bytesValue)
                     numRpcsStartedByMethod[pbKv.first] = pbKv.second
                 }
-                2 -> {
+                18L -> {
                     val pbKv = MessagesPb.LoadBalancerAccumulatedStatsResponseNumRpcsSucceededByMethodEntryDecode(pbField.bytesValue)
                     numRpcsSucceededByMethod[pbKv.first] = pbKv.second
                 }
-                3 -> {
+                26L -> {
                     val pbKv = MessagesPb.LoadBalancerAccumulatedStatsResponseNumRpcsFailedByMethodEntryDecode(pbField.bytesValue)
                     numRpcsFailedByMethod[pbKv.first] = pbKv.second
                 }
-                4 -> {
+                34L -> {
                     val pbKv = MessagesPb.LoadBalancerAccumulatedStatsResponseStatsPerMethodEntryDecode(pbField.bytesValue)
                     statsPerMethod[pbKv.first] = pbKv.second
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
      class NumRpcsStartedByMethodEntry(
         var key: String = "",
@@ -1042,22 +1020,23 @@ enum class GrpclbRouteType(val number: Int) {
             return pbW.toBytes()
         }
         override fun unmarshalDc(data: ByteArray) {
-            unknownFields = ByteArray(0)
+            val pbUnknown = MessagesPb.Writer()
             key = ""
             value = 0
             val pbR = MessagesPb.Reader(data)
             while (true) {
                 val pbField = pbR.next() ?: break
-                when (pbField.number) {
-                1 -> {
-                    key = String(pbField.bytesValue, Charsets.UTF_8)
+                when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    key = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     value = pbField.varintValue.toInt()
                 }
-                    else -> { unknownFields = unknownFields + pbField.rawValue }
+                    else -> pbUnknown.raw(pbField.rawValue)
                 }
             }
+            unknownFields = pbUnknown.toBytes()
         }
     }
      class NumRpcsSucceededByMethodEntry(
@@ -1073,22 +1052,23 @@ enum class GrpclbRouteType(val number: Int) {
             return pbW.toBytes()
         }
         override fun unmarshalDc(data: ByteArray) {
-            unknownFields = ByteArray(0)
+            val pbUnknown = MessagesPb.Writer()
             key = ""
             value = 0
             val pbR = MessagesPb.Reader(data)
             while (true) {
                 val pbField = pbR.next() ?: break
-                when (pbField.number) {
-                1 -> {
-                    key = String(pbField.bytesValue, Charsets.UTF_8)
+                when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    key = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     value = pbField.varintValue.toInt()
                 }
-                    else -> { unknownFields = unknownFields + pbField.rawValue }
+                    else -> pbUnknown.raw(pbField.rawValue)
                 }
             }
+            unknownFields = pbUnknown.toBytes()
         }
     }
      class NumRpcsFailedByMethodEntry(
@@ -1104,22 +1084,23 @@ enum class GrpclbRouteType(val number: Int) {
             return pbW.toBytes()
         }
         override fun unmarshalDc(data: ByteArray) {
-            unknownFields = ByteArray(0)
+            val pbUnknown = MessagesPb.Writer()
             key = ""
             value = 0
             val pbR = MessagesPb.Reader(data)
             while (true) {
                 val pbField = pbR.next() ?: break
-                when (pbField.number) {
-                1 -> {
-                    key = String(pbField.bytesValue, Charsets.UTF_8)
+                when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    key = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     value = pbField.varintValue.toInt()
                 }
-                    else -> { unknownFields = unknownFields + pbField.rawValue }
+                    else -> pbUnknown.raw(pbField.rawValue)
                 }
             }
+            unknownFields = pbUnknown.toBytes()
         }
     }
      class MethodStats(
@@ -1135,23 +1116,24 @@ enum class GrpclbRouteType(val number: Int) {
             return pbW.toBytes()
         }
         override fun unmarshalDc(data: ByteArray) {
-            unknownFields = ByteArray(0)
+            val pbUnknown = MessagesPb.Writer()
             rpcsStarted = 0
             result = mutableMapOf()
             val pbR = MessagesPb.Reader(data)
             while (true) {
                 val pbField = pbR.next() ?: break
-                when (pbField.number) {
-                1 -> {
+                when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     rpcsStarted = pbField.varintValue.toInt()
                 }
-                2 -> {
+                18L -> {
                     val pbKv = MessagesPb.LoadBalancerAccumulatedStatsResponseMethodStatsResultEntryDecode(pbField.bytesValue)
                     result[pbKv.first] = pbKv.second
                 }
-                    else -> { unknownFields = unknownFields + pbField.rawValue }
+                    else -> pbUnknown.raw(pbField.rawValue)
                 }
             }
+            unknownFields = pbUnknown.toBytes()
         }
          class ResultEntry(
             var key: Int = 0,
@@ -1166,22 +1148,23 @@ enum class GrpclbRouteType(val number: Int) {
                 return pbW.toBytes()
             }
             override fun unmarshalDc(data: ByteArray) {
-                unknownFields = ByteArray(0)
+                val pbUnknown = MessagesPb.Writer()
                 key = 0
                 value = 0
                 val pbR = MessagesPb.Reader(data)
                 while (true) {
                     val pbField = pbR.next() ?: break
-                    when (pbField.number) {
-                1 -> {
+                    when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     key = pbField.varintValue.toInt()
                 }
-                2 -> {
+                16L -> {
                     value = pbField.varintValue.toInt()
                 }
-                        else -> { unknownFields = unknownFields + pbField.rawValue }
+                        else -> pbUnknown.raw(pbField.rawValue)
                     }
                 }
+                unknownFields = pbUnknown.toBytes()
             }
         }
     }
@@ -1198,23 +1181,24 @@ enum class GrpclbRouteType(val number: Int) {
             return pbW.toBytes()
         }
         override fun unmarshalDc(data: ByteArray) {
-            unknownFields = ByteArray(0)
+            val pbUnknown = MessagesPb.Writer()
             key = ""
             value = null
             val pbR = MessagesPb.Reader(data)
             while (true) {
                 val pbField = pbR.next() ?: break
-                when (pbField.number) {
-                1 -> {
-                    key = String(pbField.bytesValue, Charsets.UTF_8)
+                when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    key = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                18L -> {
                     value = LoadBalancerAccumulatedStatsResponse.MethodStats()
                     value!!.unmarshalDc(pbField.bytesValue)
                 }
-                    else -> { unknownFields = unknownFields + pbField.rawValue }
+                    else -> pbUnknown.raw(pbField.rawValue)
                 }
             }
+            unknownFields = pbUnknown.toBytes()
         }
     }
 }
@@ -1237,35 +1221,37 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         types = mutableListOf()
         metadata = mutableListOf()
         timeoutSec = 0
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L, 10L -> {
                     if (pbField.wire == 2) {
                         val pbSub = MessagesPb.Reader(pbField.bytesValue)
                         while (!pbSub.done()) {
-                            types.add(RpcType.fromNumber(pbSub.varint().toInt()))
+                            val raw = pbSub.varint()
+                            types.add(RpcType.fromNumber(raw.toInt()))
                         }
                     } else {
                         types.add(RpcType.fromNumber(pbField.varintValue.toInt()))
                     }
                 }
-                2 -> {
+                18L -> {
                     val pbItem = ClientConfigureRequest.Metadata()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     metadata.add(pbItem)
                 }
-                3 -> {
+                24L -> {
                     timeoutSec = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
      class Metadata(
         var type: RpcType = RpcType.EMPTY_CALL,
@@ -1282,26 +1268,27 @@ enum class GrpclbRouteType(val number: Int) {
             return pbW.toBytes()
         }
         override fun unmarshalDc(data: ByteArray) {
-            unknownFields = ByteArray(0)
+            val pbUnknown = MessagesPb.Writer()
             type = RpcType.EMPTY_CALL
             key = ""
             value = ""
             val pbR = MessagesPb.Reader(data)
             while (true) {
                 val pbField = pbR.next() ?: break
-                when (pbField.number) {
-                1 -> {
+                when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     type = RpcType.fromNumber(pbField.varintValue.toInt())
                 }
-                2 -> {
-                    key = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    key = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
-                    value = String(pbField.bytesValue, Charsets.UTF_8)
+                26L -> {
+                    value = pbField.bytesValue.decodeToString()
                 }
-                    else -> { unknownFields = unknownFields + pbField.rawValue }
+                    else -> pbUnknown.raw(pbField.rawValue)
                 }
             }
+            unknownFields = pbUnknown.toBytes()
         }
     }
     enum class RpcType(val number: Int) {
@@ -1327,14 +1314,15 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class TestOrcaReport(
@@ -1354,7 +1342,7 @@ enum class GrpclbRouteType(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = MessagesPb.Writer()
         cpuUtilization = 0.0
         memoryUtilization = 0.0
         requestCost = mutableMapOf()
@@ -1362,24 +1350,25 @@ enum class GrpclbRouteType(val number: Int) {
         val pbR = MessagesPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                9L -> {
                     cpuUtilization = MessagesPb.bitsToDouble(pbField.fixedValue.toULong())
                 }
-                2 -> {
+                17L -> {
                     memoryUtilization = MessagesPb.bitsToDouble(pbField.fixedValue.toULong())
                 }
-                3 -> {
+                26L -> {
                     val pbKv = MessagesPb.TestOrcaReportRequestCostEntryDecode(pbField.bytesValue)
                     requestCost[pbKv.first] = pbKv.second
                 }
-                4 -> {
+                34L -> {
                     val pbKv = MessagesPb.TestOrcaReportUtilizationEntryDecode(pbField.bytesValue)
                     utilization[pbKv.first] = pbKv.second
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
      class RequestCostEntry(
         var key: String = "",
@@ -1394,22 +1383,23 @@ enum class GrpclbRouteType(val number: Int) {
             return pbW.toBytes()
         }
         override fun unmarshalDc(data: ByteArray) {
-            unknownFields = ByteArray(0)
+            val pbUnknown = MessagesPb.Writer()
             key = ""
             value = 0.0
             val pbR = MessagesPb.Reader(data)
             while (true) {
                 val pbField = pbR.next() ?: break
-                when (pbField.number) {
-                1 -> {
-                    key = String(pbField.bytesValue, Charsets.UTF_8)
+                when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    key = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                17L -> {
                     value = MessagesPb.bitsToDouble(pbField.fixedValue.toULong())
                 }
-                    else -> { unknownFields = unknownFields + pbField.rawValue }
+                    else -> pbUnknown.raw(pbField.rawValue)
                 }
             }
+            unknownFields = pbUnknown.toBytes()
         }
     }
      class UtilizationEntry(
@@ -1425,22 +1415,23 @@ enum class GrpclbRouteType(val number: Int) {
             return pbW.toBytes()
         }
         override fun unmarshalDc(data: ByteArray) {
-            unknownFields = ByteArray(0)
+            val pbUnknown = MessagesPb.Writer()
             key = ""
             value = 0.0
             val pbR = MessagesPb.Reader(data)
             while (true) {
                 val pbField = pbR.next() ?: break
-                when (pbField.number) {
-                1 -> {
-                    key = String(pbField.bytesValue, Charsets.UTF_8)
+                when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    key = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                17L -> {
                     value = MessagesPb.bitsToDouble(pbField.fixedValue.toULong())
                 }
-                    else -> { unknownFields = unknownFields + pbField.rawValue }
+                    else -> pbUnknown.raw(pbField.rawValue)
                 }
             }
+            unknownFields = pbUnknown.toBytes()
         }
     }
 }

@@ -2158,7 +2158,7 @@ mod tests {
         let server_duid: [u8; 10] = [0, 3, 0, 1, 0x02, 0, 0, 0, 0, 0xfe];
         let mut msg = vec![msg_type];
         msg.extend_from_slice(&xid.to_be_bytes()[1..]);
-        let mut opt = |code: u16, data: &[u8]| {
+        let opt = |code: u16, data: &[u8]| {
             let mut o = code.to_be_bytes().to_vec();
             o.extend_from_slice(&(data.len() as u16).to_be_bytes());
             o.extend_from_slice(data);

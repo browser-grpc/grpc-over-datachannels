@@ -16,7 +16,10 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`bdd_scenarios.generated.js`](test/bdd_scenarios.generated.js) — BDD scenario suite (generated)
 - [`bdd_schemas.generated.js`](test/bdd_schemas.generated.js) — BDD scenario suite (generated)
 - [`bdd_schemas.test.js`](test/bdd_schemas.test.js) — BDD scenario suite (generated)
+- [`call_lifetime.test.js`](test/call_lifetime.test.js) — Generated suite/example
+- [`child-channel.mjs`](test/child-channel.mjs) — Child process adapter for the SDK stream transport
 - [`chunking.test.js`](test/chunking.test.js) — Generated suite/example
+- [`codec-wire.mjs`](test/codec-wire.mjs) — Wire codec vectors
 - [`client.mjs`](test/conformance/client.mjs) — Official Connect conformance harness
 - [`exercise.mjs`](test/conformance/exercise.mjs) — Official Connect conformance harness
 - [`handlers.mjs`](test/conformance/handlers.mjs) — Official Connect conformance harness
@@ -24,7 +27,8 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`server.mjs`](test/conformance/server.mjs) — Official Connect conformance harness
 - [`connect-http-matrix.mjs`](test/connect-http-matrix.mjs) — Matrix harness
 - [`connect-matrix.mjs`](test/connect-matrix.mjs) — Matrix harness
-- [`connect-native.mjs`](test/connect-native.mjs) — Native Connect transport adapters
+- [`connect-native.mjs`](test/connect-native.mjs) — Shared native gRPC-DC and Connect interop runner
+- [`connect_flow.test.js`](test/connect_flow.test.js) — Generated suite/example
 - [`connectbridge.test.js`](test/connectbridge.test.js) — Generated suite/example
 - [`connectdc.test.js`](test/connectdc.test.js) — Generated suite/example
 - [`connectmux.test.js`](test/connectmux.test.js) — Generated suite/example
@@ -32,10 +36,17 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`connectserver.test.js`](test/connectserver.test.js) — Generated suite/example
 - [`connectwasm.test.js`](test/connectwasm.test.js) — Generated suite/example
 - [`connectwasm_parity.test.js`](test/connectwasm_parity.test.js) — Generated suite/example
+- [`control-usage.mjs`](test/control-usage.mjs) — Generated suite/example
+- [`dc_receive.test.js`](test/dc_receive.test.js) — Generated suite/example
+- [`dcs1-mux-wire.mjs`](test/dcs1-mux-wire.mjs) — Generated suite/example
 - [`deadline.test.js`](test/deadline.test.js) — Deadline propagation and enforcement
 - [`dynamic.test.js`](test/dynamic.test.js) — Generated suite/example
 - [`echo.test.js`](test/echo.test.js) — Echo: all four call shapes
 - [`eventbus.test.js`](test/eventbus.test.js) — Event bus end-to-end
+- [`flow.test.js`](test/flow.test.js) — Generated suite/example
+- [`http2-stack-matrix.mjs`](test/http2-stack-matrix.mjs) — Matrix harness
+- [`http2-test-identity.mjs`](test/http2-test-identity.mjs) — HTTP/2 transport
+- [`http2_lifecycle.test.js`](test/http2_lifecycle.test.js) — HTTP/2 transport
 - [`http2_oracle.test.js`](test/http2_oracle.test.js) — Official-implementation oracle, via the proxy
 - [`http2_stats.test.js`](test/http2_stats.test.js) — HTTP/2 transport
 - [`http2_tls_fixture.mjs`](test/http2_tls_fixture.mjs) — HTTP/2 transport
@@ -53,16 +64,22 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`kafka_native_differential.test.js`](test/kafka_native_differential.test.js) — Kafka end-to-end (broker legs env-gated)
 - [`kafka_streams.test.js`](test/kafka_streams.test.js) — Kafka end-to-end (broker legs env-gated)
 - [`kafka_streams_scenarios.generated.js`](test/kafka_streams_scenarios.generated.js) — Kafka end-to-end (broker legs env-gated)
+- [`linked-runtime.mjs`](test/linked-runtime.mjs) — Generated suite/example
+- [`matrix_pairs.test.js`](test/matrix_pairs.test.js) — Matrix harness
 - [`oracle.test.js`](test/oracle.test.js) — Official-implementation oracle, via the proxy
 - [`oracle_driver.generated.js`](test/oracle_driver.generated.js) — Official-implementation oracle, via the proxy
 - [`otlp_example.test.js`](test/otlp_example.test.js) — Generated suite/example
 - [`pb_messages.test.js`](test/pb_messages.test.js) — Generated suite/example
+- [`plugin-root.mjs`](test/plugin-root.mjs) — Generated suite/example
 - [`plugin_parity.test.js`](test/plugin_parity.test.js) — Generated suite/example
 - [`registration.test.js`](test/registration.test.js) — Generated suite/example
 - [`registry.test.js`](test/registry.test.js) — Generated suite/example
 - [`rendezvous.test.js`](test/rendezvous.test.js) — Generated suite/example
+- [`rpc_session.test.js`](test/rpc_session.test.js) — Generated suite/example
+- [`scatter.test.js`](test/scatter.test.js) — Scatter and gather over typed RPCs, cancellation and deadlines
 - [`segments.test.js`](test/segments.test.js) — Generated suite/example
 - [`signaling.test.js`](test/signaling.test.js) — Generated suite/example
+- [`signaling_deadline.test.js`](test/signaling_deadline.test.js) — Deadline propagation and enforcement
 - [`struct_codec.test.js`](test/struct_codec.test.js) — Wire codec vectors
 - [`tcp-frame-channel.mjs`](test/tcp-frame-channel.mjs) — Framed Connect gateway transport
 - [`tracing.test.js`](test/tracing.test.js) — Tracing: traceparent propagation, span observers, nested calls
@@ -99,7 +116,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

@@ -32,8 +32,7 @@ public final class Acl implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         pbW.stringField(5, host);
         if (operation != 0) { pbW.tag(6, 0); pbW.varint(operation); }
         if (permissionType != 0) { pbW.tag(7, 0); pbW.varint(permissionType); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -46,33 +45,32 @@ public final class Acl implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         host = "";
         operation = 0;
         permissionType = 0;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     resourceType = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     resourceName = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     patternType = (int) pbField.varintValue;
                 }
-                case 4 -> {
+                case (4 << 3) | 2 -> {
                     principal = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 5 -> {
+                case (5 << 3) | 2 -> {
                     host = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 6 -> {
+                case (6 << 3) | 0 -> {
                     operation = (int) pbField.varintValue;
                 }
-                case 7 -> {
+                case (7 << 3) | 0 -> {
                     permissionType = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

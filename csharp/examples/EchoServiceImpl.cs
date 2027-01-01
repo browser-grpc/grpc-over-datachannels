@@ -8,7 +8,7 @@ namespace Echo;
 /// </summary>
 public sealed class EchoServiceImpl : EchoGrpcDc.EchoServer
 {
-    public Action<int> Delay { get; init; } = System.Threading.Thread.Sleep;
+    public Action<int> Delay { get; set; } = System.Threading.Thread.Sleep;
 
     public EchoResponse Unary(Endpoint.CallContext ctx, EchoRequest req)
     {

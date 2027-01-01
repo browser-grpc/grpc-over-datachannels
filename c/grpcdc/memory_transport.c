@@ -20,16 +20,17 @@ static void mem_queue_init(mem_queue *q) {
     pthread_cond_init(&q->cond, NULL);
 }
 
-struct grpcdc_memory_pair {
-    mem_queue a_to_b;
-    mem_queue b_to_a;
-};
-
 typedef struct {
-    grpcdc_memory_pair *pair;
     mem_queue *inbox;
     mem_queue *outbox;
 } mem_endpoint;
+
+struct grpcdc_memory_pair {
+    mem_queue a_to_b;
+    mem_queue b_to_a;
+    mem_endpoint a;
+    mem_endpoint b;
+};
 
 static int mem_send(void *ctx, const uint8_t *data, size_t len) {
     mem_endpoint *ep = (mem_endpoint *)ctx;
@@ -111,38 +112,49 @@ static int mem_recv_until(void *ctx, uint8_t **out, size_t *len,
 grpcdc_memory_pair *grpcdc_memory_pair_new(void) {
     grpcdc_memory_pair *pair =
         (grpcdc_memory_pair *)calloc(1, sizeof(grpcdc_memory_pair));
+    if (!pair) return NULL;
     mem_queue_init(&pair->a_to_b);
     mem_queue_init(&pair->b_to_a);
+    pair->a = (mem_endpoint){&pair->b_to_a, &pair->a_to_b};
+    pair->b = (mem_endpoint){&pair->a_to_b, &pair->b_to_a};
     return pair;
 }
 
 void grpcdc_memory_pair_transports(grpcdc_memory_pair *pair,
                                    grpcdc_transport *a, grpcdc_transport *b) {
-    mem_endpoint *ea = (mem_endpoint *)calloc(1, sizeof(mem_endpoint));
-    ea->pair = pair;
-    ea->inbox = &pair->b_to_a;
-    ea->outbox = &pair->a_to_b;
-    mem_endpoint *eb = (mem_endpoint *)calloc(1, sizeof(mem_endpoint));
-    eb->pair = pair;
-    eb->inbox = &pair->a_to_b;
-    eb->outbox = &pair->b_to_a;
-    a->ctx = ea;
+    a->ctx = &pair->a;
     a->send = mem_send;
     a->recv = mem_recv;
     a->recv_until = mem_recv_until;
-    b->ctx = eb;
+    b->ctx = &pair->b;
     b->send = mem_send;
     b->recv = mem_recv;
     b->recv_until = mem_recv_until;
 }
 
+static void mem_queue_close(mem_queue *q) {
+    pthread_mutex_lock(&q->mutex);
+    q->closed = true;
+    pthread_cond_broadcast(&q->cond);
+    pthread_mutex_unlock(&q->mutex);
+}
+
+void grpcdc_memory_pair_close(grpcdc_memory_pair *pair) {
+    if (!pair) return;
+    mem_queue_close(&pair->a_to_b);
+    mem_queue_close(&pair->b_to_a);
+}
+
+static void mem_queue_destroy(mem_queue *q) {
+    for (size_t i = 0; i < q->count; i++) free(q->items[i].data);
+    free(q->items);
+    pthread_cond_destroy(&q->cond);
+    pthread_mutex_destroy(&q->mutex);
+}
+
 void grpcdc_memory_pair_free(grpcdc_memory_pair *pair) {
     if (!pair) return;
-    for (size_t i = 0; i < pair->a_to_b.count; i++)
-        free(pair->a_to_b.items[i].data);
-    for (size_t i = 0; i < pair->b_to_a.count; i++)
-        free(pair->b_to_a.items[i].data);
-    free(pair->a_to_b.items);
-    free(pair->b_to_a.items);
+    mem_queue_destroy(&pair->a_to_b);
+    mem_queue_destroy(&pair->b_to_a);
     free(pair);
 }

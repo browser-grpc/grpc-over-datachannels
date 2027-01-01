@@ -15,11 +15,14 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use wasm_bindgen::prelude::*;
 
+#[cfg(feature = "wasm-coverage")]
+#[wasm_bindgen(js_name = sdkControls)]
+pub fn sdk_controls() -> u32 {
+    grpc_dc::control_probe::activity()
+}
+
 #[path = "../../../rust/gen/echo_pb.rs"]
 mod pb;
-
-#[path = "../../../rust/examples/echo_demo/pb_message_impl.rs"]
-mod pb_message_impl;
 
 #[path = "../../../rust/gen/echo_grpc_dc.rs"]
 mod stub;

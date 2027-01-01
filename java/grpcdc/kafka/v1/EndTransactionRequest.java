@@ -17,8 +17,7 @@ public final class EndTransactionRequest implements grpcdc.Marshaler, grpcdc.Unm
         KafkaPb.Writer pbW = new KafkaPb.Writer();
         pbW.stringField(1, sessionId);
         if (commit) { pbW.tag(2, 0); pbW.varint((commit ? 1 : 0)); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,18 +25,17 @@ public final class EndTransactionRequest implements grpcdc.Marshaler, grpcdc.Unm
         unknownFields = new byte[0];
         sessionId = "";
         commit = false;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     sessionId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     commit = pbField.varintValue != 0;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

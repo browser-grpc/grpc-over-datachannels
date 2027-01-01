@@ -17,8 +17,7 @@ public final class OpenProducerRequest implements grpcdc.Marshaler, grpcdc.Unmar
         KafkaPb.Writer pbW = new KafkaPb.Writer();
         pbW.stringField(1, transactionalId);
         if (transactionTimeoutMs != 0) { pbW.tag(2, 0); pbW.varint(transactionTimeoutMs); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,18 +25,17 @@ public final class OpenProducerRequest implements grpcdc.Marshaler, grpcdc.Unmar
         unknownFields = new byte[0];
         transactionalId = "";
         transactionTimeoutMs = 0;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     transactionalId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     transactionTimeoutMs = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

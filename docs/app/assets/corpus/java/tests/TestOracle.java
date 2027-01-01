@@ -3,19 +3,9 @@ package tests;
 import echo.EchoGrpcDc;
 import echo.EchoRequest;
 import echo.EchoResponse;
-import echo.StdioTransport;
-import grpcdc.Channel;
 import grpcdc.StatusException;
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.net.ServerSocket;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Oracle tests: the official grpc-java implementation, bridged over
@@ -31,26 +21,9 @@ import java.util.concurrent.TimeUnit;
 public final class TestOracle {
     private TestOracle() {}
 
-    private static final Path ROOT = Path.of("..").toAbsolutePath().normalize();
-
     static void check(boolean condition, String what) {
         if (!condition) {
             throw new AssertionError(what);
-        }
-    }
-
-    private static String javaClasspath() throws IOException {
-        Path target = ROOT.resolve("oracle/java/target");
-        Path cpFile = target.resolve("cp.txt");
-        if (!Files.exists(cpFile) || !Files.isDirectory(target.resolve("classes"))) {
-            return null;
-        }
-        return target.resolve("classes") + File.pathSeparator + Files.readString(cpFile).strip();
-    }
-
-    private static int freePort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
         }
     }
 
@@ -135,77 +108,13 @@ public final class TestOracle {
     }
 
     public static void main(String[] args) throws Exception {
-        String cp = javaClasspath();
+        String cp = OracleProcess.classpath();
         if (cp == null) {
             System.out.println("TestOracle SKIP (java oracle not built)");
             return;
         }
-        String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-
-        // Direction A: this runtime's client -> bridge -> official server.
-        int port = freePort();
-        Process server = new ProcessBuilder(javaBin, "-cp", cp, "dc.oracle.OracleServer",
-                String.valueOf(port)).redirectErrorStream(false).start();
-        try {
-            boolean ready = false;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(server.getErrorStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (line.contains("READY")) {
-                        ready = true;
-                        break;
-                    }
-                }
-            }
-            if (!ready) {
-                System.out.println("TestOracle SKIP (oracle server did not start)");
-                return;
-            }
-            Process bridge = new ProcessBuilder("node",
-                    ROOT.resolve("oracle/bridge.mjs").toString(),
-                    "dc-to-http2", "--grpc", "127.0.0.1:" + port)
-                    .redirectErrorStream(false).start();
-            try {
-                StdioTransport transport = new StdioTransport(bridge.getOutputStream(), bridge.getInputStream());
-                EchoGrpcDc.EchoClient client = new EchoGrpcDc.EchoClient(new Channel(transport));
-                runScenarios(client);
-            } finally {
-                bridge.destroyForcibly();
-            }
-        } finally {
-            server.destroyForcibly();
-        }
-
-        // Direction B: official client -> bridge -> this runtime's server.
-        int portB = freePort();
-        String buildCp = System.getProperty("java.class.path");
-        String serverCmd = javaBin + " -cp " + buildCp + " echo.EchoServerStdio";
-        Process bridge = new ProcessBuilder("node",
-                ROOT.resolve("oracle/bridge.mjs").toString(),
-                "http2-to-dc", "--port", String.valueOf(portB), "--target-cmd", serverCmd)
-                .redirectErrorStream(false).start();
-        try {
-            String firstLine;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(bridge.getErrorStream()))) {
-                firstLine = reader.readLine();
-            }
-            if (firstLine == null || !firstLine.contains("listening")) {
-                System.out.println("TestOracle SKIP (bridge did not start): " + firstLine);
-                return;
-            }
-            Process client = new ProcessBuilder(javaBin, "-cp", cp, "dc.oracle.OracleClient",
-                    String.valueOf(portB), ROOT.resolve("fixtures/oracle_scenarios.txt").toString())
-                    .redirectErrorStream(true).start();
-            String out = new String(client.getInputStream().readAllBytes());
-            if (!client.waitFor(120, TimeUnit.SECONDS)) {
-                throw new AssertionError("oracle client timed out");
-            }
-            check(client.exitValue() == 0, "oracle client failed:\n" + out);
-            check(out.contains("ORACLE CLIENT: ALL OK"), "oracle client output:\n" + out);
-        } finally {
-            bridge.destroyForcibly();
-        }
-
+        OracleProcess.checkBothDirections(cp, "echo.EchoServerStdio",
+                channel -> runScenarios(new EchoGrpcDc.EchoClient(channel)));
         System.out.println("TestOracle OK");
     }
 }

@@ -12,6 +12,10 @@
 
 require_once __DIR__ . "/../grpcdc.php";
 
+if (function_exists('getenv') && getenv("GRPC_DC_RUST_CORE") === "1") {
+    \Grpcdc\RustControl::enable();
+}
+
 class StdioTransport extends \Grpcdc\Transport
 {
     /** @var null|\Closure():void called when the driver goes away */

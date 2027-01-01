@@ -6,15 +6,12 @@
 #[path = "../gen/echo_pb.rs"]
 mod pb;
 
-#[path = "../examples/echo_demo/pb_message_impl.rs"]
-mod pb_message_impl;
-
 #[path = "../gen/echo_grpc_dc.rs"]
 mod stub;
 
 mod bdd_scenarios;
 
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::StreamExt;
 use grpc_dc::{
     loopback_pair, CallCtx, Channel, DcTransport, Metadata, RequestStream, ResponseStream,
     Server, Status,
@@ -23,74 +20,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use stub::{echo_service, Echo, EchoClient};
 
-struct EchoService;
-
-#[grpc_dc::async_trait]
-impl Echo for EchoService {
-    async fn unary(&self, req: pb::EchoRequest, ctx: CallCtx) -> Result<pb::EchoResponse, Status> {
-        if req.message == "fail" {
-            return Err(Status::invalid_argument("asked to fail"));
-        }
-        if req.delay_ms > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(req.delay_ms as u64)).await;
-        }
-        let suffix = ctx
-            .metadata
-            .get("x-echo")
-            .map(|v| format!(" [{v}]"))
-            .unwrap_or_default();
-        if let Some(v) = ctx.metadata.get("x-echo-trailer") {
-            let mut t = Metadata::new();
-            t.insert("x-echo-trailer".to_string(), v.clone());
-            ctx.set_trailers(t);
-        }
-        Ok(pb::EchoResponse { message: format!("echo: {}{}", req.message, suffix), index: 0 , ..Default::default() })
-    }
-
-    async fn server_stream(
-        &self,
-        req: pb::EchoRequest,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        if req.message == "fail" {
-            return Err(Status::invalid_argument("asked to fail"));
-        }
-        let responses =
-            (0..req.count.max(0)).map(move |i| Ok(pb::EchoResponse { message: req.message.clone(), index: i , ..Default::default() }));
-        Ok(Box::pin(futures_util::stream::iter(responses)))
-    }
-
-    async fn client_stream(
-        &self,
-        reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<pb::EchoResponse, Status> {
-        let parts: Vec<String> = reqs.map_ok(|r| r.message).try_collect().await?;
-        Ok(pb::EchoResponse { message: parts.join("+"), index: parts.len() as i32 , ..Default::default() })
-    }
-
-    async fn bidi(
-        &self,
-        reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        let stream = futures_util::stream::unfold((reqs, 0i32), |(mut reqs, mut index)| async move {
-            match reqs.next().await {
-                Some(Ok(req)) if req.message == "fail" => {
-                    Some((Err(Status::invalid_argument("asked to fail")), (reqs, index)))
-                }
-                Some(Ok(req)) => {
-                    let resp = pb::EchoResponse { message: req.message, index , ..Default::default() };
-                    index += 1;
-                    Some((Ok(resp), (reqs, index)))
-                }
-                Some(Err(e)) => Some((Err(e), (reqs, index))),
-                None => None,
-            }
-        });
-        Ok(Box::pin(stream))
-    }
-}
+#[path = "support/echo_service.rs"]
+pub mod fixture;
+use fixture::{req, TestEcho};
 
 /// Slow counting service for the stream-break scenario:
 /// counts each produced response with ~10ms pacing so the
@@ -145,23 +77,9 @@ impl Echo for CountingService {
     }
 }
 
-fn req(message: &str, count: i32) -> pb::EchoRequest {
-    pb::EchoRequest { message: message.into(), count, delay_ms: 0, ..Default::default() }
-}
-
-async fn setup() -> (Channel, EchoClient) {
-    let (a, b) = loopback_pair();
-    let server_transport: Arc<dyn DcTransport> = Arc::new(b);
-    tokio::spawn(Server::serve(server_transport, vec![echo_service(Arc::new(EchoService))]));
-    let client_transport: Arc<dyn DcTransport> = Arc::new(a);
-    let channel = Channel::new(client_transport);
-    let client = EchoClient::new(channel.clone());
-    (channel, client)
-}
-
 #[tokio::test]
 async fn bdd_scenarios() {
-    let (channel, client) = setup().await;
+    let (channel, client) = TestEcho::TimedWithTrailers.start();
     for c in bdd_scenarios::BDD_SCENARIOS {
         let line = format!("bdd {} ({})", c.name, c.kind);
         match c.kind {

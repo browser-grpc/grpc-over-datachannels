@@ -18,3 +18,15 @@ message Outer {
   fixed64 stamp = 14;
   sint32 delta = 15;
 }
+
+// Additional typed protobuf shapes. These do not change the DCS1 goldens.
+message WireSample {
+  repeated bytes blocks = 1;
+  repeated uint32 ids = 2;
+  repeated fixed32 counts = 3;
+  oneof choice { string text = 4; int32 code = 5; }
+  map<int32, string> labels = 6;
+  repeated sint32 offsets = 7;
+  repeated sint64 spans = 8;
+  uint32 high = 536870911;
+}

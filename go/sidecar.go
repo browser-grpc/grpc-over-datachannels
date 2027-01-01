@@ -14,13 +14,20 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync"
 	"time"
 )
 
 // SidecarTransport is one length-prefixed TCP connection to a
 // direct_sidecar process.
 type SidecarTransport struct {
-	conn net.Conn
+	conn     net.Conn
+	tx       sync.Mutex
+	rx       sync.Mutex
+	txErr    error
+	rxErr    error
+	onDrop   func(uint32, int) error // only while an RPC reader owns Recv
+	txClosed bool
 }
 
 // NewSidecarTransport wraps an established TCP connection.
@@ -39,26 +46,120 @@ func DialSidecar(addr string) (*SidecarTransport, error) {
 
 // Send sends one frame as one length-prefixed message.
 func (t *SidecarTransport) Send(data []byte) error {
+	if len(data) > MaxDataPayload+HeaderLen {
+		return NewStatus(CodeResourceExhausted, "IPC frame too large")
+	}
+	// The prefix and payload form one atomic send across concurrent calls.
+	t.tx.Lock()
+	defer t.tx.Unlock()
+	if t.txErr != nil {
+		return t.txErr
+	}
+	if t.txClosed {
+		return io.ErrClosedPipe
+	}
 	var header [4]byte
 	binary.BigEndian.PutUint32(header[:], uint32(len(data)))
-	if _, err := t.conn.Write(header[:]); err != nil {
-		return err
+	for _, part := range [][]byte{header[:], data} {
+		if n, err := t.conn.Write(part); err != nil {
+			t.txErr = err
+			return err
+		} else if n != len(part) {
+			t.txErr = io.ErrShortWrite
+			return t.txErr
+		}
 	}
-	_, err := t.conn.Write(data)
-	return err
+	return nil
 }
 
-// Recv returns the next length-prefixed message.
+func (t *SidecarTransport) setIPCDiscardHandler(fn func(uint32, int) error) {
+	t.rx.Lock()
+	t.onDrop = fn
+	t.rx.Unlock()
+}
+
+// Recv returns the next length-prefixed message. Raw readers fail at the
+// prefix. An attached RPC endpoint can instead reset a single stream if
+// the entire rejected DATA frame was safely discarded.
 func (t *SidecarTransport) Recv() ([]byte, error) {
+	for {
+		data, discarded, err := t.readIPCFrame()
+		if discarded == nil {
+			return data, err
+		}
+		// Never hold the read lock across monitor callbacks or a reset write.
+		if err := discarded(); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// The discard budget includes the wire header, as in the Rust endpoint.
+const maxIPCDiscard = 4 * MaxDataPayload
+
+func (t *SidecarTransport) readIPCFrame() ([]byte, func() error, error) {
+	t.rx.Lock()
+	defer t.rx.Unlock()
+	if t.rxErr != nil {
+		return nil, nil, t.rxErr
+	}
 	var header [4]byte
-	if _, err := io.ReadFull(t.conn, header[:]); err != nil {
-		return nil, err
+	if n, err := io.ReadFull(t.conn, header[:]); err != nil {
+		if n > 0 {
+			t.rxErr = err
+		}
+		return nil, nil, err
 	}
-	payload := make([]byte, binary.BigEndian.Uint32(header[:]))
+	size := binary.BigEndian.Uint32(header[:])
+	if size > MaxDataPayload+HeaderLen {
+		if notify := t.onDrop; notify != nil && size <= maxIPCDiscard {
+			if id, ok := t.discardData(int(size)); ok {
+				return nil, func() error { return notify(id, int(size)) }, nil
+			}
+		}
+		_ = t.conn.Close()
+		t.rxErr = NewStatus(CodeResourceExhausted, "IPC frame too large")
+		return nil, nil, t.rxErr
+	}
+	payload := make([]byte, size)
 	if _, err := io.ReadFull(t.conn, payload); err != nil {
-		return nil, err
+		t.rxErr = err
+		return nil, nil, err
 	}
-	return payload, nil
+	return payload, nil, nil
+}
+
+// Never allocate the advertised body. Loss of framing is terminal.
+func (t *SidecarTransport) discardData(size int) (uint32, bool) {
+	var header [HeaderLen]byte
+	if _, err := io.ReadFull(t.conn, header[:]); err != nil {
+		return 0, false
+	}
+	kind, id, _ := checkedFrameHeader(header[:], size)
+	if kind != FrameData {
+		return 0, false
+	}
+	_, err := io.CopyN(io.Discard, t.conn, int64(size-HeaderLen))
+	return id, err == nil
+}
+
+// CloseWrite finishes any frame already being written, then rejects further
+// sends. Call this before exiting a stdio client because a deadline watcher
+// may still be sending a reset. TCP and Unix connections also send EOF.
+// NewStreamTransport and NewStdioTransport leave caller-owned writers open.
+// The peer must keep reading. Use Close to interrupt a blocked socket instead.
+func (t *SidecarTransport) CloseWrite() error {
+	t.tx.Lock()
+	defer t.tx.Unlock()
+	if !t.txClosed {
+		t.txClosed = true
+		if socket, ok := t.conn.(interface{ CloseWrite() error }); ok {
+			if err := socket.CloseWrite(); t.txErr == nil {
+				t.txErr = err
+			}
+		}
+	}
+	return t.txErr
 }
 
 // Close closes the connection.
@@ -71,7 +172,7 @@ func (t *SidecarTransport) Close() error { return t.conn.Close() }
 
 // NewStdioTransport frames over the process's stdin/stdout.
 func NewStdioTransport() *SidecarTransport {
-	return &SidecarTransport{conn: &streamConn{r: os.Stdin, w: os.Stdout}}
+	return NewStreamTransport(os.Stdin, os.Stdout)
 }
 
 // streamConn adapts an io.Reader/io.Writer pair to net.Conn

@@ -60,16 +60,21 @@ class StreamEvent
 /** Receiving queue of one stream; closed after a terminal event. */
 class StreamInput
 {
-    /** @var StreamEvent[] */
-    private array $items = [];
+    /** @var \SplQueue<StreamEvent> */
+    private \SplQueue $items;
     public bool $closedFlag = false;
+
+    public function __construct()
+    {
+        $this->items = new \SplQueue();
+    }
 
     public function put(StreamEvent $event): void
     {
         if ($this->closedFlag) {
             return;
         }
-        $this->items[] = $event;
+        $this->items->enqueue($event);
     }
 
     public function close(): void
@@ -80,15 +85,12 @@ class StreamInput
     /** Next event, or null when empty. Never blocks. */
     public function get(): ?StreamEvent
     {
-        if (count($this->items) > 0) {
-            return array_shift($this->items);
-        }
-        return null;
+        return $this->items->isEmpty() ? null : $this->items->dequeue();
     }
 
     public function hasData(): bool
     {
-        return count($this->items) > 0;
+        return !$this->items->isEmpty();
     }
 }
 
@@ -97,6 +99,7 @@ class ResponseSink
 {
     private Endpoint $endpoint;
     private int $streamId;
+    private int $batch = 0;
 
     public function __construct(Endpoint $endpoint, int $streamId)
     {
@@ -120,6 +123,12 @@ class ResponseSink
         }
         $this->flushHeaders();
         $this->endpoint->sendFrame(Codec::encodeFrame(Wire::FRAME_DATA, $this->streamId, $payload));
+        // An in-process peer cannot consume or cancel while its pump is
+        // inside a fast producer. Give it a turn after a bounded batch.
+        if ($this->endpoint->transport->peerPump !== null && ++$this->batch === 4) {
+            $this->batch = 0;
+            $this->endpoint->yieldToPeer($this->streamId);
+        }
     }
 
     public function flushHeaders(): void
@@ -267,6 +276,15 @@ class Endpoint
     public function streamInput(int $id): ?StreamInput
     {
         return $this->streams[$id] ?? null;
+    }
+
+    /** @internal Only the endpoint's own dispatch fiber may yield. */
+    public function yieldToPeer(int $id): void
+    {
+        $fiber = $this->dispatchFibers[$id]["fiber"] ?? null;
+        if ($fiber !== null && $fiber === \Fiber::getCurrent()) {
+            \Fiber::suspend();
+        }
     }
 
     /**

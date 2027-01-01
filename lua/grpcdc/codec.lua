@@ -164,6 +164,7 @@ end
 local Codec = {}
 Codec.HEADER_LEN = 9
 Codec.MAX_DATA_PAYLOAD = 16 * 1024 * 1024
+Codec.MAX_IPC_DISCARD = 4 * Codec.MAX_DATA_PAYLOAD
 Codec.json = json
 
 local function getU32(data, offset)
@@ -173,44 +174,106 @@ end
 
 function Codec.getU32(data, offset) return getU32(data, offset) end
 
+local control
+--- Use the optional dc_session module for frames, protobuf, deadlines and W3C trace metadata.
+function Codec.useRustControl()
+  control = statusModule.useRustControl()
+end
+
+function Codec.protobufControl() return control end
+
+local function frameHeader(data, total)
+  local kind, id
+  if control then
+    kind, id = control.readFrame(data, total)
+  elseif getU32(data, 6) ~= total - Codec.HEADER_LEN then
+    kind = -2
+  elseif data:byte(1) == wire.FRAME_DATA and total - Codec.HEADER_LEN > Codec.MAX_DATA_PAYLOAD then
+    kind = -3
+  else
+    kind, id = data:byte(1), getU32(data, 2)
+  end
+  return kind, id
+end
+
+local function dataLimit()
+  return Status.new(wire.CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
+end
+
+--- Return a reset only when the inner DATA length matches the IPC prefix.
+--- The transport must discard the complete body before sending this reset.
+function Codec.overLimitReset(header, total)
+  if #header == Codec.HEADER_LEN and total <= Codec.MAX_IPC_DISCARD and frameHeader(header, total) == -3 then
+    return Codec.statusFrame(wire.FRAME_RST, getU32(header, 2), dataLimit())
+  end
+end
+
 --- One parsed frame: {type, streamId, payload}.
 function Codec.decodeFrame(data)
   if #data < Codec.HEADER_LEN then
     raise(Status.new(wire.CODE_INVALID_ARGUMENT,
       "frame shorter than 9-byte header: " .. #data .. " bytes"))
   end
-  local length = getU32(data, 6)
-  if length ~= #data - Codec.HEADER_LEN then
+  local kind, id = frameHeader(data, #data)
+  if kind == -3 then
+    raise(dataLimit())
+  elseif kind < 0 then
     raise(Status.new(wire.CODE_INVALID_ARGUMENT,
-      "payload length " .. length .. " does not match message size " .. #data))
+      "payload length " .. getU32(data, 6) .. " does not match message size " .. #data))
   end
-  if data:byte(1) == wire.FRAME_DATA and length > Codec.MAX_DATA_PAYLOAD then
-    raise(Status.new(wire.CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB"))
-  end
-  return {
-    type = data:byte(1),
-    streamId = getU32(data, 2),
-    payload = data:sub(10),
-  }
+  return {type = kind, streamId = id, payload = data:sub(Codec.HEADER_LEN + 1)}
 end
 
 --- Build one DataChannel message: header + payload.
 function Codec.encodeFrame(frameType, streamId, payload)
-  if not wire.isFrameType(frameType) then
+  local header
+  if control and type(frameType) == "number" and math.tointeger(frameType) then
+    header = control.writeFrame(frameType, streamId, #payload)
+  elseif not wire.isFrameType(frameType) then
+    header = -4
+  elseif frameType == wire.FRAME_DATA and #payload > Codec.MAX_DATA_PAYLOAD then
+    header = -3
+  else
+    header = string.pack(">BI4I4", frameType, streamId, #payload)
+  end
+  if header == -3 then
+    raise(dataLimit())
+  elseif type(header) ~= "string" then
     raise(Status.new(wire.CODE_INVALID_ARGUMENT, "unknown frame type " .. tostring(frameType)))
   end
-  if frameType == wire.FRAME_DATA and #payload > Codec.MAX_DATA_PAYLOAD then
-    raise(Status.new(wire.CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB"))
-  end
-  return string.pack(">BI4I4", frameType, streamId, #payload) .. payload
+  return header .. payload
 end
 
 --- Parse a HEADERS payload: {path=string|nil, metadata={}}.
 Codec.jsonEncode = json.encode
 Codec.jsonDecode = json.decode
 
+local function writeControl(kind, tag, text, metadata)
+  local parts = { string.pack("<Bs4", tag, text or "") }
+  for key, value in pairs(metadata or {}) do
+    parts[#parts + 1] = string.pack("<s4s4", key, value)
+  end
+  return control.controlJson(-kind, table.concat(parts))
+end
+
+local function readControl(kind, payload)
+  if not control then return json.decode(payload) end
+  local raw = control.controlJson(kind, payload)
+  local tag, text, pos = string.unpack("<Bs4", raw)
+  local metadata = {}
+  while pos <= #raw do
+    local key, value
+    key, value, pos = string.unpack("<s4s4", raw, pos)
+    metadata[key] = value
+  end
+  if kind == wire.FRAME_HEADERS then
+    return { path = tag == 1 and text or nil, metadata = metadata }
+  end
+  return { code = tag, message = text, metadata = metadata }
+end
+
 function Codec.parseHeaders(payload)
-  local ok, root = pcall(json.decode, payload)
+  local ok, root = pcall(readControl, wire.FRAME_HEADERS, payload)
   if not ok or type(root) ~= "table" then
     raise(Status.new(wire.CODE_INVALID_ARGUMENT, "bad HEADERS payload"))
   end
@@ -224,6 +287,10 @@ function Codec.parseHeaders(payload)
 end
 
 function Codec.headersFrame(streamId, path, metadata)
+  if control then
+    local body = writeControl(wire.FRAME_HEADERS, path and 1 or 0, path, metadata)
+    return Codec.encodeFrame(wire.FRAME_HEADERS, streamId, body)
+  end
   local body = {}
   if path ~= nil then body.path = path end
   if metadata ~= nil and next(metadata) ~= nil then
@@ -237,6 +304,9 @@ end
 --- milliseconds or coarser units, rounded up to fit eight digits.
 function Codec.encodeTimeout(seconds)
   if not (seconds > 0) then return "0m" end
+  if control then
+    return control.encodeTimeout(math.ceil(math.min(seconds * 1000.0, 99999999 * 3600000)))
+  end
   if seconds * 1000.0 <= 99999999 then return string.format("%dm", math.ceil(seconds * 1000.0)) end
   if seconds <= 99999999 then return string.format("%dS", math.ceil(seconds)) end
   if seconds <= 99999999 * 60 then return string.format("%dM", math.ceil(seconds / 60)) end
@@ -247,6 +317,7 @@ end
 --- Decoded grpc-timeout in seconds, or nil when malformed.
 function Codec.parseTimeout(text)
   if type(text) ~= "string" or #text < 2 or #text > 9 then return nil end
+  if control then return control.parseTimeout(text) end
   local digits = text:sub(1, -2)
   if digits:match("^%d+$") == nil then return nil end
   local n = tonumber(digits)
@@ -262,6 +333,10 @@ function Codec.parseTimeout(text)
 end
 
 function Codec.statusFrame(frameType, streamId, status)
+  if control then
+    local body = writeControl(wire.FRAME_TRAILERS, status.code, status.message, status.trailers)
+    return Codec.encodeFrame(frameType, streamId, body)
+  end
   local fields = { code = status.code, message = status.message }
   if status.trailers ~= nil and next(status.trailers) ~= nil then
     fields.metadata = status.trailers
@@ -271,7 +346,7 @@ function Codec.statusFrame(frameType, streamId, status)
 end
 
 function Codec.parseStatus(payload)
-  local ok, root = pcall(json.decode, payload)
+  local ok, root = pcall(readControl, wire.FRAME_TRAILERS, payload)
   if ok and type(root) == "table" and type(root.code) == "number" then
     local status = Status.new(math.tointeger(root.code) or 0, tostring(root.message or ""))
     if type(root.metadata) == "table" then

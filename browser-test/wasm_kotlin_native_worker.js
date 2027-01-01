@@ -7,10 +7,14 @@
 // page stays event-driven. performance.now (via the runtime's
 // grpcdcNowNanos) backs deadlines/timeouts.
 
+import { workerRustHost } from "./worker-mailbox.mjs";
+
 onmessage = async (event) => {
   const { sab, wasmUrl, mode } = event.data;
   try {
     const mod = await import(wasmUrl);
+    const host = await workerRustHost(event.data.sdk);
+    if (host) mod.bindRustControl(host);
     if (mode === "tracing") {
       const json = mod.runEchoTracingNative();
       postMessage({ t: "result", json });

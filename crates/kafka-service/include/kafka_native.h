@@ -64,6 +64,9 @@ KafkaNativeStream *kafka_native_stream_new(KafkaNativeHandle *handle,
 /* 1 = item in *out, 0 = stream ended, -1 = error. */
 int kafka_native_stream_next(KafkaNativeStream *stream,
                              uint8_t **out, size_t *out_len);
+/* Idempotent. Interrupts a pending next() from another thread.
+ * Wait for readers to return before freeing the stream. */
+void kafka_native_stream_cancel(KafkaNativeStream *stream);
 void kafka_native_stream_free(KafkaNativeStream *stream);
 
 void kafka_native_bytes_free(uint8_t *ptr, size_t len);

@@ -26,8 +26,7 @@ public final class ConfigValue implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         if (readOnly) { pbW.tag(3, 0); pbW.varint((readOnly ? 1 : 0)); }
         if (source != 0) { pbW.tag(4, 0); pbW.varint(source); }
         if (isSensitive) { pbW.tag(5, 0); pbW.varint((isSensitive ? 1 : 0)); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -38,27 +37,26 @@ public final class ConfigValue implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         readOnly = false;
         source = 0;
         isSensitive = false;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     name = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     value = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     readOnly = pbField.varintValue != 0;
                 }
-                case 4 -> {
+                case (4 << 3) | 0 -> {
                     source = (int) pbField.varintValue;
                 }
-                case 5 -> {
+                case (5 << 3) | 0 -> {
                     isSensitive = pbField.varintValue != 0;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

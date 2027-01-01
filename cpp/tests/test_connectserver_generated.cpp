@@ -99,7 +99,6 @@ int main() {
   auto pair = grpcdc::MemoryTransportPair();
   grpcdc::ConnectMuxServer mux_server(server, pair.second);
   std::thread server_thread([&] { mux_server.Serve(); });
-  server_thread.detach();
 
   ConnectMux client(true);
   EventQueue queue;
@@ -112,7 +111,6 @@ int main() {
       queue.Close();
     }
   });
-  reader.detach();
 
   auto collect = [&](std::uint32_t stream, std::vector<echo::EchoResponse>& out) {
     std::string end;
@@ -186,14 +184,22 @@ int main() {
   end = call("/echo.Echo/Nope", {}, out);
   CHECK(end.find("\"code\":\"unimplemented\"") != std::string::npos);
 
+  // A reply proves the handler started before we close its input.
+  auto [pending, headers] = client.OpenStream("/echo.Echo/Bidi", "streaming");
+  pair.first->Send(headers);
+  pair.first->Send(client.Data(pending, Req("last", 0).MarshalDc()));
+  CHECK(queue.Next(pending).kind == "data");
+  pair.second->Close();
+  server_thread.join();
+  pair.first->Close();
+  reader.join();
+  gpair.first->Close();
+  gpair.second->Close();
+
   if (failures) {
     std::fprintf(stderr, "test_connectserver_generated: %d failures\n", failures);
-    std::fflush(stderr);
-    std::_Exit(1);
+    return 1;
   }
   std::printf("TestConnectServerGenerated OK\n");
-  std::fflush(stdout);
-  // Detached serve/reader threads hold references into
-  // main's scope; exit without running their destructors.
-  std::_Exit(0);
+  return 0;
 }

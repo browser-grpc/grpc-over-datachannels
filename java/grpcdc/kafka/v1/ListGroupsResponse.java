@@ -17,8 +17,7 @@ public final class ListGroupsResponse implements grpcdc.Marshaler, grpcdc.Unmars
         KafkaPb.Writer pbW = new KafkaPb.Writer();
         if (errorCode != 0) { pbW.tag(1, 0); pbW.varint(errorCode); }
         if (groups != null) for (GroupListing pbX : groups) pbW.bytesField(2, pbX.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,20 +25,19 @@ public final class ListGroupsResponse implements grpcdc.Marshaler, grpcdc.Unmars
         unknownFields = new byte[0];
         errorCode = 0;
         groups = new java.util.ArrayList<>();
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     errorCode = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     GroupListing pbItem = new GroupListing();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     groups.add(pbItem);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

@@ -41,14 +41,7 @@ pub const StreamEvent = struct {
     pub fn deinit(self: *StreamEvent, alloc: std.mem.Allocator) void {
         if (self.headers) |*h| Codec.freeHeaders(alloc, h);
         if (self.payload) |p| alloc.free(p);
-        if (self.status) |s| {
-            if (s.message.len > 0) alloc.free(s.message);
-            for (s.trailers) |pair| {
-                alloc.free(pair.key);
-                alloc.free(pair.value);
-            }
-            if (s.trailers.len > 0) alloc.free(s.trailers);
-        }
+        if (self.status) |s| Codec.freeStatus(alloc, s);
         self.* = undefined;
     }
 };
@@ -652,7 +645,7 @@ pub const Endpoint = struct {
         if (headers.metadata.get("grpc-timeout")) |text| {
             if (Codec.parseTimeout(text)) |ms| {
                 if (nowMs()) |now| {
-                    call_ctx.deadline_ms = now + @as(i64, @intCast(ms));
+                    call_ctx.deadline_ms = now +| (std.math.cast(i64, ms) orelse std.math.maxInt(i64));
                 }
             }
         }

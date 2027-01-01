@@ -33,6 +33,8 @@ public sealed class SidecarTransport : ITransport
         {
             throw new EndOfStreamException("transport closed");
         }
+        if (data.Length > Codec.MaxDataPayload + Codec.HeaderLen)
+            throw new EndOfStreamException("IPC frame too large");
         var header = new byte[4];
         header[0] = (byte)(data.Length >> 24);
         header[1] = (byte)(data.Length >> 16);
@@ -50,6 +52,11 @@ public sealed class SidecarTransport : ITransport
     {
         var header = ReadExact(4);
         int length = (header[0] << 24) | (header[1] << 16) | (header[2] << 8) | header[3];
+        if (length < 0 || length > Codec.MaxDataPayload + Codec.HeaderLen)
+        {
+            Close();
+            throw new EndOfStreamException("IPC frame too large");
+        }
         return ReadExact(length);
     }
 

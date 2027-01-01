@@ -5,53 +5,17 @@
 #[path = "../gen/echo_pb.rs"]
 mod pb;
 
-#[path = "../examples/echo_demo/pb_message_impl.rs"]
-mod pb_message_impl;
-
 #[path = "../gen/echo_grpc_dc.rs"]
 mod stub;
 
 use grpc_dc::endpoint::StreamIdParity;
-use grpc_dc::{loopback_pair, route_prefix, CallCtx, Channel, Endpoint, Status};
+use grpc_dc::{loopback_pair, route_prefix, Channel, Endpoint};
 use std::sync::Arc;
-use stub::{echo_service, Echo, EchoClient};
+use stub::{echo_service, EchoClient};
 
-struct EchoService;
-
-#[grpc_dc::async_trait]
-impl Echo for EchoService {
-    async fn unary(
-        &self,
-        req: pb::EchoRequest,
-        _ctx: CallCtx,
-    ) -> Result<pb::EchoResponse, Status> {
-        Ok(pb::EchoResponse { message: format!("echo: {}", req.message), index: 0, ..Default::default() })
-    }
-
-    async fn server_stream(
-        &self,
-        _req: pb::EchoRequest,
-        _ctx: CallCtx,
-    ) -> Result<grpc_dc::ResponseStream<pb::EchoResponse>, Status> {
-        Ok(Box::pin(futures_util::stream::empty()))
-    }
-
-    async fn client_stream(
-        &self,
-        _reqs: grpc_dc::RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<pb::EchoResponse, Status> {
-        Ok(pb::EchoResponse::default())
-    }
-
-    async fn bidi(
-        &self,
-        _reqs: grpc_dc::RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<grpc_dc::ResponseStream<pb::EchoResponse>, Status> {
-        Ok(Box::pin(futures_util::stream::empty()))
-    }
-}
+#[path = "support/echo_service.rs"]
+pub mod fixture;
+use fixture::UnaryOnly;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_routes_prefix_to_plugin() {
@@ -59,7 +23,7 @@ async fn host_routes_prefix_to_plugin() {
     let (plugin_client_side, plugin_server_side) = loopback_pair();
     tokio::spawn(grpc_dc::Server::serve(
         Arc::new(plugin_server_side),
-        vec![echo_service(Arc::new(EchoService))],
+        vec![echo_service(Arc::new(UnaryOnly::default()))],
     ));
     let plugin_ep = Endpoint::new(Arc::new(plugin_client_side), StreamIdParity::Odd);
     tokio::spawn(plugin_ep.clone().run());

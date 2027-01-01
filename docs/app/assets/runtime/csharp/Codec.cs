@@ -67,18 +67,29 @@ public static class Codec
     /// <summary>Build one DataChannel message: header + payload.</summary>
     public static byte[] EncodeFrame(int frameType, uint streamId, byte[] payload)
     {
-        if (!Wire.IsFrameType(frameType))
+        var core = Tracing.Control;
+        int size = payload.Length;
+        var head = new byte[HeaderLen];
+        if (core != null)
         {
-            throw new StatusException(Wire.CodeInvalidArgument, $"unknown frame type {frameType}");
+            long n = core.WriteFrame(frameType, streamId, size, head);
+            if (n == -3) throw new StatusException(Wire.CodeResourceExhausted, "DATA payload exceeds 16 MiB");
+            if (n != HeaderLen) throw new StatusException(Wire.CodeInvalidArgument, $"unknown frame type {frameType}");
         }
-        if (frameType == Wire.FrameData && payload.Length > MaxDataPayload)
+        else
         {
-            throw new StatusException(Wire.CodeResourceExhausted, "DATA payload exceeds 16 MiB");
+            if (!Wire.IsFrameType(frameType))
+                throw new StatusException(Wire.CodeInvalidArgument, $"unknown frame type {frameType}");
+            if (frameType == Wire.FrameData && size > MaxDataPayload)
+                throw new StatusException(Wire.CodeResourceExhausted, "DATA payload exceeds 16 MiB");
+            head[0] = (byte)frameType;
+            PutU32(head, 1, streamId);
+            PutU32(head, 5, (uint)size);
         }
-        byte[] output = new byte[HeaderLen + payload.Length];
-        output[0] = (byte)frameType;
-        PutU32(output, 1, streamId);
-        PutU32(output, 5, (uint)payload.Length);
+        if (size > int.MaxValue - HeaderLen)
+            throw new StatusException(Wire.CodeInvalidArgument, "payload length exceeds host range");
+        byte[] output = new byte[HeaderLen + size];
+        Array.Copy(head, output, HeaderLen);
         Array.Copy(payload, 0, output, HeaderLen, payload.Length);
         return output;
     }
@@ -91,18 +102,19 @@ public static class Codec
             throw new StatusException(Wire.CodeInvalidArgument,
                 $"frame shorter than 9-byte header: {data.Length} bytes");
         }
-        uint length = GetU32(data, 5);
-        if (length != data.Length - HeaderLen)
-        {
-            throw new StatusException(Wire.CodeInvalidArgument,
-                $"payload length {length} does not match message size {data.Length}");
-        }
-        if (data[0] == Wire.FrameData && length > MaxDataPayload) {
+        int size = data.Length - HeaderLen;
+        long tag = Tracing.Control?.ReadFrame(data)
+            ?? (GetU32(data, 5) != size ? -2L
+              : data[0] == Wire.FrameData && size > MaxDataPayload ? -3L
+              : ((long)data[0] << 32) | GetU32(data, 1));
+        if (tag == -3)
             throw new StatusException(Wire.CodeResourceExhausted, "DATA payload exceeds 16 MiB");
-        }
-        byte[] payload = new byte[data.Length - HeaderLen];
-        Array.Copy(data, HeaderLen, payload, 0, payload.Length);
-        return new Frame(data[0], GetU32(data, 1), payload);
+        if (tag < 0)
+            throw new StatusException(Wire.CodeInvalidArgument,
+                $"payload length {GetU32(data, 5)} does not match message size {data.Length}");
+        byte[] payload = new byte[size];
+        Array.Copy(data, HeaderLen, payload, 0, size);
+        return new Frame((int)(tag >> 32), unchecked((uint)tag), payload);
     }
 
     public static void PutU32(byte[] output, int offset, uint value)
@@ -134,6 +146,12 @@ public static class Codec
 
     public static byte[] HeadersFrame(uint streamId, string path, IDictionary<string, string> metadata)
     {
+        var core = Tracing.Control;
+        if (core != null)
+        {
+            var bytes = core.WriteJson(Wire.FrameHeaders, path == null ? 0 : 1, path ?? "", metadata);
+            return EncodeFrame(Wire.FrameHeaders, streamId, bytes);
+        }
         var body = new Dictionary<string, object>();
         if (path != null)
         {
@@ -151,6 +169,12 @@ public static class Codec
     {
         try
         {
+            var core = Tracing.Control;
+            if (core != null)
+            {
+                var h = core.ReadJson(Wire.FrameHeaders, payload);
+                return new Headers(h.Tag == 1 ? h.Text : null, h.Metadata);
+            }
             using JsonDocument doc = JsonDocument.Parse(payload);
             JsonElement root = doc.RootElement;
             string path = null;
@@ -183,6 +207,8 @@ public static class Codec
     {
         if (timeout.Ticks <= 0) return "0m";
         long value = (timeout.Ticks - 1) / TimeSpan.TicksPerMillisecond + 1;
+        var core = Tracing.Control;
+        if (core != null) return core.Encode(value);
         foreach (char unit in "mSMH")
         {
             if (value <= 99999999L) return value.ToString(System.Globalization.CultureInfo.InvariantCulture) + unit;
@@ -198,10 +224,12 @@ public static class Codec
         {
             return null;
         }
+        var core = Tracing.Control;
+        if (core != null) return core.Parse(text);
         string digits = text.Substring(0, text.Length - 1);
         foreach (char c in digits)
         {
-            if (!char.IsDigit(c))
+            if (c < '0' || c > '9')
             {
                 return null;
             }
@@ -221,6 +249,12 @@ public static class Codec
 
     public static byte[] StatusFrame(int frameType, uint streamId, StatusException status)
     {
+        var core = Tracing.Control;
+        if (core != null)
+        {
+            var bytes = core.WriteJson(Wire.FrameTrailers, status.Code, status.Message, status.Trailers);
+            return EncodeFrame(frameType, streamId, bytes);
+        }
         var body = new Dictionary<string, object>
         {
             ["code"] = status.Code,
@@ -238,6 +272,12 @@ public static class Codec
     {
         try
         {
+            var core = Tracing.Control;
+            if (core != null)
+            {
+                var s = core.ReadJson(Wire.FrameTrailers, payload);
+                return new StatusException(s.Tag, s.Text) { Trailers = s.Metadata };
+            }
             using JsonDocument doc = JsonDocument.Parse(payload);
             JsonElement root = doc.RootElement;
             int code = root.GetProperty("code").GetInt32();

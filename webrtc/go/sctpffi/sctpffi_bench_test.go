@@ -2,7 +2,7 @@
 // through the Rust core via cgo, same shape as the mirrored
 // Go stack bench in webrtc/go (BenchmarkGoSctpPair).
 //
-//go:build dc_sctp
+//go:build !js
 
 package sctpffi
 

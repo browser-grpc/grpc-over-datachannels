@@ -17,8 +17,7 @@ public final class StreamingInputCallRequest implements grpcdc.Marshaler, grpcdc
         MessagesPb.Writer pbW = new MessagesPb.Writer();
         if (payload != null) pbW.bytesField(1, payload.marshalDc());
         if (expectCompressed != null) pbW.bytesField(2, expectCompressed.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,20 +25,19 @@ public final class StreamingInputCallRequest implements grpcdc.Marshaler, grpcdc
         unknownFields = new byte[0];
         payload = null;
         expectCompressed = null;
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     payload = new Payload();
                     payload.unmarshalDc(pbField.bytesValue);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     expectCompressed = new BoolValue();
                     expectCompressed.unmarshalDc(pbField.bytesValue);
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

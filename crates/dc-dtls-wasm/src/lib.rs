@@ -7,39 +7,12 @@
 
 use dc_webrtc::dtls::{DtlsConfig, DtlsHandshake};
 use dc_webrtc::p256::PrivateKey;
-use dc_webrtc::platform::Rng;
 use dc_webrtc::x509::Certificate;
-use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
-/// Entropy from JS crypto.getRandomValues (same pattern
-/// as dc-sctp-wasm): /dev/urandom does not exist on wasm32.
-struct JsRng;
-
-impl Rng for JsRng {
-    fn fill(&self, dest: &mut [u8]) {
-        let global = js_sys::global();
-        let crypto = js_sys::Reflect::get(&global, &JsValue::from_str("crypto"))
-            .expect("crypto global");
-        let get_random = js_sys::Reflect::get(&crypto, &JsValue::from_str("getRandomValues"))
-            .expect("crypto.getRandomValues");
-        let get_random: &js_sys::Function = get_random.unchecked_ref();
-        for chunk in dest.chunks_mut(65536) {
-            let arr = js_sys::Uint8Array::new_with_length(chunk.len() as u32);
-            get_random
-                .call1(&crypto, &JsValue::from(arr.clone()))
-                .expect("getRandomValues call");
-            arr.copy_to(chunk);
-        }
-    }
-}
-
-fn ensure_entropy() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        dc_webrtc::platform::install_rng(Arc::new(JsRng));
-    });
-}
+#[path = "../../wasm-support/entropy.rs"]
+mod entropy;
+use entropy::ensure_entropy;
 
 fn packets_out(packets: &[Vec<u8>]) -> js_sys::Array {
     let arr = js_sys::Array::new();

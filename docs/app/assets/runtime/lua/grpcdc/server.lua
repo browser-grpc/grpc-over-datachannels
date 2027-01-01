@@ -127,7 +127,8 @@ function Server:dispatch(ctx, headers, input, sink, pumpWhile)
     local started, callback = pcall(self.monitor, headers.path)
     if started then finish = callback end
   end
-  local traceCtx = statusModule.traceStart("server", headers.path, statusModule.parseTraceparent((headers.metadata or {})["traceparent"]))
+  local parseParent = ctx.parseTraceparent or statusModule.parseTraceparent
+  local traceCtx = statusModule.traceStart("server", headers.path, parseParent((headers.metadata or {})["traceparent"]))
   ctx.traceContext = traceCtx
   local reqs = RequestStream.new(pumpWhile, input, useStruct)
   local ok, err = pcall(method.handler, ctx, reqs, function(payload)

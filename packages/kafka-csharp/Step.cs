@@ -33,8 +33,7 @@ public sealed class Step : IMarshaler, IUnmarshaler {
         if (WindowAdvanceMs != 0) { w.Tag(5, 0); w.Varint(WindowAdvanceMs); }
         if (GraceMs != 0) { w.Tag(6, 0); w.Varint(GraceMs); }
         if (GapMs != 0) { w.Tag(7, 0); w.Varint(GapMs); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -45,40 +44,39 @@ public sealed class Step : IMarshaler, IUnmarshaler {
         WindowAdvanceMs = 0;
         GraceMs = 0;
         GapMs = 0;
-        var r = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = Kafka_streamsPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: {
                     Operator = (Operator) (int) field.VarintValue;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     Param = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 0: {
                     Aggregator = (Aggregator) (int) field.VarintValue;
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 0: {
                     WindowSizeMs = field.VarintValue;
                     break;
                 }
-                case 5: {
+                case (5 << 3) | 0: {
                     WindowAdvanceMs = field.VarintValue;
                     break;
                 }
-                case 6: {
+                case (6 << 3) | 0: {
                     GraceMs = field.VarintValue;
                     break;
                 }
-                case 7: {
+                case (7 << 3) | 0: {
                     GapMs = field.VarintValue;
                     break;
                 }
-                default: UnknownFields = Kafka_streamsPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

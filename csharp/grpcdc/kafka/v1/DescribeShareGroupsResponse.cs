@@ -18,29 +18,27 @@ public sealed class DescribeShareGroupsResponse : IMarshaler, IUnmarshaler {
         var w = new KafkaPb.Writer();
         if (Groups != null) foreach (var x in Groups) w.BytesField(1, x.MarshalDc());
         if (ErrorCode != 0) { w.Tag(2, 0); w.Varint(ErrorCode); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Groups = new System.Collections.Generic.List<ShareGroupDescription>();
         ErrorCode = 0;
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     var item = new ShareGroupDescription();
                     item.UnmarshalDc(field.BytesValue);
                     Groups.Add(item);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     ErrorCode = (int) field.VarintValue;
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

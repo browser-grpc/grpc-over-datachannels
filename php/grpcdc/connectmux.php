@@ -81,7 +81,7 @@ final class ConnectMux {
             $buf = $ffi->new("uint8_t[$size]");
             $rc = $fn($buf, $size);
             if ($rc === -2) {
-                $size = 16 * 1024 * 1024;
+                $size = 16 * 1024 * 1024 + 9;
                 continue;
             }
             if ($rc < 0) {
@@ -134,8 +134,8 @@ final class ConnectMux {
 
     /** @return int[] still-live stream ids at close */
     public function onClose(): array {
-        $ids = self::lib()->new("uint32_t[1024]");
-        $n = self::lib()->dc_connect_mux_on_close($this->handle, $ids, 1024);
+        $ids = self::lib()->new("uint32_t[4096]");
+        $n = self::lib()->dc_connect_mux_on_close($this->handle, $ids, 4096);
         if ($n < 0) {
             throw new ConnectMuxException("dc_connect on_close failed: $n");
         }
@@ -206,8 +206,6 @@ final class ConnectSink extends ResponseSink {
  *  empty, resumed by pump() as frames arrive. */
 final class ConnectMuxServer {
     private ConnectMux $mux;
-    /** @var array<int, StreamInput> */
-    private array $inputs = [];
     /** @var array<int, array{fiber: \Fiber, input: StreamInput}> */
     private array $fibers = [];
     /** @var array<int, bool> fibers suspended waiting for input, by object id */
@@ -267,7 +265,6 @@ final class ConnectMuxServer {
                 }
                 $headers = new Headers($doc[":path"] ?? null, $metadata);
                 $input = new StreamInput();
-                $this->inputs[$ev->stream] = $input;
                 $stream = $ev->stream;
                 $fiber = new \Fiber(function () use ($stream, $headers, $input) {
                     $sink = new ConnectSink($this->mux, $this->transport, $stream);
@@ -317,19 +314,19 @@ final class ConnectMuxServer {
                 $fiber->start();
                 break;
             case "data":
-                $input = $this->inputs[$ev->stream] ?? null;
+                $input = $this->fibers[$ev->stream]["input"] ?? null;
                 if ($input !== null) {
                     $input->put(new StreamEvent("data", null, $ev->payload));
                 }
                 break;
             case "end":
-                $input = $this->inputs[$ev->stream] ?? null;
+                $input = $this->fibers[$ev->stream]["input"] ?? null;
                 if ($input !== null) {
                     $input->put(new StreamEvent("half_close"));
                 }
                 break;
             case "reset":
-                $input = $this->inputs[$ev->stream] ?? null;
+                $input = $this->fibers[$ev->stream]["input"] ?? null;
                 if ($input !== null) {
                     $doc = json_decode($ev->payload, true);
                     $code = ConnectMux::codeFromString(is_array($doc) ? ($doc["code"] ?? "canceled") : "canceled");

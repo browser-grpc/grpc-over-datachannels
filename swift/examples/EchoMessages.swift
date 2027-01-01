@@ -5,54 +5,16 @@ import Foundation
 #endif
 
 public enum EchoPb {
-    public struct BadWireType: Error {}
-    public final class Writer {
-        private var out: [UInt8] = []
-        public func Varint(_ value: UInt64) { var v = value; while v > 0x7f { out.append(UInt8((v & 0x7f) | 0x80)); v >>= 7 }; out.append(UInt8(v)) }
-        public func Varint(_ value: Int64) { Varint(UInt64(bitPattern: value)) }
-        public func Tag(_ field: Int, _ wire: Int) { Varint(UInt64((field << 3) | wire)) }
-        public func BytesField(_ field: Int, _ payload: [UInt8]) { Tag(field, 2); Varint(UInt64(payload.count)); out += payload }
-        public func StringField(_ field: Int, _ value: String) { if value.isEmpty { return }; BytesField(field, [UInt8](value.utf8)) }
-        public func FixedInt32(_ value: Int32) { FixedUInt32(UInt32(bitPattern: value)) }
-        public func FixedUInt32(_ value: UInt32) { for i in 0..<4 { out.append(UInt8((value >> (8 * i)) & 0xff)) } }
-        public func FixedInt64(_ value: Int64) { FixedUInt64(UInt64(bitPattern: value)) }
-        public func FixedUInt64(_ value: UInt64) { for i in 0..<8 { out.append(UInt8((value >> (8 * i)) & 0xff)) } }
-        public func FixedFloat(_ value: Float) { FixedUInt32(value.bitPattern) }
-        public func FixedDouble(_ value: Double) { FixedUInt64(value.bitPattern) }
-        public func Raw(_ payload: [UInt8]) { out += payload }
-        public func ToBytes() -> [UInt8] { out }
-    }
-
-    public static func BitsToFloat(_ u: UInt32) -> Float { Float(bitPattern: u) }
-    public static func BitsToDouble(_ u: UInt64) -> Double { Double(bitPattern: u) }
-
-    public struct Field {
-        public var number: Int; var wire: Int; var varintValue: UInt64; var bytesValue: [UInt8]; var fixedValue: UInt64; var rawValue: [UInt8]
-    }
-
-    public final class Reader {
-        private let buf: [UInt8]; private var pos = 0
-        public init(_ buf: [UInt8]) { self.buf = buf }
-        public func Done() -> Bool { pos >= buf.count }
-        public func Varint() -> UInt64 { var result: UInt64 = 0; var shift: UInt64 = 0; while true { precondition(pos < buf.count, "truncated varint"); let b = buf[pos]; pos += 1; result |= UInt64(b & 0x7f) << shift; if (b & 0x80) == 0 { return result }; shift += 7; precondition(shift < 64, "varint too long") } }
-        public func Take(_ n: Int) -> [UInt8] { precondition(pos + n <= buf.count, "truncated field"); let v = [UInt8](buf[pos..<(pos + n)]); pos += n; return v }
-        public func Fixed32() -> UInt32 { let b = Take(4); return UInt32(b[0]) | (UInt32(b[1]) << 8) | (UInt32(b[2]) << 16) | (UInt32(b[3]) << 24) }
-        public func Fixed64() -> UInt64 { let b = Take(8); var v: UInt64 = 0; for i in 0..<8 { v |= UInt64(b[i]) << (8 * i) }; return v }
-        public func Next() throws -> Field? {
-            if pos >= buf.count { return nil }
-            let start = pos
-            let tag = Varint(); let number = Int(tag >> 3); let wire = Int(tag & 7)
-            switch wire {
-            case 0: let v = Varint(); return Field(number: number, wire: wire, varintValue: v, bytesValue: [], fixedValue: 0, rawValue: [UInt8](buf[start..<pos]))
-            case 2: let n = Int(Varint()); let b = Take(n); return Field(number: number, wire: wire, varintValue: 0, bytesValue: b, fixedValue: 0, rawValue: [UInt8](buf[start..<pos]))
-            case 1: let b = Take(8); var v: UInt64 = 0; for i in 0..<8 { v |= UInt64(b[i]) << (8 * i) }; return Field(number: number, wire: wire, varintValue: 0, bytesValue: b, fixedValue: v, rawValue: [UInt8](buf[start..<pos]))
-            case 5: let b = Take(4); let v = UInt64(UInt32(b[0]) | (UInt32(b[1]) << 8) | (UInt32(b[2]) << 16) | (UInt32(b[3]) << 24)); return Field(number: number, wire: wire, varintValue: 0, bytesValue: b, fixedValue: v, rawValue: [UInt8](buf[start..<pos]))
-            default: throw BadWireType()
-            }
-        }
-    }
+    public typealias Writer = GrpcDcProtobuf.Writer
+    public typealias Reader = GrpcDcProtobuf.Reader
+    public typealias Field = GrpcDcProtobuf.Field
+    public typealias BadWireType = GrpcDcProtobuf.BadWireType
+    public static func BitsToFloat(_ u: UInt32) -> Float { GrpcDcProtobuf.BitsToFloat(u) }
+    public static func BitsToDouble(_ u: UInt64) -> Double { GrpcDcProtobuf.BitsToDouble(u) }
 
 }
+
+internal let _grpcDcEchoDescriptor: [UInt8] = [10,193,9,10,10,101,99,104,111,46,112,114,111,116,111,18,4,101,99,104,111,34,88,10,11,69,99,104,111,82,101,113,117,101,115,116,18,24,10,7,109,101,115,115,97,103,101,24,1,32,1,40,9,82,7,109,101,115,115,97,103,101,18,20,10,5,99,111,117,110,116,24,2,32,1,40,5,82,5,99,111,117,110,116,18,25,10,8,100,101,108,97,121,95,109,115,24,3,32,1,40,5,82,7,100,101,108,97,121,77,115,34,62,10,12,69,99,104,111,82,101,115,112,111,110,115,101,18,24,10,7,109,101,115,115,97,103,101,24,1,32,1,40,9,82,7,109,101,115,115,97,103,101,18,20,10,5,105,110,100,101,120,24,2,32,1,40,5,82,5,105,110,100,101,120,50,219,1,10,4,69,99,104,111,18,46,10,5,85,110,97,114,121,18,17,46,101,99,104,111,46,69,99,104,111,82,101,113,117,101,115,116,26,18,46,101,99,104,111,46,69,99,104,111,82,101,115,112,111,110,115,101,18,55,10,12,83,101,114,118,101,114,83,116,114,101,97,109,18,17,46,101,99,104,111,46,69,99,104,111,82,101,113,117,101,115,116,26,18,46,101,99,104,111,46,69,99,104,111,82,101,115,112,111,110,115,101,48,1,18,55,10,12,67,108,105,101,110,116,83,116,114,101,97,109,18,17,46,101,99,104,111,46,69,99,104,111,82,101,113,117,101,115,116,26,18,46,101,99,104,111,46,69,99,104,111,82,101,115,112,111,110,115,101,40,1,18,49,10,4,66,105,100,105,18,17,46,101,99,104,111,46,69,99,104,111,82,101,113,117,101,115,116,26,18,46,101,99,104,111,46,69,99,104,111,82,101,115,112,111,110,115,101,40,1,48,1,74,172,6,10,6,18,4,0,0,21,1,10,8,10,1,12,18,3,0,0,18,10,8,10,1,2,18,3,2,0,13,10,10,10,2,4,0,18,4,4,0,8,1,10,10,10,3,4,0,1,18,3,4,8,19,10,11,10,4,4,0,2,0,18,3,5,2,21,10,12,10,5,4,0,2,0,5,18,3,5,2,8,10,12,10,5,4,0,2,0,1,18,3,5,9,16,10,12,10,5,4,0,2,0,3,18,3,5,19,20,10,63,10,4,4,0,2,1,18,3,6,2,18,34,50,32,115,101,114,118,101,114,45,115,116,114,101,97,109,105,110,103,58,32,110,117,109,98,101,114,32,111,102,32,114,101,115,112,111,110,115,101,115,32,116,111,32,112,114,111,100,117,99,101,10,10,12,10,5,4,0,2,1,5,18,3,6,2,7,10,12,10,5,4,0,2,1,1,18,3,6,8,13,10,12,10,5,4,0,2,1,3,18,3,6,16,17,10,57,10,4,4,0,2,2,18,3,7,2,21,34,44,32,105,103,110,111,114,101,100,32,98,121,32,116,104,101,32,114,101,102,101,114,101,110,99,101,32,115,101,114,118,101,114,115,59,32,114,101,115,101,114,118,101,100,10,10,12,10,5,4,0,2,2,5,18,3,7,2,7,10,12,10,5,4,0,2,2,1,18,3,7,8,16,10,12,10,5,4,0,2,2,3,18,3,7,19,20,10,10,10,2,4,1,18,4,10,0,13,1,10,10,10,3,4,1,1,18,3,10,8,20,10,11,10,4,4,1,2,0,18,3,11,2,21,10,12,10,5,4,1,2,0,5,18,3,11,2,8,10,12,10,5,4,1,2,0,1,18,3,11,9,16,10,12,10,5,4,1,2,0,3,18,3,11,19,20,10,11,10,4,4,1,2,1,18,3,12,2,18,10,12,10,5,4,1,2,1,5,18,3,12,2,7,10,12,10,5,4,1,2,1,1,18,3,12,8,13,10,12,10,5,4,1,2,1,3,18,3,12,16,17,10,73,10,2,6,0,18,4,16,0,21,1,26,61,32,69,120,101,114,99,105,115,101,115,32,97,108,108,32,102,111,117,114,32,103,82,80,67,32,109,101,116,104,111,100,32,115,104,97,112,101,115,32,111,118,101,114,32,111,110,101,32,68,97,116,97,67,104,97,110,110,101,108,46,10,10,10,10,3,6,0,1,18,3,16,8,12,10,11,10,4,6,0,2,0,18,3,17,2,48,10,12,10,5,6,0,2,0,1,18,3,17,6,11,10,12,10,5,6,0,2,0,2,18,3,17,12,23,10,12,10,5,6,0,2,0,3,18,3,17,34,46,10,11,10,4,6,0,2,1,18,3,18,2,62,10,12,10,5,6,0,2,1,1,18,3,18,6,18,10,12,10,5,6,0,2,1,2,18,3,18,19,30,10,12,10,5,6,0,2,1,6,18,3,18,41,47,10,12,10,5,6,0,2,1,3,18,3,18,48,60,10,11,10,4,6,0,2,2,18,3,19,2,62,10,12,10,5,6,0,2,2,1,18,3,19,6,18,10,12,10,5,6,0,2,2,5,18,3,19,19,25,10,12,10,5,6,0,2,2,2,18,3,19,26,37,10,12,10,5,6,0,2,2,3,18,3,19,48,60,10,11,10,4,6,0,2,3,18,3,20,2,61,10,12,10,5,6,0,2,3,1,18,3,20,6,10,10,12,10,5,6,0,2,3,5,18,3,20,11,17,10,12,10,5,6,0,2,3,2,18,3,20,18,29,10,12,10,5,6,0,2,3,6,18,3,20,40,46,10,12,10,5,6,0,2,3,3,18,3,20,47,59,98,6,112,114,111,116,111,51]
 
 public final class EchoRequest: Marshaler, Unmarshaler {
     public var message: String = ""
@@ -73,30 +35,28 @@ public final class EchoRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         message = ""
         count = 0
         delayMs = 0
         let pbR = EchoPb.Reader(data)
-        while true {
-            let next: EchoPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 message = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 count = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 delayMs = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
         }
     }
-    public func MarshalStruct() throws -> [UInt8] { EchoRequestStruct.Marshal(self) }
+    public func MarshalStruct() throws -> [UInt8] { try EchoRequestStruct.MarshalChecked(self) }
     public func UnmarshalStruct(_ data: [UInt8]) throws {
-        let _s = EchoRequestStruct.Unmarshal(data)
+        let _s = try EchoRequestStruct.UnmarshalChecked(data)
         message = _s.message
         count = _s.count
         delayMs = _s.delayMs
@@ -119,27 +79,25 @@ public final class EchoResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         message = ""
         index = 0
         let pbR = EchoPb.Reader(data)
-        while true {
-            let next: EchoPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 message = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 index = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
         }
     }
-    public func MarshalStruct() throws -> [UInt8] { EchoResponseStruct.Marshal(self) }
+    public func MarshalStruct() throws -> [UInt8] { try EchoResponseStruct.MarshalChecked(self) }
     public func UnmarshalStruct(_ data: [UInt8]) throws {
-        let _s = EchoResponseStruct.Unmarshal(data)
+        let _s = try EchoResponseStruct.UnmarshalChecked(data)
         message = _s.message
         index = _s.index
         unknownFields = _s.unknownFields

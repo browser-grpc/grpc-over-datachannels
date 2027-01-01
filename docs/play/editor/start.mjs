@@ -1,8 +1,9 @@
 // Serve just the files needed for the demo. No upload or signaling service.
+import {connectMuxFiles} from "./connect-assets.generated.mjs";
 import {createServer} from "node:http";
 import {readFile} from "node:fs/promises";
 const files=new Set(["index.html","play.css","session.mjs","feature.mjs","session.proto",
-  "connectmux.js","gen/session_pb.js","gen/session_grpc_dc.js"]);
+  ...connectMuxFiles,"gen/session_pb.js","gen/session_grpc_dc.js"]);
 const http=createServer(async(req,res)=>{
   const name=req.url.split("?")[0].slice(1)||"index.html";
   if(!files.has(name))return res.writeHead(404).end();

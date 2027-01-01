@@ -28,9 +28,6 @@ fn main() {
 mod pb;
 
 #[cfg(feature = "webrtc")]
-#[path = "echo_demo/pb_message_impl.rs"]
-mod pb_message_impl;
-
 #[cfg(feature = "webrtc")]
 #[path = "../gen/echo_grpc_dc.rs"]
 mod stub;

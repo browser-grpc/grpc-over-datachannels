@@ -16,9 +16,9 @@ COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
 COPY webrtc/go ./webrtc/go
-COPY webrtc/rust ./webrtc/rust
 COPY rust ./rust
 COPY crates/dc-connect ./crates/dc-connect
+COPY webrtc/rust ./webrtc/rust
 COPY crates/kafka-native ./crates/kafka-native
 COPY crates/kafka-service ./crates/kafka-service
 COPY crates/dc-sctp-ffi ./crates/dc-sctp-ffi

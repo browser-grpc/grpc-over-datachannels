@@ -20,8 +20,7 @@ public final class LoadBalancerStatsResponse implements grpcdc.Marshaler, grpcdc
         if (rpcsByPeer != null) for (java.util.Map.Entry<String, Integer> pbE : rpcsByPeer.entrySet()) pbW.bytesField(1, MessagesPb.LoadBalancerStatsResponseRpcsByPeerEntryEncode(pbE.getKey(), pbE.getValue()));
         if (numFailures != 0) { pbW.tag(2, 0); pbW.varint(numFailures); }
         if (rpcsByMethod != null) for (java.util.Map.Entry<String, LoadBalancerStatsResponse.RpcsByPeer> pbE : rpcsByMethod.entrySet()) pbW.bytesField(3, MessagesPb.LoadBalancerStatsResponseRpcsByMethodEntryEncode(pbE.getKey(), pbE.getValue()));
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -30,24 +29,23 @@ public final class LoadBalancerStatsResponse implements grpcdc.Marshaler, grpcdc
         rpcsByPeer = new java.util.LinkedHashMap<>();
         numFailures = 0;
         rpcsByMethod = new java.util.LinkedHashMap<>();
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     Object[] pbKv = MessagesPb.LoadBalancerStatsResponseRpcsByPeerEntryDecode(pbField.bytesValue);
                     rpcsByPeer.put((String) pbKv[0], (Integer) pbKv[1]);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     numFailures = (int) pbField.varintValue;
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     Object[] pbKv = MessagesPb.LoadBalancerStatsResponseRpcsByMethodEntryDecode(pbField.bytesValue);
                     rpcsByMethod.put((String) pbKv[0], (LoadBalancerStatsResponse.RpcsByPeer) pbKv[1]);
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
     public static final class RpcsByPeer implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         public java.util.Map<String, Integer> rpcsByPeer = new java.util.LinkedHashMap<>();
@@ -61,26 +59,62 @@ public final class LoadBalancerStatsResponse implements grpcdc.Marshaler, grpcdc
         public byte[] marshalDc() {
             MessagesPb.Writer pbW = new MessagesPb.Writer();
         if (rpcsByPeer != null) for (java.util.Map.Entry<String, Integer> pbE : rpcsByPeer.entrySet()) pbW.bytesField(1, MessagesPb.LoadBalancerStatsResponseRpcsByPeerRpcsByPeerEntryEncode(pbE.getKey(), pbE.getValue()));
-            pbW.raw(unknownFields);
-            return pbW.toBytes();
+            return pbW.finish(unknownFields);
         }
 
         @Override
         public void unmarshalDc(byte[] data) {
             unknownFields = new byte[0];
             rpcsByPeer = new java.util.LinkedHashMap<>();
-            MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-            MessagesPb.Field pbField;
-            while ((pbField = pbR.next()) != null) {
-                switch (pbField.number) {
-                case 1 -> {
+            unknownFields = MessagesPb.readFields(data, pbField -> {
+                switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     Object[] pbKv = MessagesPb.LoadBalancerStatsResponseRpcsByPeerRpcsByPeerEntryDecode(pbField.bytesValue);
                     rpcsByPeer.put((String) pbKv[0], (Integer) pbKv[1]);
                 }
-                    default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                    default -> { return false; }
                 }
+                return true;
+            });
+        }
+        public static final class RpcsByPeerEntry implements grpcdc.Marshaler, grpcdc.Unmarshaler {
+            public String key = "";
+            public int value = 0;
+            public byte[] unknownFields = new byte[0];
+            public RpcsByPeerEntry() {}
+            public RpcsByPeerEntry(String key, int value) {
+                this.key = key;
+                this.value = value;
+            }
+
+            @Override
+            public byte[] marshalDc() {
+                MessagesPb.Writer pbW = new MessagesPb.Writer();
+        pbW.stringField(1, key);
+        if (value != 0) { pbW.tag(2, 0); pbW.varint(value); }
+                return pbW.finish(unknownFields);
+            }
+
+            @Override
+            public void unmarshalDc(byte[] data) {
+                unknownFields = new byte[0];
+                key = "";
+                value = 0;
+                unknownFields = MessagesPb.readFields(data, pbField -> {
+                    switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
+                    key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
+                }
+                case (2 << 3) | 0 -> {
+                    value = (int) pbField.varintValue;
+                }
+                        default -> { return false; }
+                    }
+                    return true;
+                });
             }
         }
+    }
     public static final class RpcsByPeerEntry implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         public String key = "";
         public int value = 0;
@@ -96,8 +130,7 @@ public final class LoadBalancerStatsResponse implements grpcdc.Marshaler, grpcdc
             MessagesPb.Writer pbW = new MessagesPb.Writer();
         pbW.stringField(1, key);
         if (value != 0) { pbW.tag(2, 0); pbW.varint(value); }
-            pbW.raw(unknownFields);
-            return pbW.toBytes();
+            return pbW.finish(unknownFields);
         }
 
         @Override
@@ -105,59 +138,18 @@ public final class LoadBalancerStatsResponse implements grpcdc.Marshaler, grpcdc
             unknownFields = new byte[0];
             key = "";
             value = 0;
-            MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-            MessagesPb.Field pbField;
-            while ((pbField = pbR.next()) != null) {
-                switch (pbField.number) {
-                case 1 -> {
+            unknownFields = MessagesPb.readFields(data, pbField -> {
+                switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     value = (int) pbField.varintValue;
                 }
-                    default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                    default -> { return false; }
                 }
-            }
-        }
-    }
-    }
-    public static final class RpcsByPeerEntry implements grpcdc.Marshaler, grpcdc.Unmarshaler {
-        public String key = "";
-        public int value = 0;
-        public byte[] unknownFields = new byte[0];
-        public RpcsByPeerEntry() {}
-        public RpcsByPeerEntry(String key, int value) {
-            this.key = key;
-            this.value = value;
-        }
-
-        @Override
-        public byte[] marshalDc() {
-            MessagesPb.Writer pbW = new MessagesPb.Writer();
-        pbW.stringField(1, key);
-        if (value != 0) { pbW.tag(2, 0); pbW.varint(value); }
-            pbW.raw(unknownFields);
-            return pbW.toBytes();
-        }
-
-        @Override
-        public void unmarshalDc(byte[] data) {
-            unknownFields = new byte[0];
-            key = "";
-            value = 0;
-            MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-            MessagesPb.Field pbField;
-            while ((pbField = pbR.next()) != null) {
-                switch (pbField.number) {
-                case 1 -> {
-                    key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
-                }
-                case 2 -> {
-                    value = (int) pbField.varintValue;
-                }
-                    default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
-                }
-            }
+                return true;
+            });
         }
     }
     public static final class RpcsByMethodEntry implements grpcdc.Marshaler, grpcdc.Unmarshaler {
@@ -175,8 +167,7 @@ public final class LoadBalancerStatsResponse implements grpcdc.Marshaler, grpcdc
             MessagesPb.Writer pbW = new MessagesPb.Writer();
         pbW.stringField(1, key);
         if (value != null) pbW.bytesField(2, value.marshalDc());
-            pbW.raw(unknownFields);
-            return pbW.toBytes();
+            return pbW.finish(unknownFields);
         }
 
         @Override
@@ -184,20 +175,19 @@ public final class LoadBalancerStatsResponse implements grpcdc.Marshaler, grpcdc
             unknownFields = new byte[0];
             key = "";
             value = null;
-            MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-            MessagesPb.Field pbField;
-            while ((pbField = pbR.next()) != null) {
-                switch (pbField.number) {
-                case 1 -> {
+            unknownFields = MessagesPb.readFields(data, pbField -> {
+                switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     value = new LoadBalancerStatsResponse.RpcsByPeer();
                     value.unmarshalDc(pbField.bytesValue);
                 }
-                    default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                    default -> { return false; }
                 }
-            }
+                return true;
+            });
         }
     }
 }

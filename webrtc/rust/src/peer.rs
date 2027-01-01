@@ -26,7 +26,12 @@ fn bad<S: AsRef<str>>(msg: S) -> io::Error {
 /// socket. A muxed peer's TURN allocation rides a dedicated
 /// per-peer socket instead (see `Peer::turn_socket`).
 pub(crate) trait DatagramIo: Send + Sync {
-    fn send_to(&self, buf: &[u8], dest: SocketAddr) -> io::Result<usize>;
+    /// Shared direct UDP egress. Receiving and TURN registration stay
+    /// endpoint-specific, in particular for mux and rendezvous peers.
+    fn write_socket(&self) -> &UdpSocket;
+    fn send_to(&self, buf: &[u8], dest: SocketAddr) -> io::Result<usize> {
+        self.write_socket().send_to(buf, dest)
+    }
     fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)>;
     fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()>;
     /// The concrete socket, when this is one (TURN path).
@@ -50,8 +55,8 @@ pub(crate) trait DatagramIo: Send + Sync {
 /// Bare sockets held by TURN/direct internals satisfy the seam
 /// directly (their call paths never use `udp_socket()`).
 impl DatagramIo for UdpSocket {
-    fn send_to(&self, buf: &[u8], dest: SocketAddr) -> io::Result<usize> {
-        self.send_to(buf, dest)
+    fn write_socket(&self) -> &UdpSocket {
+        self
     }
 
     fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
@@ -67,8 +72,8 @@ impl DatagramIo for UdpSocket {
 pub(crate) struct UdpIo(pub Arc<UdpSocket>);
 
 impl DatagramIo for UdpIo {
-    fn send_to(&self, buf: &[u8], dest: SocketAddr) -> io::Result<usize> {
-        self.0.send_to(buf, dest)
+    fn write_socket(&self) -> &UdpSocket {
+        &self.0
     }
 
     fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
@@ -183,8 +188,8 @@ struct IceDtlsIo {
     turn_io: Arc<dyn DatagramIo>,
 }
 
-impl DtlsIo for IceDtlsIo {
-    fn send_packet(&mut self, packet: &[u8]) -> io::Result<()> {
+impl IceDtlsIo {
+    fn refresh_peer(&mut self) {
         // The destination is pinned to the pair nominated at
         // connect (later same-generation nominations, e.g. a
         // browser re-nominating another pair, must not drift
@@ -199,7 +204,23 @@ impl DtlsIo for IceDtlsIo {
                 }
             }
         }
-        crate::turn::send_pair(&*self.turn_io, self.turn.as_ref(), self.relay_active, packet, self.peer)
+    }
+}
+
+impl DtlsIo for IceDtlsIo {
+    fn send_packet(&mut self, packet: &[u8]) -> io::Result<()> {
+        self.refresh_peer();
+        let io = if self.relay_active { &self.turn_io } else { &self.socket };
+        crate::turn::send_pair(&**io, self.turn.as_ref(), self.relay_active, packet, self.peer)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn send_records(&mut self, records: &[crate::dtls::SealedRecord]) -> io::Result<()> {
+        if self.relay_active {
+            return crate::dtls::send_contiguous(self, records);
+        }
+        self.refresh_peer();
+        crate::mux::batch::send_records(self.socket.write_socket(), records, self.peer)
     }
 
     fn recv_packet(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {

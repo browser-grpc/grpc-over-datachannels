@@ -21,6 +21,22 @@ import javax.net.ssl.TrustManagerFactory
  * Mirrors java/tests/TestHttp2Oracle.java.
  */
 fun testHttp2Oracle() {
+    System.getenv("GRPC_DC_HTTP2_RESETS")?.split(",")?.let { cases ->
+        val transport = Http2Transport.dial(cases.first())
+        try {
+            val client = EchoGrpcDc.EchoClient(Channel(transport))
+            for (want in cases.drop(1)) {
+                try {
+                    client.Unary(EchoRequest("reset", 0, 0))
+                    error("missing HTTP/2 reset")
+                } catch (e: grpcdc.StatusException) {
+                    check(e.code == want.toInt(), "reset: $e, want $want")
+                }
+            }
+        } finally {
+            transport.close()
+        }
+    }
     val root = root()
     val cp = javaClasspath(root)
     if (cp == null) {
@@ -35,6 +51,15 @@ fun testHttp2Oracle() {
         check(waitReady(bufferedReader(server), "READY"), "java oracle did not start")
         val transport = Http2Transport.dial("127.0.0.1:$port")
         try {
+            // A short frame fails before any bytes reach the server.
+            val abstractTransport: grpcdc.Transport = transport
+            for (attempt in listOf(
+                { transport.send(message = byteArrayOf()) },
+                { abstractTransport.send(data = byteArrayOf()) },
+            )) {
+                val failure = runCatching(attempt).exceptionOrNull()
+                check(failure is java.io.IOException && failure.message == "short frame", "named send")
+            }
             val client = EchoGrpcDc.EchoClient(Channel(transport))
             runScenarios(client)
             // Echoed initial metadata proves HEADERS metadata

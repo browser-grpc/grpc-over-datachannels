@@ -27,8 +27,7 @@ public sealed class Event : IMarshaler, IUnmarshaler {
         if (Seq != 0) { w.Tag(3, 0); w.Varint((long) Seq); }
         w.StringField(4, PublisherId);
         if (TimestampUnixMs != 0) { w.Tag(5, 0); w.Varint(TimestampUnixMs); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -37,34 +36,33 @@ public sealed class Event : IMarshaler, IUnmarshaler {
         Seq = 0;
         PublisherId = "";
         TimestampUnixMs = 0;
-        var r = new EventsPb.Reader(data);
-        EventsPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = EventsPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     var item = new TagValue();
                     item.UnmarshalDc(field.BytesValue);
                     Tags.Add(item);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     Payload = field.BytesValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 0: {
                     Seq = (ulong) field.VarintValue;
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 2: {
                     PublisherId = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 5: {
+                case (5 << 3) | 0: {
                     TimestampUnixMs = field.VarintValue;
                     break;
                 }
-                default: UnknownFields = EventsPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

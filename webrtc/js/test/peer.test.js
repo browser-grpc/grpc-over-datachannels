@@ -3,6 +3,7 @@
 // Also: JS peer against a Rust peer via the peer_echo harness.
 
 import assert from "node:assert/strict";
+import dgram from "node:dgram";
 import { spawn } from "node:child_process";
 import test from "node:test";
 import { Peer } from "../peer.js";
@@ -21,6 +22,33 @@ async function waitFor(fn, timeoutMs = 10000) {
   }
   return null;
 }
+
+function captureSocket(t) {
+  const socket = dgram.createSocket("udp4");
+  t.after(() => {
+    try { socket.close(); } catch { /* already released */ }
+  });
+  t.mock.method(dgram, "createSocket", () => socket);
+  return socket;
+}
+
+test("peer startup releases its port when core setup fails", async (t) => {
+  const socket = captureSocket(t);
+  const failure = new Error("unavailable ICE core");
+  await assert.rejects(Peer.create({
+    localIps: ["127.0.0.1"],
+    assocFactory() {}, dtlsFactory() {},
+    iceAgentFactory() { throw failure; },
+  }), error => error === failure);
+  assert.throws(() => socket.address(), {code: "ERR_SOCKET_DGRAM_NOT_RUNNING"});
+});
+
+test("peer startup reports a bind error instead of waiting forever", {timeout: 2000}, async (t) => {
+  const socket = captureSocket(t);
+  const failure = new Error("no port available");
+  t.mock.method(socket, "bind", () => queueMicrotask(() => socket.emit("error", failure)));
+  await assert.rejects(Peer.create({localIps: ["127.0.0.1"]}), error => error === failure);
+});
 
 test("full JS peer datachannel echo", { timeout: 60000 }, async (t) => {
   const offerer = await Peer.create({ localIps: ["127.0.0.1"] });

@@ -3,13 +3,14 @@ package tests
 import echo.{EchoGrpcDc, EchoRequest, EchoResponse, EchoServiceImpl}
 import grpcdc.{Channel, Codec, Endpoint, MemoryTransport, Server, StatusException, Wire}
 import java.time.Duration
+import java.util.concurrent.{CompletableFuture, TimeUnit}
 
 private class DeadlineSlowEcho extends EchoGrpcDc.EchoServer {
   private val inner = new EchoServiceImpl()
-  var seenCtx: Endpoint#CallContext = null
+  val seenCtx = new CompletableFuture[Endpoint#CallContext]()
 
   def Unary(ctx: Endpoint#CallContext, req: EchoRequest): EchoResponse = {
-    seenCtx = ctx
+    seenCtx.complete(ctx)
     Thread.sleep(400)
     inner.Unary(ctx, req)
   }
@@ -47,10 +48,11 @@ def testDeadline(): Unit = {
     case e: StatusException => check(e.code == Wire.CODE_DEADLINE_EXCEEDED, s"code ${e.code}")
   }
   check(System.nanoTime() - start < Duration.ofMillis(350).toNanos, "deadline fast")
-  check(slow.seenCtx != null, "handler ran")
-  check(slow.seenCtx.metadata.contains("grpc-timeout"), "grpc-timeout metadata")
-  check(slow.seenCtx.deadlineNanos >= 0, "ctx deadline")
-  check(slow.seenCtx.timeRemaining() != null, "ctx remaining")
+  // The client timer and server dispatch run on independent threads.
+  val ctx = slow.seenCtx.get(2, TimeUnit.SECONDS)
+  check(ctx.metadata.contains("grpc-timeout"), "grpc-timeout metadata")
+  check(ctx.deadlineNanos >= 0, "ctx deadline")
+  check(ctx.timeRemaining() != null, "ctx remaining")
 
   val stream = client.ServerStream(EchoRequest("tick", 5), null, Duration.ofMillis(150))
   check(stream.recv().index == 0, "stream first")

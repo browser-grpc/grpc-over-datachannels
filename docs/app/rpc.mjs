@@ -1,18 +1,16 @@
 // Read the compiler's descriptor set directly. The editor's contents are
 // never evaluated as JavaScript, and credentials stay out of downloads.
-import { rpcMethods, httpClient, jsonCodec } from "./assets/connect-web.js";
-import { Channel } from "./assets/runtime/js/channel.js";
-import { connectFrameChannel, createConnectMuxChannel, serveGeneratedService } from "./assets/runtime/js/connectmux.js";
+import { rpcMethods, httpClient } from "./assets/connect-web.js";
+import { inputStream as upload, dataClient, hasDataChannel, configureCodec, prepareBackend, serveDefinition } from "./project/core.mjs";
+import { openHttpTransport, SIGNAL_PATH } from "./assets/runtime/js/signaling.js";
 import { memoryDataChannelPair } from "./assets/runtime/js/loopback.js";
 import { createEchoService } from "./gen/echo_grpc_dc.js";
 import { EchoResponse } from "./gen/echo_pb.js";
 
 const el = name => document.getElementById("rpc-" + name);
-const kinds = {unary:"unary", server_streaming:"serverStream", client_streaming:"clientStream", bidi_streaming:"bidi"};
 let methods = new Map(), schema, active, report;
 const mode = () => el("protocol").value;
-const upload = method => ["client_streaming", "bidi_streaming"].includes(method.methodKind);
-
+const local = () => mode().endsWith("local");
 function download(name, body) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([body]));
@@ -63,9 +61,11 @@ export function loadSchema(bytes, source) {
 }
 
 function configure(reset) {
-  el("url-row").hidden = mode() === "local";
-  el("url").required = mode() !== "local";
-  el("url").disabled = mode() === "local";
+  configureCodec(el("codec"),el("codec-info"),mode());
+  el("backend-row").hidden = el("backend").disabled = !hasDataChannel(mode());
+  el("url-row").hidden = local();
+  el("url").required = !local();
+  el("url").disabled = local();
   el("ice-row").hidden = !mode().endsWith("-dc");
   const path = el("method").value;
   const method = methods.get(path);
@@ -84,17 +84,17 @@ function configure(reset) {
     el("body").value = JSON.stringify(echo ? sample : many ? [{}] : {}, null, 2);
   }
   let hint = "";
-  if (!echo && mode() === "local") hint = "Choose a service transport to call your own schema.";
+  if (!echo && local()) hint = "Choose a service transport to call your own schema.";
   if (many && mode() === "grpc-web") hint = "Choose Connect or WebRTC for request streaming.";
   el("status").textContent = hint;
   el("run").disabled = !!hint || !!active;
 }
-el("protocol").onchange = () => configure(false);
+el("protocol").onchange = el("codec").onchange = () => configure(false);
 el("method").onchange = () => configure(true);
 
-function loopback() {
+function loopback(app) {
   const [a,b] = memoryDataChannelPair();
-  serveGeneratedService(connectFrameChannel(b), createEchoService({
+  serveDefinition(app,b,createEchoService({
     async unary(req,ctx) {
       if (req.delayMs > 0) await new Promise(r => setTimeout(r, Math.min(30000,req.delayMs)));
       if (req.message === "fail") throw Object.assign(Error("asked to fail"),{code:3});
@@ -115,46 +115,6 @@ function loopback() {
     },
   }));
   return a;
-}
-
-async function connectPeer(pc,base,signal) {
-  const dc = pc.createDataChannel(mode() === "grpc-dc" ? "grpc" : "connect");
-  const wait = (target,event,ready) => new Promise((resolve,reject) => {
-    signal.throwIfAborted();
-    if (ready()) return resolve();
-    const check = () => {
-      if (ready()) {
-        target.removeEventListener(event,check);
-        resolve();
-      }
-    };
-    target.addEventListener(event,check,{signal});
-    signal.addEventListener("abort",()=>reject(signal.reason),{once:true});
-  });
-  await pc.setLocalDescription();
-  await wait(pc,"icegatheringstatechange",()=>pc.iceGatheringState === "complete");
-  const res = await fetch(base + "/grpc-dc/signal", {
-    method:"POST", body:JSON.stringify(pc.localDescription), signal, redirect:"error",
-    headers:{"content-type":"application/json"},
-  });
-  if (!res.ok) throw Error("Signaling returned HTTP " + res.status);
-  await pc.setRemoteDescription(await res.json());
-  await wait(dc,"open",()=>dc.readyState === "open");
-  return dc;
-}
-
-function dataClient(dc, method) {
-  const client = mode() === "grpc-dc" ? new Channel(dc) : createConnectMuxChannel(connectFrameChannel(dc));
-  return async function* (path, requests, opts) {
-    const rpc = kinds[method.methodKind];
-    const value = await client[rpc](path, upload(method) ? requests : requests[0],
-      jsonCodec(method.input),jsonCodec(method.output), {
-        signal:opts.signal,timeout:opts.timeoutMs,metadata:opts.headers,
-        onHeaders:opts.onHeader,onTrailers:opts.onTrailer,
-      });
-    if (rpc === "serverStream" || rpc === "bidi") yield* value;
-    else yield value;
-  };
 }
 
 function traceId(size) {
@@ -187,8 +147,10 @@ el("form").onsubmit = async event => {
   el("stop").disabled = false;
   el("output").replaceChildren();
   el("status").textContent = "Connecting…";
-  report = {path,protocol:mode(),calls:[]};
-  let pc,dc,timer;
+  const backend = el("backend").disabled ? "js" : el("backend").value;
+  const codec = el("codec").value;
+  report = {path,protocol:mode(),backend,codec,calls:[]};
+  let link,dc,timer,app;
   const deadline = () => {
     clearTimeout(timer);
     timer = setTimeout(()=>controller.abort(new DOMException("Deadline exceeded","TimeoutError")),timeoutMs);
@@ -202,7 +164,7 @@ el("form").onsubmit = async event => {
         Object.values(metadata).some(v=>typeof v !== "string")) throw Error("Use a JSON object of string headers.");
     const headers = Object.fromEntries(new Headers(metadata));
     let base;
-    if (mode() !== "local") {
+    if (!local()) {
       const url = new URL(el("url").value);
       if (url.username || url.password || url.search || url.hash ||
           !(url.protocol === "https:" || url.protocol === "http:" && ["localhost","127.0.0.1","[::1]"].includes(url.hostname))) {
@@ -211,12 +173,18 @@ el("form").onsubmit = async event => {
       base = url.href.replace(/\/+$/,"");
     }
     deadline();
-    if (mode() === "local") dc = loopback();
+    app={config:{transport:mode()==="local"?"connect-local":mode(),backend,codec},methods,bytes:schema};
+    await prepareBackend(app);
+    controller.signal.throwIfAborted();
+    if (local()) dc = loopback(app);
     else if (mode().endsWith("-dc")) {
-      pc = new RTCPeerConnection({iceServers: JSON.parse(el("ice").value)});
-      dc = await connectPeer(pc,base,controller.signal);
+      link = await openHttpTransport(base + SIGNAL_PATH,{
+        iceServers:JSON.parse(el("ice").value), label:mode()==="grpc-dc"?"grpc":"connect",
+        signal:controller.signal, connectTimeoutMs:timeoutMs,
+      });
+      dc = link.dataChannel;
     }
-    const call = dc ? dataClient(dc,method) : httpClient(methods,base,mode());
+    const call = dc ? dataClient(app,dc) : httpClient(methods,base,mode(),app.dcs1);
     for (let i=0;i<count;i++) {
       deadline();
       controller.signal.throwIfAborted();
@@ -247,8 +215,9 @@ el("form").onsubmit = async event => {
     report.errorCode=cause.code || cause.name;
   } finally {
     clearTimeout(timer);
-    dc?.close();
-    pc?.close();
+    if (link) link.closeSignaling();
+    else dc?.close();
+    app?.dcs1?.free();
     active=null;
     el("options").disabled = false;
     const message = el("status").textContent;

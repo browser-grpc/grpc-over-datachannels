@@ -344,7 +344,7 @@ private func _append64(_ out: inout [UInt8], _ v: UInt64) {
 
 private func _encodeValue(_ out: inout [UInt8], _ f: SField, _ v: SValue, _ fm: SFile) throws {
     let wire = _wireType(f.type)
-    _encodeVarint(&out, UInt64((f.number << 3) | wire))
+    _encodeVarint(&out, (UInt64(f.number) << 3) | UInt64(wire))
     switch wire {
     case 0:
         switch f.type {
@@ -404,7 +404,9 @@ private func _fingerprint(_ fullName: String) -> UInt64 {
 }
 
 private func _isFixed32(_ f: SField) -> Bool { f.type == T_FLOAT || f.type == T_FIXED32 || f.type == T_SFIXED32 }
-private func _slotSize(_ f: SField) -> Int { _isFixed32(f) ? 4 : 8 }
+private func _scalarSize(_ f: SField) -> Int { _isFixed32(f) ? 4 : 8 }
+
+private func _slotSize(_ f: SField) -> Int { f.repeated ? 8 : _scalarSize(f) }
 
 private func _bytesOf(_ f: SField, _ v: SValue) throws -> [UInt8] {
     switch v {
@@ -610,7 +612,7 @@ private func _encodeStruct(_ model: SMsg, _ msg: SGeneric, _ fm: SFile) throws -
                     }
                     for v in values { try _writeValue(&buf, vp, f, v, fm); vp += try _valueSize(f, v, fm) }
                 } else {
-                    for v in values { _writeScalar(&buf, vp, f, v); vp += _slotSize(f) }
+                    for v in values { _writeScalar(&buf, vp, f, v); vp += _scalarSize(f) }
                 }
             }
         } else if f.type == T_STRING || f.type == T_BYTES || f.type == T_MESSAGE {
@@ -699,8 +701,8 @@ private func _decodeStruct(_ model: SMsg, _ data: [UInt8], _ fm: SFile) throws -
                     vend = Swift.max(vend, eo + el)
                 }
             } else {
-                for j in 0..<n { msg.add(f.number, try _readScalar(data, base + j * _slotSize(f), f)) }
-                vend = Swift.max(vend, base + n * _slotSize(f))
+                for j in 0..<n { msg.add(f.number, try _readScalar(data, base + j * _scalarSize(f), f)) }
+                vend = Swift.max(vend, base + n * _scalarSize(f))
             }
         } else if f.type == T_STRING || f.type == T_BYTES || f.type == T_MESSAGE {
             let base = Int(try _u32(data, off)); let len = Int(try _u32(data, off + 4))

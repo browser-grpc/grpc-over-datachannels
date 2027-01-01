@@ -5,6 +5,9 @@ import { FileDescriptorSetSchema } from "@bufbuild/protobuf/wkt";
 import { createClient } from "@connectrpc/connect";
 import { createConnectTransport, createGrpcWebTransport } from "@connectrpc/connect-web";
 import { ConnectMuxServer, MuxConnectError, connectFrameChannel } from "../js/src/connectmux.js";
+import { dcs1Call } from "./dcs1-web.mjs";
+import { rpcKinds } from "../js/src/rpc_kinds.js";
+export { rpcKinds };
 import { memoryDataChannelPair } from "../js/src/loopback.js";
 
 export function rpcMethods(descriptorSet) {
@@ -17,13 +20,21 @@ export function rpcMethods(descriptorSet) {
   return methods;
 }
 
-export function httpClient(methods, baseUrl, protocol = "connect") {
+export function httpClient(methods, baseUrl, protocol = "connect", schema) {
+  if (schema && protocol !== "connect") throw new MuxConnectError("DCS1 requires Connect HTTP",12);
   const grpcWeb = protocol === "grpc-web";
   const transport = (grpcWeb ? createGrpcWebTransport : createConnectTransport)({baseUrl, useBinaryFormat:true});
   return async function* call(path, input, options = {}, json = false) {
     const method = methods.get(path);
     if (!method) throw new MuxConnectError("unknown method " + path, 12);
-    const streamIn = ["client_streaming","bidi_streaming"].includes(method.methodKind);
+    if (schema) {
+      const encode = json ? value => toBinary(method.input,fromJson(method.input,value)) : undefined;
+      for await (const data of dcs1Call(schema,method,path,baseUrl,input,options,encode)) {
+        yield json ? toJson(method.output,fromBinary(method.output,data)) : data;
+      }
+      return;
+    }
+    const streamIn = rpcKinds[method.methodKind].input;
     if (grpcWeb && streamIn) throw new MuxConnectError("gRPC-Web cannot stream requests", 12);
     async function* requests() {
       for await (const value of input) yield (json ? fromJson : fromBinary)(method.input, value);
@@ -37,15 +48,15 @@ export function httpClient(methods, baseUrl, protocol = "connect") {
     }
     const result = createClient(method.parent, transport)[method.localName](arg, options);
     const encode = value => (json ? toJson : toBinary)(method.output, value);
-    if (method.methodKind === "unary" || method.methodKind === "client_streaming") yield encode(await result);
+    if (!rpcKinds[method.methodKind].output) yield encode(await result);
     else for await (const value of result) yield encode(value);
   };
 }
 
 // Expose the same ordered message API as a Connect DataChannel so the
 // generated JS client and every worker can independently choose HTTP.
-export function httpDataChannel(descriptorSet, baseUrl, protocol) {
-  const invoke = httpClient(rpcMethods(descriptorSet), baseUrl, protocol);
+export function httpDataChannel(descriptorSet, baseUrl, protocol, schema) {
+  const invoke = httpClient(rpcMethods(descriptorSet), baseUrl, protocol, schema);
   const [client, server] = memoryDataChannelPair();
   const metadata = headers => Object.fromEntries([...headers].map(([k,v]) => [k,[v]]));
   new ConnectMuxServer(connectFrameChannel(server), ({path, input, signal, metadata: pairs, setHeaders, setTrailers}) => {

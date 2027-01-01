@@ -3,7 +3,7 @@ import shapes.*;
 public class StructDriver {
     static String hex(byte[] b) {
         StringBuilder sb = new StringBuilder();
-        for (byte x : b) sb.append(String.format("%02x", x));
+        for (byte x : b) sb.append(Character.forDigit((x & 255) >>> 4, 16)).append(Character.forDigit(x & 15, 16));
         return sb.toString();
     }
 
@@ -13,7 +13,34 @@ public class StructDriver {
         return b;
     }
 
-    public static void main(String[] args) {
+    private static <M extends grpcdc.Marshaler & grpcdc.Unmarshaler>
+    void checkProtobuf(String rows, java.util.function.Supplier<M> create) throws Exception {
+        for (String line : rows.split("\n")) {
+            String[] test = line.split(" ");
+            M message = create.get();
+            byte[] bytes = unhex(test[0]);
+            try {
+                message.unmarshalDc(bytes);
+            } catch (IllegalArgumentException malformed) {
+                if (test[1].equals("-")) continue;
+                throw malformed;
+            }
+            if (test[1].equals("-") || !java.util.Arrays.equals(message.marshalDc(), unhex(test[1])))
+                throw new AssertionError("protobuf round trip failed for " + bytes.length + " bytes");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        if ("1".equals(System.getenv("GRPC_DC_CORPUS_LINKED"))) grpcdc.RustControl.install();
+        for (int i = 2; i < args.length; ++i) {
+            args[i] = String.join("\n", java.nio.file.Files.readAllLines(java.nio.file.Path.of(args[i])));
+        }
+        check(args);
+    }
+
+    static void check(String[] args) throws Exception {
+        checkProtobuf(args[2], Inner::new);
+        checkProtobuf(args[3], WireSample::new);
         Outer m = new Outer();
         m.inner = new Inner(); m.inner.v = "x"; m.inner.n = -3;
         m.hue = Hue.RED;
@@ -32,12 +59,13 @@ public class StructDriver {
         m.byId.put(7, "seven"); m.byId.put(2, "two");
         m.score = 3.5; m.ratio = 0.25f; m.flag = true; m.stamp = 123456789L; m.delta = -77;
         byte[] bytes = OuterStruct.marshal(m);
-        System.out.println("MARSHAL " + hex(bytes));
+        if (!java.util.Arrays.equals(bytes, unhex(args[0]))) {
+            throw new AssertionError("MARSHAL_MISMATCH " + hex(bytes));
+        }
         Outer back = OuterStruct.unmarshal(unhex(args[0]));
         if (!back.byName.get("a").v.equals("first") || back.score != 3.5 || back.delta != -77
                 || !back.s.equals("picked") || !back.byId.get(7).equals("seven")) {
-            System.out.println("DECODE_MISMATCH");
-            return;
+            throw new AssertionError("DECODE_MISMATCH");
         }
         System.out.println("DECODE_OK");
         // Proto2 shape (msgs2.proto / golden2).
@@ -49,7 +77,7 @@ public class StructDriver {
         byte[] got2 = P2Struct.marshal(p2);
         if (!java.util.Arrays.equals(got2, golden2)) {
             System.out.println("P2_MARSHAL_MISMATCH\n got " + hex(got2) + "\nwant " + args[1]);
-            System.exit(1);
+            throw new AssertionError("proto2 struct mismatch");
         }
         // Decode into a zero-value message: P2Struct.unmarshal applies
         // proto2 defaults for absent fields, so restore zero values for
@@ -66,7 +94,7 @@ public class StructDriver {
         if ((presence & (1 << 5)) == 0) back2.nums = new java.util.ArrayList<>();
         if (!java.util.Arrays.equals(P2Struct.marshal(back2), golden2)) {
             System.out.println("P2_ROUNDTRIP_MISMATCH");
-            System.exit(1);
+            throw new AssertionError("proto2 struct mismatch");
         }
         System.out.println("P2_DECODE_OK");
     }

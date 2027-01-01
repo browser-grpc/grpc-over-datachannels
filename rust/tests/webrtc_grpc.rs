@@ -7,9 +7,6 @@
 #[path = "../gen/echo_pb.rs"]
 mod pb;
 
-#[path = "../examples/echo_demo/pb_message_impl.rs"]
-mod pb_message_impl;
-
 #[path = "../gen/echo_grpc_dc.rs"]
 mod stub;
 
@@ -18,58 +15,15 @@ use dc_webrtc::endpoint::EndpointEvent;
 use dc_webrtc::peer::{Peer, PeerConfig};
 use futures_util::StreamExt;
 use grpc_dc::webrtc_transport::WebRtcDc;
-use grpc_dc::{CallCtx, Channel, RequestStream, ResponseStream, Server, Status};
+use grpc_dc::{Channel, Server};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
-use stub::{echo_service, Echo, EchoClient};
+use stub::{echo_service, EchoClient};
 
-struct EchoService;
-
-#[grpc_dc::async_trait]
-impl Echo for EchoService {
-    async fn unary(&self, req: pb::EchoRequest, _ctx: CallCtx) -> Result<pb::EchoResponse, Status> {
-        Ok(pb::EchoResponse { message: format!("echo: {}", req.message), index: 0 , ..Default::default() })
-    }
-    async fn server_stream(
-        &self,
-        req: pb::EchoRequest,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        let responses = (0..req.count.max(0))
-            .map(move |i| Ok(pb::EchoResponse { message: req.message.clone(), index: i , ..Default::default() }));
-        Ok(Box::pin(futures_util::stream::iter(responses)))
-    }
-    async fn client_stream(
-        &self,
-        mut reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<pb::EchoResponse, Status> {
-        let mut parts = Vec::new();
-        while let Some(req) = reqs.next().await {
-            parts.push(req?.message);
-        }
-        Ok(pb::EchoResponse { message: parts.join("+"), index: parts.len() as i32 , ..Default::default() })
-    }
-    async fn bidi(
-        &self,
-        reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        let stream = futures_util::stream::unfold((reqs, 0i32), |(mut reqs, mut i)| async move {
-            match reqs.next().await {
-                Some(Ok(req)) => {
-                    let r = pb::EchoResponse { message: req.message, index: i , ..Default::default() };
-                    i += 1;
-                    Some((Ok(r), (reqs, i)))
-                }
-                Some(Err(e)) => Some((Err(e), (reqs, i))),
-                None => None,
-            }
-        });
-        Ok(Box::pin(stream))
-    }
-}
+#[path = "../examples/echo_demo/service.rs"]
+pub mod service;
+use service::EchoService;
 
 fn loopback_peer() -> Peer {
     Peer::new(PeerConfig {
@@ -122,7 +76,7 @@ async fn grpc_over_own_webrtc_stack() {
         Arc::new(WebRtcDc::new(answerer_ep.clone(), server_channel));
     tokio::spawn(Server::serve(
         server_transport,
-        vec![echo_service(Arc::new(EchoService))],
+        vec![echo_service(Arc::new(EchoService::Plain))],
     ));
 
     let client_transport: Arc<dyn grpc_dc::DcTransport> =

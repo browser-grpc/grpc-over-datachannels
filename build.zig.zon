@@ -1,6 +1,6 @@
 .{
     .name = .grpc_dc,
-    .version = "0.59.0",
+    .version = "0.60.0",
     .fingerprint = 0xf71c4e31e7d21092,
     .minimum_zig_version = "0.15.1",
     .dependencies = .{},
@@ -10,6 +10,7 @@
         "zig/grpcdc",
         "zig/examples/kafka_grpc_dc.zig",
         "zig/examples/kafka_messages.zig",
+        "zig/examples/grpc_dc_protobuf.zig",
         "zig/examples/events_grpc_dc.zig",
         "zig/examples/events_messages.zig",
         "LICENSE",

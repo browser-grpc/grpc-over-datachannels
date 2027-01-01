@@ -81,17 +81,17 @@ class Endpoint(private val transport: Transport, creator: Boolean) {
     /** Monotonic deadline (System.nanoTime), or -1 when unbounded. */
     val deadlineNanos: Long = {
       val parsed = Codec.parseTimeout(metadata.getOrElse("grpc-timeout", null))
-      if (parsed == null) -1L else System.nanoTime() + parsed.toNanos
+      if (parsed == null) -1L else Codec.deadlineNanos(parsed)
     }
 
     /** Time left before the deadline, or null when unbounded. */
     def timeRemaining(): java.time.Duration = {
-      if (deadlineNanos < 0) null
+      if (deadlineNanos == -1L) null
       else java.time.Duration.ofNanos(math.max(0L, deadlineNanos - System.nanoTime()))
     }
 
     def deadlineExceeded(): Boolean = {
-      deadlineNanos >= 0 && System.nanoTime() - deadlineNanos >= 0
+      deadlineNanos != -1L && System.nanoTime() - deadlineNanos >= 0
     }
   }
 

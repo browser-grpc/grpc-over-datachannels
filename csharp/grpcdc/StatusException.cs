@@ -56,6 +56,21 @@ public static class Tracing
     /// <summary>Parsed traceparent parent.</summary>
     public sealed record Parent(string TraceId, string SpanId, bool Sampled);
 
+    internal interface IControl
+    {
+        string Encode(long milliseconds);
+        TimeSpan? Parse(string text);
+        int Sampled(string value);
+        long WriteFrame(int kind, uint id, int count, byte[] header);
+        long ReadFrame(byte[] packet);
+        byte[] WriteJson(int kind, int tag, string text, IDictionary<string, string> metadata);
+        (int Tag, string Text, Dictionary<string, string> Metadata) ReadJson(int kind, byte[] data);
+        int PbWrite(long value, byte[] output);
+        int PbScan(byte[] data, int pos, int wire, byte[] output);
+    }
+
+    internal static volatile IControl Control;
+
     private static volatile ITracer _tracer;
 
     public static void SetTracer(ITracer tracer) => _tracer = tracer;
@@ -98,6 +113,12 @@ public static class Tracing
         if (value == null)
         {
             return null;
+        }
+        var core = Control;
+        if (core != null)
+        {
+            int sampled = core.Sampled(value);
+            return sampled < 0 ? null : new Parent(value.Substring(3, 32), value.Substring(36, 16), sampled != 0);
         }
         string[] parts = value.Split(new[] { '-' }, 5);
         if (parts.Length < 4 || (parts[0] == "00" && parts.Length != 4)

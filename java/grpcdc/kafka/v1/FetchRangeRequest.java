@@ -20,8 +20,7 @@ public final class FetchRangeRequest implements grpcdc.Marshaler, grpcdc.Unmarsh
         pbW.stringField(1, topology);
         pbW.stringField(2, prefix);
         if (limit != 0) { pbW.tag(3, 0); pbW.varint(limit); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -30,21 +29,20 @@ public final class FetchRangeRequest implements grpcdc.Marshaler, grpcdc.Unmarsh
         topology = "";
         prefix = "";
         limit = 0;
-        Kafka_streamsPb.Reader pbR = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streamsPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     topology = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     prefix = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     limit = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = Kafka_streamsPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

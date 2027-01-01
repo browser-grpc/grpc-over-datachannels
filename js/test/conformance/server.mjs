@@ -6,7 +6,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { ConnectError, createClient } from "@connectrpc/connect";
 import { connectNodeAdapter } from "@connectrpc/connect-node";
 import { createConnectMuxTransport, serveGeneratedService } from "../../src/connectmux.js";
-import { generated, messages, Any, service, requests, reply } from "./runner.mjs";
+import { checkedFrames, muxOptions, generated, messages, Any, service, requests, reply } from "./runner.mjs";
 import { conformanceHandlers } from "./handlers.mjs";
 
 function inProcess() {
@@ -18,7 +18,7 @@ function inProcess() {
     };
   }
   const definition = generated.createConformanceServiceService(conformanceHandlers(messages, Any));
-  serveGeneratedService(side(a, b), definition);
+  serveGeneratedService(side(a, b), definition, muxOptions);
   return side(b, a);
 }
 
@@ -26,7 +26,7 @@ function routes(router, frames) {
   const client = createClient(service, createConnectMuxTransport(frames, {
     serialize: (type, value) => toBinary(type, create(type, value)),
     deserialize: fromBinary,
-  }));
+  }, muxOptions));
   const handlers = {};
   for (const method of service.methods) {
     const call = (input, ctx) => client[method.localName](input, {
@@ -59,7 +59,7 @@ for await (const req of requests("Server")) {
   const session = process.env.CONNECT_BROWSER
     ? await (await import("../../../browser-test/connect-conformance.mjs")).browserPeer("server")
     : undefined;
-  const frames = session?.frames ?? inProcess();
+  const frames = checkedFrames(session?.frames ?? inProcess());
   const server = createServer(connectNodeAdapter({routes: router => routes(router, frames)}));
   process.once("SIGTERM", async () => {
     server.close();

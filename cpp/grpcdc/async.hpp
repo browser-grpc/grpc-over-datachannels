@@ -26,12 +26,37 @@
 
 namespace grpcdc {
 
+namespace detail {
+
+// The coroutine promise must declare exactly one of return_void and
+// return_value. Keep that distinction out of task ownership and scheduling.
+template <typename T>
+using ResultSlot = std::conditional_t<std::is_void_v<T>, std::monostate,
+                                      std::optional<T>>;
+
+template <typename T>
+struct TaskResult {
+  ResultSlot<T> value;
+  template <typename U>
+  void return_value(U&& v) {
+    // co_return std::nullopt must disengage the inner optional only.
+    value.emplace(std::forward<U>(v));
+  }
+};
+
+template <>
+struct TaskResult<void> {
+  void return_void() noexcept {}
+};
+
+}  // namespace detail
+
 /// Minimal lazy coroutine task (symmetric transfer).
 template <typename T>
 class Task {
  public:
-  struct promise_type {
-    std::optional<T> value;
+  struct promise_type : detail::TaskResult<T> {
+    promise_type() = default;
     std::exception_ptr error;
     std::coroutine_handle<> continuation;
 
@@ -49,13 +74,6 @@ class Task {
       void await_resume() noexcept {}
     };
     FinalAwaiter final_suspend() noexcept { return {}; }
-    template <typename U>
-    void return_value(U&& v) {
-      // emplace, not assignment: co_return std::nullopt for a
-      // Task<std::optional<T>> must store a disengaged *inner*
-      // optional, not disengage the promise's own storage.
-      value.emplace(std::forward<U>(v));
-    }
     void unhandled_exception() { error = std::current_exception(); }
   };
 
@@ -85,67 +103,7 @@ class Task {
     T await_resume() {
       auto& p = h.promise();
       if (p.error) std::rethrow_exception(p.error);
-      return std::move(*p.value);
-    }
-  };
-  Awaiter operator co_await() && { return Awaiter{handle_}; }
-
- private:
-  Handle handle_;
-};
-
-/// Void specialization of Task.
-template <>
-class Task<void> {
- public:
-  struct promise_type {
-    std::exception_ptr error;
-    std::coroutine_handle<> continuation;
-
-    Task get_return_object() {
-      return Task{std::coroutine_handle<promise_type>::from_promise(*this)};
-    }
-    std::suspend_always initial_suspend() noexcept { return {}; }
-    struct FinalAwaiter {
-      bool await_ready() noexcept { return false; }
-      std::coroutine_handle<> await_suspend(
-          std::coroutine_handle<promise_type> h) noexcept {
-        auto cont = h.promise().continuation;
-        return cont ? cont : std::noop_coroutine();
-      }
-      void await_resume() noexcept {}
-    };
-    FinalAwaiter final_suspend() noexcept { return {}; }
-    void return_void() noexcept {}
-    void unhandled_exception() { error = std::current_exception(); }
-  };
-
-  using Handle = std::coroutine_handle<promise_type>;
-  explicit Task(Handle h) : handle_(h) {}
-  Task(Task&& other) noexcept : handle_(std::exchange(other.handle_, {})) {}
-  Task& operator=(Task&& other) noexcept {
-    if (this != &other) {
-      if (handle_) handle_.destroy();
-      handle_ = std::exchange(other.handle_, {});
-    }
-    return *this;
-  }
-  Task(const Task&) = delete;
-  Task& operator=(const Task&) = delete;
-  ~Task() {
-    if (handle_) handle_.destroy();
-  }
-
-  struct Awaiter {
-    Handle h;
-    bool await_ready() const noexcept { return !h || h.done(); }
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<> cont) {
-      h.promise().continuation = cont;
-      return h;
-    }
-    void await_resume() {
-      auto& p = h.promise();
-      if (p.error) std::rethrow_exception(p.error);
+      if constexpr (!std::is_void_v<T>) return std::move(*p.value);
     }
   };
   Awaiter operator co_await() && { return Awaiter{handle_}; }
@@ -161,10 +119,9 @@ struct SyncEvent {
   std::condition_variable cv;
   bool done = false;
   void Set() {
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      done = true;
-    }
+    // The waiting thread owns this object. Keep it alive through notify.
+    std::lock_guard<std::mutex> lock(mu);
+    done = true;
     cv.notify_all();
   }
   void Wait() {
@@ -184,20 +141,14 @@ struct SyncWaitTask {
 };
 
 template <typename T>
-SyncWaitTask RunSync(Task<T> task, std::optional<T>* out,
+SyncWaitTask RunSync(Task<T> task, ResultSlot<T>* out,
                      std::exception_ptr* error, SyncEvent* event) {
   try {
-    *out = co_await std::move(task);
-  } catch (...) {
-    *error = std::current_exception();
-  }
-  event->Set();
-}
-
-inline SyncWaitTask RunSyncVoid(Task<void> task, std::exception_ptr* error,
-                                SyncEvent* event) {
-  try {
-    co_await std::move(task);
+    if constexpr (std::is_void_v<T>) {
+      co_await std::move(task);
+    } else {
+      out->emplace(co_await std::move(task));
+    }
   } catch (...) {
     *error = std::current_exception();
   }
@@ -209,8 +160,7 @@ template <typename F>
 struct OffloadAwaiter {
   using R = std::invoke_result_t<F>;
   F fn;
-  std::conditional_t<std::is_void_v<R>, std::monostate, std::optional<R>>
-      value{};
+  ResultSlot<R> value{};
   std::exception_ptr error;
 
   bool await_ready() const noexcept { return false; }
@@ -220,7 +170,7 @@ struct OffloadAwaiter {
         if constexpr (std::is_void_v<R>) {
           fn();
         } else {
-          value = fn();
+          value.emplace(fn());
         }
       } catch (...) {
         error = std::current_exception();
@@ -247,21 +197,17 @@ detail::OffloadAwaiter<std::decay_t<F>> Offload(F&& fn) {
 /// Drive a Task to completion from blocking code.
 template <typename T>
 T SyncWait(Task<T>&& task) {
-  std::optional<T> out;
+  detail::ResultSlot<T> out;
   std::exception_ptr error;
   detail::SyncEvent event;
   detail::RunSync(std::move(task), &out, &error, &event);
   event.Wait();
   if (error) std::rethrow_exception(error);
-  return std::move(*out);
+  if constexpr (!std::is_void_v<T>) return std::move(*out);
 }
 
 inline void SyncWait(Task<void>&& task) {
-  std::exception_ptr error;
-  detail::SyncEvent event;
-  detail::RunSyncVoid(std::move(task), &error, &event);
-  event.Wait();
-  if (error) std::rethrow_exception(error);
+  SyncWait<void>(std::move(task));
 }
 
 /// Coroutine receiving stream over one call.

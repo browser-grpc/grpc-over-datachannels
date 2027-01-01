@@ -3,19 +3,17 @@ package grpcdc
 import java.nio.charset.StandardCharsets
 import scala.collection.mutable
 
-/** Scala.js implementation of the struct codec: a pure,
-  * descriptor-driven DCS1 transcoder over a minimal internal
-  * dynamic model (the JNI-backed StructDc used on the JVM is
-  * unavailable on JS). Byte-identical to the shared Rust
-  * implementation (conformance/struct). Replaces the former
-  * throwing stub, so struct calls work in Scala.js builds.
-  */
+/** Pure Scala by default. RustWire.install can select the shared
+  * descriptor-driven Wasm implementation before the first call. */
 object StructDc {
+  private[grpcdc] var transcode: (Array[Byte], String, Array[Byte], Boolean) => Array[Byte] =
+    StructdcPure.transcode _
+
   def encode(descriptor: Array[Byte], typeName: String, pb: Array[Byte]): Array[Byte] =
-    StructdcPure.transcode(descriptor, typeName, pb, encode = true)
+    transcode(descriptor, typeName, pb, true)
 
   def decode(descriptor: Array[Byte], typeName: String, data: Array[Byte]): Array[Byte] =
-    StructdcPure.transcode(descriptor, typeName, data, encode = false)
+    transcode(descriptor, typeName, data, false)
 }
 
 private object StructdcPure {
@@ -413,7 +411,9 @@ private object StructdcPure {
   private def isFixed32(f: FieldM): Boolean =
     f.ftype == T_FLOAT || f.ftype == T_FIXED32 || f.ftype == T_SFIXED32
 
-  private def slotSize(f: FieldM): Int = if (isFixed32(f)) 4 else 8
+  private def scalarSize(f: FieldM): Int = if (isFixed32(f)) 4 else 8
+
+  private def slotSize(f: FieldM): Int = if (f.repeated) 8 else scalarSize(f)
 
   private def s32(v: Long): Long = {
     val x = v & 0xffffffffL
@@ -575,7 +575,7 @@ private object StructdcPure {
             }
             for (v <- values) { writeValue(buf, vp, f, v, fm); vp += valueSize(f, v, fm) }
           } else {
-            for (v <- values) { writeScalar(buf, vp, f, v); vp += slotSize(f) }
+            for (v <- values) { writeScalar(buf, vp, f, v); vp += scalarSize(f) }
           }
         }
       } else if (f.ftype == T_STRING || f.ftype == T_BYTES || f.ftype == T_MESSAGE) {
@@ -665,8 +665,8 @@ private object StructdcPure {
             }
           } else {
             var j = 0
-            while (j < n) { msg.add(f.number, readScalar(data, base + j * slotSize(f), f)); j += 1 }
-            vend = math.max(vend, base + n * slotSize(f))
+            while (j < n) { msg.add(f.number, readScalar(data, base + j * scalarSize(f), f)); j += 1 }
+            vend = math.max(vend, base + n * scalarSize(f))
           }
         } else if (f.ftype == T_STRING || f.ftype == T_BYTES || f.ftype == T_MESSAGE) {
           val base = u32(data, off).toInt; val len = u32(data, off + 4).toInt

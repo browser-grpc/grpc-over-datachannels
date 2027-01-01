@@ -13,7 +13,9 @@
 // certificate). host must be an IP literal: candidate lines
 // carry addresses, not names.
 
+import { Reader, putBytesField, putVarintField } from "./grpc-dc-protobuf.js";
 import { Channel } from "./channel.js";
+import { readSetupJson, withinSetup, waitForReady } from "./setup.js";
 
 /**
  * The endpoint's SDP offer, synthesized from a rendezvous
@@ -80,39 +82,18 @@ function b64urlDecode(text) {
   return out;
 }
 
-function pushVarint(out, value) {
-  let v = BigInt(value);
-  for (;;) {
-    const b = Number(v & 0x7fn);
-    v >>= 7n;
-    if (v === 0n) { out.push(b); return; }
-    out.push(b | 0x80);
-  }
-}
-
-function pushLenField(out, field, bytes) {
-  pushVarint(out, (field << 3) | 2);
-  pushVarint(out, bytes.length);
-  for (const b of bytes) out.push(b);
-}
-
-function pushVarintField(out, field, value) {
-  pushVarint(out, (field << 3) | 0);
-  pushVarint(out, value);
-}
-
 /** Serialize rendezvous claims to protobuf wire bytes. */
 export function encodeRendezvousClaims(claims) {
   const enc = new TextEncoder();
   const out = [];
-  if (claims.sub) pushLenField(out, 1, enc.encode(claims.sub));
-  if (claims.iss) pushLenField(out, 2, enc.encode(claims.iss));
-  if (claims.aud) pushLenField(out, 3, enc.encode(claims.aud));
-  if (claims.exp) pushVarintField(out, 4, claims.exp);
-  if (claims.nbf) pushVarintField(out, 5, claims.nbf);
-  if (claims.iat) pushVarintField(out, 6, claims.iat);
-  for (const scope of claims.scopes ?? []) pushLenField(out, 7, enc.encode(scope));
-  if (claims.jti) pushLenField(out, 8, enc.encode(claims.jti));
+  if (claims.sub) putBytesField(out, 1, enc.encode(claims.sub));
+  if (claims.iss) putBytesField(out, 2, enc.encode(claims.iss));
+  if (claims.aud) putBytesField(out, 3, enc.encode(claims.aud));
+  if (claims.exp) putVarintField(out, 4, claims.exp);
+  if (claims.nbf) putVarintField(out, 5, claims.nbf);
+  if (claims.iat) putVarintField(out, 6, claims.iat);
+  for (const scope of claims.scopes ?? []) putBytesField(out, 7, enc.encode(scope));
+  if (claims.jti) putBytesField(out, 8, enc.encode(claims.jti));
   return new Uint8Array(out);
 }
 
@@ -120,33 +101,16 @@ export function encodeRendezvousClaims(claims) {
 export function decodeRendezvousClaims(bytes) {
   const dec = new TextDecoder();
   const claims = { scopes: [] };
-  let pos = 0;
-  const readVarint = () => {
-    let v = 0n;
-    let shift = 0n;
-    for (;;) {
-      if (pos >= bytes.length) throw new Error("truncated varint");
-      const b = bytes[pos++];
-      v |= BigInt(b & 0x7f) << shift;
-      if ((b & 0x80) === 0) return v;
-      shift += 7n;
-    }
-  };
-  while (pos < bytes.length) {
-    const tag = Number(readVarint());
-    const field = tag >> 3;
-    const wire = tag & 7;
+  for (const [field, wire, raw] of new Reader(bytes).fields()) {
     if (wire === 2) {
-      const len = Number(readVarint());
-      const slice = bytes.slice(pos, pos + len);
-      pos += len;
+      const slice = raw;
       if (field === 1) claims.sub = dec.decode(slice);
       else if (field === 2) claims.iss = dec.decode(slice);
       else if (field === 3) claims.aud = dec.decode(slice);
       else if (field === 7) claims.scopes.push(dec.decode(slice));
       else if (field === 8) claims.jti = dec.decode(slice);
     } else if (wire === 0) {
-      const v = Number(readVarint());
+      const v = Number(BigInt.asIntN(64, raw));
       if (field === 4) claims.exp = v;
       else if (field === 5) claims.nbf = v;
       else if (field === 6) claims.iat = v;
@@ -209,13 +173,20 @@ export async function verifyRendezvousToken(secret, token, options = {}) {
  * SPEC-WEBRTC.md). Returns the parsed descriptor object for
  * rendezvousChannel.
  *
- * options: { fetchImpl }
+ * options: { fetchImpl, signal, timeoutMs }
  */
 export async function fetchRendezvousDescriptor(url, options = {}) {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const res = await fetchImpl(url, { headers: { accept: "application/json" } });
-  if (!res.ok) throw new Error(`rendezvous descriptor fetch failed: ${res.status}`);
-  const descriptor = await res.json();
+  const descriptor = await withinSetup({signals:[options.signal],timeoutMs:options.timeoutMs ?? 15000},
+    async ({signal,step}) => {
+      const res = await step(() => fetchImpl(url,{headers:{accept:"application/json"},signal}));
+      if (!res.ok) {
+        void res.body?.cancel?.().catch(()=>{});
+        throw new Error(`rendezvous descriptor fetch failed: ${res.status}`);
+      }
+      return step(() => readSetupJson(res,signal));
+    });
+  if (!descriptor) throw new Error("invalid rendezvous descriptor");
   for (const field of ["host", "port", "iceUfrag", "icePwd", "fingerprint"]) {
     if (descriptor[field] === undefined) {
       throw new Error(`rendezvous descriptor missing ${field}`);
@@ -240,6 +211,8 @@ export async function rendezvousChannel(descriptor, options = {}) {
   if (mode == null) return dialRendezvous(descriptor, options);
   if (!["direct", "auto", "relay"].includes(mode)) throw new TypeError("invalid route mode");
   const start = performance.now();
+  const remaining = () => options.timeoutMs == null ? undefined :
+    Math.max(0,options.timeoutMs - (performance.now() - start));
   const report = (channel, route, reason) => {
     channel.route = { route, reason, setupMs: performance.now() - start };
     return channel;
@@ -249,7 +222,7 @@ export async function rendezvousChannel(descriptor, options = {}) {
     try {
       const direct = await dialRendezvous(descriptor, {
         ...options, iceServers: [], iceTransportPolicy: "all",
-        timeoutMs: mode === "auto" ? directTimeoutMs : options.timeoutMs,
+        timeoutMs: mode === "auto" ? Math.min(directTimeoutMs,remaining() ?? Infinity) : options.timeoutMs,
       });
       return report(direct, "direct", "connected");
     } catch (error) {
@@ -257,11 +230,13 @@ export async function rendezvousChannel(descriptor, options = {}) {
       reason = error.routeFailure;
     }
   }
+  options.signal?.throwIfAborted();
+  if (remaining() === 0) throw Object.assign(Error("rendezvous: setup deadline exceeded"),{routeFailure:"timeout"});
   if (!relay?.iceServers?.length) throw new TypeError("relay requires TURN iceServers");
   const {host, port, iceServers} = relay;
   const alternate = { ...descriptor, host, port, candidates: [{host, port, type: "relay"}] };
   const channel = await dialRendezvous(alternate, {
-    ...options, iceServers, iceTransportPolicy: "relay",
+    ...options, timeoutMs:remaining(), iceServers, iceTransportPolicy: "relay",
   });
   return report(channel, "relay", reason);
 }
@@ -274,64 +249,42 @@ export async function openRendezvousTransport(descriptor, options = {}) {
     iceServers: options.iceServers,
     iceTransportPolicy: options.iceTransportPolicy,
   });
-  // Budget the whole negotiation. An SDP promise can stall before ICE even
-  // starts. A late completion must not resume a canceled route.
   const { signal, timeoutMs = 15000, onCandidate } = options;
-  let dc, timer, stopped = false;
-  const candidate = ({ candidate }) => {
-    if (!stopped && candidate) onCandidate(candidate);
-  };
-  let abort, failed, opened;
+  let dc, failed;
+  const candidate = event => { if (event.candidate) onCandidate(event.candidate); };
   try {
-    if (onCandidate) pc.addEventListener("icecandidate", candidate);
+    if (onCandidate) pc.addEventListener("icecandidate",candidate);
     dc = pc.createDataChannel(options.label ?? "grpc");
-    const interrupted = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Object.assign(
-        new Error("rendezvous: data channel did not open"), { routeFailure: "timeout" })), timeoutMs);
-      abort = () => reject(signal.reason);
-      failed = () => reject(Object.assign(
-        new Error("rendezvous: data channel error"), { routeFailure: "failed" }));
-      signal?.addEventListener("abort", abort, { once: true });
-      dc.addEventListener("error", failed);
-      dc.addEventListener("close", failed);
+    return await withinSetup({
+      signals:[signal], timeoutMs,
+      timeout: () => Object.assign(Error("rendezvous: data channel did not open"),{routeFailure:"timeout"}),
+    },async ({signal,step,stop}) => {
+      failed = () => stop(Object.assign(Error("rendezvous: data channel error"),{routeFailure:"failed"}));
+      dc.addEventListener("error",failed);
+      dc.addEventListener("close",failed);
+      await step(() => pc.setRemoteDescription({type:"offer",sdp:synthesizeRendezvousOffer(descriptor)}));
+      const answer = await step(() => pc.createAnswer());
+      await step(() => pc.setLocalDescription(answer));
+      await step(() => waitForReady(dc,"open",() => dc.readyState==="open",signal));
+      return {peer:pc,dataChannel:dc};
     });
-    const ready = new Promise(resolve => {
-      opened = resolve;
-      dc.addEventListener("open", opened);
-      if (dc.readyState === "open") resolve();
-    });
-    async function negotiate() {
-      signal?.throwIfAborted();
-      await pc.setRemoteDescription({
-        type: "offer",
-        sdp: synthesizeRendezvousOffer(descriptor),
-      });
-      if (stopped) return;
-      const answer = await pc.createAnswer();
-      if (stopped) return;
-      await pc.setLocalDescription(answer);
-      await ready;
-    }
-    await Promise.race([negotiate(), interrupted]);
-    signal?.throwIfAborted();
-    return { peer: pc, dataChannel: dc };
-  } catch (e) {
+  } catch (error) {
     pc.close();
-    throw e;
+    throw error;
   } finally {
-    stopped = true;
-    clearTimeout(timer);
-    if (abort) signal?.removeEventListener("abort", abort);
-    if (onCandidate) pc.removeEventListener?.("icecandidate", candidate);
-    dc?.removeEventListener?.("open", opened);
-    dc?.removeEventListener?.("error", failed);
-    dc?.removeEventListener?.("close", failed);
+    if (onCandidate) pc.removeEventListener?.("icecandidate",candidate);
+    if (failed) {
+      dc.removeEventListener?.("error",failed);
+      dc.removeEventListener?.("close",failed);
+    }
   }
 }
 
 async function dialRendezvous(descriptor, options) {
   const { peer: pc, dataChannel: dc } = await openRendezvousTransport(descriptor, options);
-  const base = new Channel(dc);
+  let base;
+  try { base = new Channel(dc,{backend:options.backend}); }
+  catch (error) { pc.close(); throw error; }
   base.peerConnection = pc;
   base.dataChannel = dc;
   base.closeRendezvous = () => pc.close();

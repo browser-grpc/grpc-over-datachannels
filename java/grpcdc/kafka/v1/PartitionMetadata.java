@@ -26,19 +26,10 @@ public final class PartitionMetadata implements grpcdc.Marshaler, grpcdc.Unmarsh
         if (id != 0) { pbW.tag(1, 0); pbW.varint(id); }
         if (leaderId != 0) { pbW.tag(2, 0); pbW.varint(leaderId); }
         if (leaderEpoch != 0) { pbW.tag(3, 0); pbW.varint(leaderEpoch); }
-        if (replicas != null && !replicas.isEmpty()) {
-            KafkaPb.Writer pbPayload = new KafkaPb.Writer();
-            for (Integer pbX : replicas) pbPayload.varint(pbX);
-            pbW.bytesField(4, pbPayload.toBytes());
-        }
-        if (isr != null && !isr.isEmpty()) {
-            KafkaPb.Writer pbPayload = new KafkaPb.Writer();
-            for (Integer pbX : isr) pbPayload.varint(pbX);
-            pbW.bytesField(5, pbPayload.toBytes());
-        }
+        pbW.packed(4, replicas, (pbOut, pbX) -> pbOut.varint(pbX));
+        pbW.packed(5, isr, (pbOut, pbX) -> pbOut.varint(pbX));
         if (errorCode != 0) { pbW.tag(6, 0); pbW.varint(errorCode); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -50,44 +41,29 @@ public final class PartitionMetadata implements grpcdc.Marshaler, grpcdc.Unmarsh
         replicas = new java.util.ArrayList<>();
         isr = new java.util.ArrayList<>();
         errorCode = 0;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     id = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     leaderId = (int) pbField.varintValue;
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     leaderEpoch = (int) pbField.varintValue;
                 }
-                case 4 -> {
-                    if (pbField.wire == 2) {
-                        KafkaPb.Reader pbSub = new KafkaPb.Reader(pbField.bytesValue);
-                        while (!pbSub.done()) {
-                            replicas.add((int) pbSub.varint());
-                        }
-                    } else {
-                        replicas.add((int) pbField.varintValue);
-                    }
+                case (4 << 3) | 0, (4 << 3) | 2 -> {
+                    pbField.numbers(0, pbValue -> replicas.add((int) pbValue));
                 }
-                case 5 -> {
-                    if (pbField.wire == 2) {
-                        KafkaPb.Reader pbSub = new KafkaPb.Reader(pbField.bytesValue);
-                        while (!pbSub.done()) {
-                            isr.add((int) pbSub.varint());
-                        }
-                    } else {
-                        isr.add((int) pbField.varintValue);
-                    }
+                case (5 << 3) | 0, (5 << 3) | 2 -> {
+                    pbField.numbers(0, pbValue -> isr.add((int) pbValue));
                 }
-                case 6 -> {
+                case (6 << 3) | 0 -> {
                     errorCode = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

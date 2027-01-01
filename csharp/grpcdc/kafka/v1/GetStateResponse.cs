@@ -18,27 +18,25 @@ public sealed class GetStateResponse : IMarshaler, IUnmarshaler {
         var w = new Kafka_streams_processorPb.Writer();
         if (Found) { w.Tag(1, 0); w.Varint((Found ? 1 : 0)); }
         if (Value != 0) { w.Tag(2, 0); w.Varint(Value); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Found = false;
         Value = 0;
-        var r = new Kafka_streams_processorPb.Reader(data);
-        Kafka_streams_processorPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = Kafka_streams_processorPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: {
                     Found = field.VarintValue != 0;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     Value = field.VarintValue;
                     break;
                 }
-                default: UnknownFields = Kafka_streams_processorPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

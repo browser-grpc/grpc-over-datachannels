@@ -8,109 +8,10 @@ from grpcdc.structdc import transcode_struct as _grpcdc_transcode
 
 _STRUCTDC_DESCRIPTOR = bytes([10,193,9,10,10,101,99,104,111,46,112,114,111,116,111,18,4,101,99,104,111,34,88,10,11,69,99,104,111,82,101,113,117,101,115,116,18,24,10,7,109,101,115,115,97,103,101,24,1,32,1,40,9,82,7,109,101,115,115,97,103,101,18,20,10,5,99,111,117,110,116,24,2,32,1,40,5,82,5,99,111,117,110,116,18,25,10,8,100,101,108,97,121,95,109,115,24,3,32,1,40,5,82,7,100,101,108,97,121,77,115,34,62,10,12,69,99,104,111,82,101,115,112,111,110,115,101,18,24,10,7,109,101,115,115,97,103,101,24,1,32,1,40,9,82,7,109,101,115,115,97,103,101,18,20,10,5,105,110,100,101,120,24,2,32,1,40,5,82,5,105,110,100,101,120,50,219,1,10,4,69,99,104,111,18,46,10,5,85,110,97,114,121,18,17,46,101,99,104,111,46,69,99,104,111,82,101,113,117,101,115,116,26,18,46,101,99,104,111,46,69,99,104,111,82,101,115,112,111,110,115,101,18,55,10,12,83,101,114,118,101,114,83,116,114,101,97,109,18,17,46,101,99,104,111,46,69,99,104,111,82,101,113,117,101,115,116,26,18,46,101,99,104,111,46,69,99,104,111,82,101,115,112,111,110,115,101,48,1,18,55,10,12,67,108,105,101,110,116,83,116,114,101,97,109,18,17,46,101,99,104,111,46,69,99,104,111,82,101,113,117,101,115,116,26,18,46,101,99,104,111,46,69,99,104,111,82,101,115,112,111,110,115,101,40,1,18,49,10,4,66,105,100,105,18,17,46,101,99,104,111,46,69,99,104,111,82,101,113,117,101,115,116,26,18,46,101,99,104,111,46,69,99,104,111,82,101,115,112,111,110,115,101,40,1,48,1,74,172,6,10,6,18,4,0,0,21,1,10,8,10,1,12,18,3,0,0,18,10,8,10,1,2,18,3,2,0,13,10,10,10,2,4,0,18,4,4,0,8,1,10,10,10,3,4,0,1,18,3,4,8,19,10,11,10,4,4,0,2,0,18,3,5,2,21,10,12,10,5,4,0,2,0,5,18,3,5,2,8,10,12,10,5,4,0,2,0,1,18,3,5,9,16,10,12,10,5,4,0,2,0,3,18,3,5,19,20,10,63,10,4,4,0,2,1,18,3,6,2,18,34,50,32,115,101,114,118,101,114,45,115,116,114,101,97,109,105,110,103,58,32,110,117,109,98,101,114,32,111,102,32,114,101,115,112,111,110,115,101,115,32,116,111,32,112,114,111,100,117,99,101,10,10,12,10,5,4,0,2,1,5,18,3,6,2,7,10,12,10,5,4,0,2,1,1,18,3,6,8,13,10,12,10,5,4,0,2,1,3,18,3,6,16,17,10,57,10,4,4,0,2,2,18,3,7,2,21,34,44,32,105,103,110,111,114,101,100,32,98,121,32,116,104,101,32,114,101,102,101,114,101,110,99,101,32,115,101,114,118,101,114,115,59,32,114,101,115,101,114,118,101,100,10,10,12,10,5,4,0,2,2,5,18,3,7,2,7,10,12,10,5,4,0,2,2,1,18,3,7,8,16,10,12,10,5,4,0,2,2,3,18,3,7,19,20,10,10,10,2,4,1,18,4,10,0,13,1,10,10,10,3,4,1,1,18,3,10,8,20,10,11,10,4,4,1,2,0,18,3,11,2,21,10,12,10,5,4,1,2,0,5,18,3,11,2,8,10,12,10,5,4,1,2,0,1,18,3,11,9,16,10,12,10,5,4,1,2,0,3,18,3,11,19,20,10,11,10,4,4,1,2,1,18,3,12,2,18,10,12,10,5,4,1,2,1,5,18,3,12,2,7,10,12,10,5,4,1,2,1,1,18,3,12,8,13,10,12,10,5,4,1,2,1,3,18,3,12,16,17,10,73,10,2,6,0,18,4,16,0,21,1,26,61,32,69,120,101,114,99,105,115,101,115,32,97,108,108,32,102,111,117,114,32,103,82,80,67,32,109,101,116,104,111,100,32,115,104,97,112,101,115,32,111,118,101,114,32,111,110,101,32,68,97,116,97,67,104,97,110,110,101,108,46,10,10,10,10,3,6,0,1,18,3,16,8,12,10,11,10,4,6,0,2,0,18,3,17,2,48,10,12,10,5,6,0,2,0,1,18,3,17,6,11,10,12,10,5,6,0,2,0,2,18,3,17,12,23,10,12,10,5,6,0,2,0,3,18,3,17,34,46,10,11,10,4,6,0,2,1,18,3,18,2,62,10,12,10,5,6,0,2,1,1,18,3,18,6,18,10,12,10,5,6,0,2,1,2,18,3,18,19,30,10,12,10,5,6,0,2,1,6,18,3,18,41,47,10,12,10,5,6,0,2,1,3,18,3,18,48,60,10,11,10,4,6,0,2,2,18,3,19,2,62,10,12,10,5,6,0,2,2,1,18,3,19,6,18,10,12,10,5,6,0,2,2,5,18,3,19,19,25,10,12,10,5,6,0,2,2,2,18,3,19,26,37,10,12,10,5,6,0,2,2,3,18,3,19,48,60,10,11,10,4,6,0,2,3,18,3,20,2,61,10,12,10,5,6,0,2,3,1,18,3,20,6,10,10,12,10,5,6,0,2,3,5,18,3,20,11,17,10,12,10,5,6,0,2,3,2,18,3,20,18,29,10,12,10,5,6,0,2,3,6,18,3,20,40,46,10,12,10,5,6,0,2,3,3,18,3,20,47,59,98,6,112,114,111,116,111,51])
 
-import struct as _struct
-
-
-def _append_varint(out, value):
-    v = value & 0xFFFFFFFFFFFFFFFF
-    while v > 0x7F:
-        out.append((v & 0x7F) | 0x80)
-        v >>= 7
-    out.append(v)
-    return out
-
-
-def _append_tag(out, field, wire):
-    return _append_varint(out, (field << 3) | wire)
-
-
-def _append_varint_field(out, field, value):
-    if value == 0:
-        return out
-    out = _append_tag(out, field, 0)
-    return _append_varint(out, value)
-
-
-def _append_bytes_field(out, field, data):
-    out = _append_tag(out, field, 2)
-    out = _append_varint(out, len(data))
-    out.extend(data)
-    return out
-
-
-def _append_string_field(out, field, value):
-    if value == "":
-        return out
-    return _append_bytes_field(out, field, value.encode("utf-8"))
-
-
-def _append_fixed_field(out, field, payload):
-    out = _append_tag(out, field, 1 if len(payload) == 8 else 5)
-    out.extend(payload)
-    return out
-
-
-class _Reader:
-    def __init__(self, buf):
-        self.buf = bytes(buf)
-        self.pos = 0
-
-    def varint(self):
-        result = 0
-        shift = 0
-        while True:
-            if self.pos >= len(self.buf):
-                raise ValueError("truncated varint")
-            b = self.buf[self.pos]
-            self.pos += 1
-            result |= (b & 0x7F) << shift
-            if not (b & 0x80):
-                return result
-            shift += 7
-            if shift >= 64:
-                raise ValueError("varint too long")
-
-    def take(self, n):
-        if self.pos + n > len(self.buf):
-            raise ValueError("truncated field")
-        value = self.buf[self.pos:self.pos + n]
-        self.pos += n
-        return value
-
-    def field(self):
-        if self.pos >= len(self.buf):
-            return None
-        start = self.pos
-        tag = self.varint()
-        num, wire = tag >> 3, tag & 7
-        if wire == 0:
-            return num, wire, self.varint(), self.buf[start:self.pos]
-        if wire == 2:
-            return num, wire, self.take(self.varint()), self.buf[start:self.pos]
-        if wire == 1:
-            return num, wire, self.take(8), self.buf[start:self.pos]
-        if wire == 5:
-            return num, wire, self.take(4), self.buf[start:self.pos]
-        raise ValueError("bad wire type")
-
-
-def _as_int32(value):
-    return ((value & 0xFFFFFFFF) ^ 0x80000000) - 0x80000000
-
-
-def _as_int64(value):
-    return ((value & 0xFFFFFFFFFFFFFFFF) ^ 0x8000000000000000) - 0x8000000000000000
-
-
-def _unzz32(value):
-    v = value & 0xFFFFFFFF
-    return (v >> 1) ^ -(v & 1)
-
-
-def _unzz64(value):
-    v = value & 0xFFFFFFFFFFFFFFFF
-    return (v >> 1) ^ -(v & 1)
-
+if __package__:
+    from .grpc_dc_support import _struct, _pb_core, _append_varint, _append_tag, _append_varint_field, _append_bytes_field, _append_string_field, _append_fixed_field, _Reader, _as_int32, _as_int64, _unzz32, _unzz64
+else:
+    from grpc_dc_support import _struct, _pb_core, _append_varint, _append_tag, _append_varint_field, _append_bytes_field, _append_string_field, _append_fixed_field, _Reader, _as_int32, _as_int64, _unzz32, _unzz64
 
 class EchoRequest:
     """Message echo.EchoRequest."""
@@ -130,7 +31,7 @@ class EchoRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.message = ""
         self.count = 0
         self.delay_ms = 0
@@ -138,16 +39,18 @@ class EchoRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.message = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.count = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.delay_ms = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def marshal_struct(self):
         return EchoRequestStruct.marshal(self)
@@ -183,21 +86,23 @@ class EchoResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.message = ""
         self.index = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.message = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.index = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def marshal_struct(self):
         return EchoResponseStruct.marshal(self)

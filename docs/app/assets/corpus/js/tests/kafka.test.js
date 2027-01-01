@@ -10,19 +10,16 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
-import { Channel } from "../index.js";
-import { dec, enc, tcpChannelForAddr } from "./kafka_helpers.js";
+import { Channel, StatusCode } from "../index.js";
+import { consume, dec, enc, makeTopic, sleep, tcpChannelForAddr } from "./kafka_helpers.js";
 import { http2Channel } from "../src/http2.js";
 import { KafkaClient } from "../src/kafka_grpc_dc.js";
 import {
   CloseShareGroupRequest,
-  ConsumeRequest,
-  CreateTopicsRequest,
   DeleteTopicsRequest,
   DescribeGroupsRequest,
   GroupSubscribeRequest,
   ListOffsetsRequest,
-  NewTopic,
   OpenShareGroupRequest,
   ProduceRequest,
   Record,
@@ -30,6 +27,21 @@ import {
   ShareAckRequest,
   SharePollRequest,
 } from "../src/kafka_pb.js";
+
+test("Kafka fixtures wait for every leader before the first write", async () => {
+  const seen = [];
+  const client = {
+    async createTopics() { return { results: [{ errorCode: 0 }] }; },
+    async listOffsets({partition}) {
+      seen.push(partition);
+      return { errorCode: partition === 1 && seen.length === 2 ? 3 : 0, offset: 0n };
+    },
+  };
+  await makeTopic(client, "fresh", 2);
+  assert.deepEqual(seen, [0, 1, 1]);
+  client.listOffsets = async () => ({ errorCode: 29 });
+  await assert.rejects(makeTopic(client, "denied"), /unexpected ListOffsets error 29/);
+});
 
 const PROXY_ADDR = process.env.KAFKA_E2E_PROXY_ADDR ?? "";
 // HTTP/2 ingress (stock gRPC transport -> grpc-dc-proxy ->
@@ -50,21 +62,7 @@ async function makeClient(t) {
     }
     dc.close();
   });
-  const created = await client.createTopics(
-    new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }),
-  );
-  assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
-  // Wait until the partition is visible.
-  for (let i = 0; i < 60; i++) {
-    const latest = await client.listOffsets(
-      new ListOffsetsRequest({ topic, partition: 0, timestamp: -1n }),
-    );
-    if (latest.errorCode === 0) break;
-    await new Promise((r) => setTimeout(r, 250));
-  }
+  await makeTopic(client, topic);
   return { client, topic };
 }
 
@@ -82,19 +80,6 @@ async function produce(client, topic, values) {
     offsets.push(Number(resp.baseOffset));
   }
   return offsets;
-}
-
-async function consume(client, topic, offset, count) {
-  const got = [];
-  const stream = await client.consume(
-    new ConsumeRequest({ topic, partition: 0, offset: BigInt(offset), maxRecords: count }),
-  );
-  for await (const chunk of stream) {
-    assert.equal(chunk.errorCode, 0);
-    got.push(...chunk.records);
-    if (got.length >= count) break;
-  }
-  return got;
 }
 
 test("kafka produce/consume roundtrip", { skip: !PROXY_ADDR }, async (t) => {
@@ -129,21 +114,20 @@ test("kafka offset resume", { skip: !PROXY_ADDR }, async (t) => {
 
 test("kafka share group accept/release redelivery", { skip: !PROXY_ADDR }, async (t) => {
   // KIP-932 via the session RPCs: ACCEPT retires, RELEASE
-  // redelivers with deliveryCount incremented. Brokers without
-  // share-group support (e.g. Redpanda) refuse the open; skip.
+  // redelivers with deliveryCount incremented.
   const { client, topic } = await makeClient(t);
   const group = `js-share-group-${randomUUID().slice(0, 16)}`;
-  let opened;
-  try {
-    opened = await client.openShareGroup(
-      new OpenShareGroupRequest({ groupId: group, topics: [topic] }),
-    );
-  } catch (err) {
-    return t.skip(`share group open raised: ${err.message}`);
+  const request = new OpenShareGroupRequest({ groupId: group, topics: [topic] });
+  const missing = process.env.KAFKA_E2E_SHARE_ERROR;
+  if (missing) {
+    await assert.rejects(client.openShareGroup(request), {
+      code: StatusCode.UNIMPLEMENTED, statusMessage: missing,
+    });
+    t.diagnostic("Verified unsupported KIP-932: " + missing);
+    return;
   }
-  if (opened.errorCode !== 0) {
-    return t.skip(`broker refused share group (error ${opened.errorCode})`);
-  }
+  const opened = await client.openShareGroup(request);
+  assert.equal(opened.errorCode, 0, "share group open");
   const session = opened.sessionId;
   assert.ok(session);
   // Assignment settles asynchronously (bounded in the service);
@@ -160,7 +144,7 @@ test("kafka share group accept/release redelivery", { skip: !PROXY_ADDR }, async
       );
       assert.equal(resp.errorCode, 0);
       out.push(...resp.records);
-      if (out.length === 0) await new Promise((r) => setTimeout(r, 200));
+      if (out.length === 0) await sleep(200);
     }
     return out;
   };
@@ -175,15 +159,6 @@ test("kafka share group accept/release redelivery", { skip: !PROXY_ADDR }, async
 
   await produce(client, topic, ["s1", "s2"]);
   const first = await poll(2);
-  if (first.length === 0 && opened.assignment.partitions.length === 0) {
-    // The coordinator never assigned and nothing delivers:
-    // this broker cannot initialize share state (e.g. a
-    // combined-mode SASL fixture whose share persister cannot
-    // authenticate internally — the reference share consumer
-    // stalls identically there). Delivery failures WITH an
-    // assignment still fail below.
-    return t.skip("share assignment never delivered on this broker");
-  }
   assert.equal(first.length, 2, "share delivery timed out");
   assert.deepEqual(first.map((r) => dec(r.value)), ["s1", "s2"]);
   assert.ok(first.every((r) => r.deliveryCount === 1));
@@ -257,7 +232,7 @@ test("kafka subscribe cancel leaves group", { skip: !PROXY_ADDR }, async (t) => 
       new DescribeGroupsRequest({ groupIds: [group] }),
     );
     members = described.groups[0]?.members?.length ?? 0;
-    if (members !== 0) await new Promise((r) => setTimeout(r, 250));
+    if (members !== 0) await sleep(250);
   }
   assert.equal(members, 0);
   // The channel is still usable after the cancellation.
@@ -279,14 +254,47 @@ test("kafka over HTTP/2 ingress", { skip: !HTTP2_ADDR }, async (t) => {
       /* best effort */
     }
   });
-  const created = await client.createTopics(
-    new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }),
-  );
-  assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
+  await makeTopic(client, topic);
   assert.deepEqual(await produce(client, topic, ["v0", "v1", "v2"]), [0, 1, 2]);
   const got = await consume(client, topic, 0, 3);
   assert.deepEqual(got.map((r) => dec(r.value)), ["v0", "v1", "v2"]);
+});
+
+test("consume follows split batches on one subscription and closes it", async () => {
+  let opened = 0, closed = 0;
+  const client = {
+    consume(request, { timeout }) {
+      opened++;
+      assert.equal(request.offset, 3n);
+      assert.equal(request.maxRecords, 1);
+      assert.ok(timeout > 0);
+      return {
+        async *[Symbol.asyncIterator]() {
+          for (const record of ["a", "b", "c"]) yield { errorCode: 0, records: [record] };
+          assert.fail("read past the required record count");
+        },
+        close() { closed++; },
+      };
+    },
+  };
+  assert.deepEqual(await consume(client, "split", 3, 3, { maxRecords: 1 }), ["a", "b", "c"]);
+  assert.equal(opened, 1);
+  assert.equal(closed, 1);
+});
+
+test("consume propagates broker errors and short streams, closing both", async () => {
+  let closed = 0;
+  for (const errorCode of [0, 3]) {
+    const client = {
+      async consume() {
+        return {
+          async *[Symbol.asyncIterator]() { yield { errorCode, records: ["a"] }; },
+          close() { closed++; },
+        };
+      },
+    };
+    await assert.rejects(consume(client, "short", 0, 2),
+      errorCode ? /broker error/ : /stream ended/);
+  }
+  assert.equal(closed, 2);
 });

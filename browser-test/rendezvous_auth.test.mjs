@@ -11,7 +11,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
-import { chromium, firefox, webkit } from "playwright";
+import { launchBrowser, runEngines } from "./harness.mjs";
 
 import { Server, StatusCode, issueRendezvousToken } from "../js/index.js";
 import { EchoResponse } from "../js/examples/echo_pb.js";
@@ -99,15 +99,8 @@ const pageUrl =
   `http://127.0.0.1:${server.address().port}/browser-test/rendezvous_auth_page.html` +
   `?token=${encodeURIComponent(token)}`;
 
-async function runBrowser(name, engine) {
-  const launchOptions = { args: ["--no-sandbox", "--disable-dev-shm-usage"] };
-  if (name === "firefox") {
-    launchOptions.firefoxUserPrefs = {
-      "media.peerconnection.ice.obfuscate_host_addresses": false,
-    };
-  }
-  if (name === "webkit") delete launchOptions.args;
-  const browser = await engine.launch(launchOptions);
+async function runBrowser(name) {
+  const browser = await launchBrowser(name);
   try {
     const page = await browser.newPage();
     page.on("console", (msg) => console.log(`[${name} console] ${msg.text()}`));
@@ -125,9 +118,7 @@ async function runBrowser(name, engine) {
 }
 
 const which = process.argv[2] ?? "chromium";
-if (which === "chromium" || which === "all") await runBrowser("chromium", chromium);
-if (which === "firefox" || which === "all") await runBrowser("firefox", firefox);
-if (which === "webkit" || which === "all") await runBrowser("webkit", webkit);
+await runEngines(which, runBrowser);
 
 listener.close();
 server.close();

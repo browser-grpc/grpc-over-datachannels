@@ -14,23 +14,21 @@ public final class DeleteTopologyRequest implements grpcdc.Marshaler, grpcdc.Unm
     public byte[] marshalDc() {
         Kafka_streamsPb.Writer pbW = new Kafka_streamsPb.Writer();
         pbW.stringField(1, name);
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         name = "";
-        Kafka_streamsPb.Reader pbR = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streamsPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     name = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                default -> { unknownFields = Kafka_streamsPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

@@ -11,21 +11,13 @@ import { createEchoService } from "../../js/examples/echo_grpc_dc.js";
 import { RendezvousListener } from "../../webrtc/js/rendezvous.js";
 import { loadRustCores } from "../../webrtc/js/rust_cores.js";
 
+import { clientFiles } from "./assets.generated.mjs";
+
 const ip = "127.0.0.1";
 const assets = new Map([
   ["/", "./browser.html"],
   ["/client.js", "./client.js"],
-  ...[
-    "wire_gen",
-    "examples/echo_pb",
-    "examples/echo_grpc_dc",
-    "src/channel",
-    "src/codec",
-    "src/dynamic",
-    "src/endpoint",
-    "src/rendezvous",
-    "src/structdc",
-  ].map((file) => ["/js/" + file + ".js", "../../js/" + file + ".js"]),
+  ...clientFiles.map((file) => ["/" + file, "../../" + file]),
 ]);
 
 // A UDP socket adapter lets tests delay and discard actual encrypted data

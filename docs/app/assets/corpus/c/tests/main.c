@@ -1,5 +1,8 @@
 /* Test driver for the C runtime and generated code.
    Usage: tests <TestCodec|TestEcho|TestPbMessages|TestBdd> */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -12,6 +15,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -332,6 +336,34 @@ static void test_echo(void) {
     }
 
 #if defined(GRPCDC_POSIX)
+    /* A timed receive must preserve the prefix and body through separate
+       polls, then reject a too-large prefix before waiting for its body. */
+    {
+        int fd[2];
+        check(socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0, "IPC socket pair");
+        grpcdc_sidecar *ipc = grpcdc_sidecar_from_fd(fd[0]);
+        grpcdc_transport t = {0};
+        grpcdc_sidecar_transport(ipc, &t);
+        uint8_t *out = NULL;
+        size_t n = 0;
+        uint8_t packet[] = {0, 0, 0, 2, 1, 2, 0, 0, 0, 0};
+        check(write(fd[1], packet, 2) == 2, "partial IPC prefix");
+        check(t.recv_until(t.ctx, &out, &n, 0) == -2, "prefix timeout");
+        check(write(fd[1], packet + 2, 3) == 3, "partial IPC body");
+        check(t.recv_until(t.ctx, &out, &n, 0) == -2, "body timeout");
+        check(write(fd[1], packet + 5, 5) == 5, "finish IPC frame");
+        check(t.recv_until(t.ctx, &out, &n, 0) == 0 && n == 2 &&
+              out[0] == 1 && out[1] == 2, "resume IPC frame");
+        free(out);
+        check(t.recv(t.ctx, &out, &n) == 0 && n == 0, "empty IPC frame");
+        free(out);
+        uint32_t large = htonl(GRPCDC_MAX_DATA_PAYLOAD + GRPCDC_HEADER_LEN + 1);
+        check(write(fd[1], &large, 4) == 4, "oversize IPC prefix");
+        check(t.recv_until(t.ctx, &out, &n, 0) == -1, "reject large IPC frame");
+        grpcdc_sidecar_free(ipc);
+        close(fd[1]);
+    }
+
     /* Same break over the sidecar (socket) transport: handler
        sends must poll for the RST (sidecar recv_until), or the
        abandoned call keeps producing into the socket. */
@@ -1024,33 +1056,38 @@ static int free_port(void) {
 
 static int file_exists(const char *path) { return access(path, F_OK) == 0; }
 
+/* A truncated oracle path must not turn a required test into a skip. */
+static void test_path(char *out, size_t cap, const char *root, const char *suffix) {
+    int n = snprintf(out, cap, "%s%s", root, suffix);
+    if (n < 0 || (size_t)n >= cap) {
+        fprintf(stderr, "test path too long: %s%s\n", root, suffix);
+        exit(1);
+    }
+}
+
 /* Repository root: GRPC_DC_ROOT, else walk up from cwd looking for
    fixtures/echo_descriptor_set.bin (same rule as other drivers). */
 static void find_root(char *out, size_t cap) {
     const char *env = getenv("GRPC_DC_ROOT");
     if (env && env[0]) {
-        snprintf(out, cap, "%s", env);
+        test_path(out, cap, env, "");
         return;
     }
     char prefix[64] = ".";
     for (int depth = 0; depth < 8; depth++) {
         char probe[1024];
-        snprintf(probe, sizeof(probe), "%s/fixtures/echo_descriptor_set.bin",
-                 prefix);
+        test_path(probe, sizeof(probe), prefix, "/fixtures/echo_descriptor_set.bin");
         if (file_exists(probe)) {
-            snprintf(out, cap, "%s", prefix);
+            test_path(out, cap, prefix, "");
             return;
         }
-        snprintf(probe, sizeof(probe),
-                 "%s/grpc-over-datachannels/fixtures/echo_descriptor_set.bin",
-                 prefix);
+        test_path(probe, sizeof(probe), prefix, "/grpc-over-datachannels/fixtures/echo_descriptor_set.bin");
         if (file_exists(probe)) {
-            snprintf(out, cap, "%s/grpc-over-datachannels", prefix);
+            test_path(out, cap, prefix, "/grpc-over-datachannels");
             return;
         }
-        char next[64];
-        snprintf(next, sizeof(next), "%s/..", prefix);
-        snprintf(prefix, sizeof(prefix), "%s", next);
+        size_t used = strlen(prefix);
+        test_path(prefix + used, sizeof(prefix) - used, "", "/..");
     }
     snprintf(out, cap, ".");
 }
@@ -1058,8 +1095,8 @@ static void find_root(char *out, size_t cap) {
 /* classes dir + cp.txt contents, like test_util.javaClasspath. */
 static int java_classpath(const char *root, char *out, size_t cap) {
     char classes[1024], cp_path[1024];
-    snprintf(classes, sizeof(classes), "%s/oracle/java/target/classes", root);
-    snprintf(cp_path, sizeof(cp_path), "%s/oracle/java/target/cp.txt", root);
+    test_path(classes, sizeof(classes), root, "/oracle/java/target/classes");
+    test_path(cp_path, sizeof(cp_path), root, "/oracle/java/target/cp.txt");
     if (!file_exists(classes) || !file_exists(cp_path)) return 0;
     FILE *f = fopen(cp_path, "r");
     if (!f) return 0;
@@ -1187,7 +1224,7 @@ typedef struct {
 static int oracle_dir_a_start(const char *root, const char *cp,
                               oracle_dir_a *oa) {
     char bridge[1024];
-    snprintf(bridge, sizeof(bridge), "%s/oracle/bridge.mjs", root);
+    test_path(bridge, sizeof(bridge), root, "/oracle/bridge.mjs");
     if (!file_exists(bridge)) return 0;
     int port = free_port();
     char port_str[16];
@@ -1247,8 +1284,7 @@ static void test_oracle(void) {
 
     /* Direction B: official client -> bridge -> this server. */
     char server_bin[1024];
-    snprintf(server_bin, sizeof(server_bin), "%s/c/build/echo_server_stdio",
-             root);
+    test_path(server_bin, sizeof(server_bin), root, "/c/build/echo_server_stdio");
     if (!file_exists(server_bin)) {
         printf("TestOracle SKIP (c server not built)\n");
         return;
@@ -1257,8 +1293,7 @@ static void test_oracle(void) {
     char port_b_str[16];
     snprintf(port_b_str, sizeof(port_b_str), "%d", port_b);
     char bridge_b_path[1024];
-    snprintf(bridge_b_path, sizeof(bridge_b_path), "%s/oracle/bridge.mjs",
-             root);
+    test_path(bridge_b_path, sizeof(bridge_b_path), root, "/oracle/bridge.mjs");
     char *bridge_b_argv[] = {"node", bridge_b_path, "http2-to-dc", "--port",
                              port_b_str, "--target-cmd", server_bin, NULL};
     child_proc bridge_b = {-1, -1, -1, -1};
@@ -1269,8 +1304,7 @@ static void test_oracle(void) {
         return;
     }
     char scenarios[1024];
-    snprintf(scenarios, sizeof(scenarios), "%s/fixtures/oracle_scenarios.txt",
-             root);
+    test_path(scenarios, sizeof(scenarios), root, "/fixtures/oracle_scenarios.txt");
     char *client_argv[] = {"java", "-cp", cp, "dc.oracle.OracleClient",
                            port_b_str, scenarios, NULL};
     child_proc client_proc = {-1, -1, -1, -1};
@@ -1828,10 +1862,9 @@ static void test_interop_oracle(void) {
     char root[1024];
     find_root(root, sizeof(root));
     char bridge[1024];
-    snprintf(bridge, sizeof(bridge), "%s/oracle/bridge.mjs", root);
+    test_path(bridge, sizeof(bridge), root, "/oracle/bridge.mjs");
     char server_bin[1024];
-    snprintf(server_bin, sizeof(server_bin), "%s/oracle/go-interop/interop-server",
-             root);
+    test_path(server_bin, sizeof(server_bin), root, "/oracle/go-interop/interop-server");
     if (!file_exists(server_bin)) {
         printf("TestInteropOracle SKIP (go interop server not built)\n");
         return;
@@ -1857,7 +1890,7 @@ static void test_interop_oracle(void) {
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         if (connect(s, (struct sockaddr *)&addr, sizeof(addr)) == 0) ready = 1;
         close(s);
-        if (!ready) usleep(100 * 1000);
+        if (!ready) poll(NULL, 0, 100);
     }
     if (!ready) {
         kill_child(&server);
@@ -1894,8 +1927,7 @@ static void test_interop_oracle(void) {
        uses -port). */
     {
         char dart_bin[1024];
-        snprintf(dart_bin, sizeof(dart_bin),
-                 "%s/oracle/dart-interop/interop-server", root);
+        test_path(dart_bin, sizeof(dart_bin), root, "/oracle/dart-interop/interop-server");
         if (!file_exists(dart_bin)) {
             printf("TestInteropOracle DART SKIP (dart interop server not built)\n");
             printf("TestInteropOracle OK\n");
@@ -1925,7 +1957,7 @@ static void test_interop_oracle(void) {
             if (connect(s, (struct sockaddr *)&addr, sizeof(addr)) == 0)
                 dart_ready = 1;
             close(s);
-            if (!dart_ready) usleep(100 * 1000);
+            if (!dart_ready) poll(NULL, 0, 100);
         }
         if (!dart_ready) {
             kill_child(&dart_server);
@@ -2010,7 +2042,6 @@ static void run_oracle_cases_dynamic(grpcdc_channel *channel,
             } else {
                 check(grpcdc_status_is_ok(st), "dynamic UNARY: status");
                 char *got = NULL;
-                uint64_t index = 99;
                 char want[256];
                 snprintf(want, sizeof(want), "echo: %s", msg);
                 check(grpcdc_dyn_msg_get_string(&resp, f_resp_message, &got) &&
@@ -2049,7 +2080,6 @@ static void run_oracle_cases_dynamic(grpcdc_channel *channel,
                     break;
                 }
                 char *text = NULL;
-                uint64_t index = 99;
                 check(r == 1, "dynamic SERVER_STREAM: recv");
                 check(grpcdc_dyn_msg_get_string(&resp, f_resp_message,
                                                 &text) &&
@@ -2093,7 +2123,6 @@ static void run_oracle_cases_dynamic(grpcdc_channel *channel,
                     grpcdc_status rst;
                     int r = grpcdc_dyn_stream_recv(stream, &resp, &rst);
                     char *text = NULL;
-                    uint64_t index = 99;
                     check(r == 1, "dynamic BIDI: recv");
                     check(grpcdc_dyn_msg_get_string(&resp, f_resp_message,
                                                     &text) &&
@@ -2116,7 +2145,6 @@ static void run_oracle_cases_dynamic(grpcdc_channel *channel,
                 grpcdc_status rst;
                 int r = grpcdc_dyn_stream_recv(stream, &resp, &rst);
                 char *text = NULL;
-                uint64_t index = 99;
                 check(r == 1, "dynamic CLIENT_STREAM: recv");
                 check(grpcdc_dyn_msg_get_string(&resp, f_resp_message,
                                                 &text) &&
@@ -2200,7 +2228,7 @@ static void test_interop_server_oracle(void) {
         "client_compressed_streaming", "server_compressed_unary",
         "server_compressed_streaming",
     };
-    static const char *go_only[] = {"orca_per_rpc"};
+    static const char *go_only[] = {"orca_per_rpc", "orca_oob"};
     char root[1024];
     find_root(root, sizeof(root));
     char cp[8192];
@@ -2209,7 +2237,7 @@ static void test_interop_server_oracle(void) {
         return;
     }
     char server_bin[1024];
-    snprintf(server_bin, sizeof(server_bin), "%s/c/build/interop_server_stdio", root);
+    test_path(server_bin, sizeof(server_bin), root, "/c/build/interop_server_stdio");
     if (!file_exists(server_bin)) {
         printf("TestInteropServerOracle SKIP (c server not built)\n");
         return;
@@ -2218,7 +2246,7 @@ static void test_interop_server_oracle(void) {
     char port_str[16];
     snprintf(port_str, sizeof(port_str), "%d", port);
     char bridge_path[1024];
-    snprintf(bridge_path, sizeof(bridge_path), "%s/oracle/bridge.mjs", root);
+    test_path(bridge_path, sizeof(bridge_path), root, "/oracle/bridge.mjs");
     char *bridge_argv[] = {"node", bridge_path, "http2-to-dc", "--port",
                            port_str, "--target-cmd", server_bin, NULL};
     child_proc bridge = {-1, -1, -1, -1};
@@ -2244,7 +2272,7 @@ static void test_interop_server_oracle(void) {
         printf("interop B case ok: %s (java client)\n", test_case);
     }
     char go_client[1024];
-    snprintf(go_client, sizeof(go_client), "%s/oracle/go-interop/interop-client", root);
+    test_path(go_client, sizeof(go_client), root, "/oracle/go-interop/interop-client");
     if (!file_exists(go_client)) {
         printf("TestInteropServerOracle GO SKIP (go client not built)\n");
     } else {
@@ -2252,19 +2280,6 @@ static void test_interop_server_oracle(void) {
             const char *test_case = ci < sizeof(cases) / sizeof(cases[0])
                                         ? cases[ci]
                                         : go_only[ci - sizeof(cases) / sizeof(cases[0])];
-            if (strcmp(test_case, "orca_per_rpc") == 0) {
-                /* The ORCA cases run under the
-                   test_backend_metrics_load_balancer policy, which
-                   keeps a background OOB watch stream open; the
-                   generated C server serves one stream at a time,
-                   so the watch starves the case's UnaryCall and the
-                   Go client retries the watch (EOF spam) without
-                   bound. Out of model for this runtime; per-RPC
-                   ORCA is covered the other direction by
-                   TestInteropOracle against the Java server. */
-                printf("interop B case SKIP: orca_per_rpc (go client; generated C server is single-stream, ORCA load balancer needs a concurrent OOB watch stream)\n");
-                continue;
-            }
             if (strncmp(test_case, "orca", 4) == 0) {
                 char *argv[] = {go_client, "-server_host", "127.0.0.1",
                                 "-server_port", port_str, "-test_case",
@@ -2280,14 +2295,9 @@ static void test_interop_server_oracle(void) {
             }
             printf("interop B case ok: %s (go client)\n", test_case);
         }
-        /* orca_oob holds a FullDuplexCall open while issuing a
-           UnaryCall and an OOB stream on the same connection;
-           the generated C server serves one stream at a time,
-           so that case is out of model for this runtime. */
-        printf("interop B case SKIP: orca_oob (go client; generated C server is single-stream, ORCA OOB needs concurrent streams)\n");
     }
     char dart_client[1024];
-    snprintf(dart_client, sizeof(dart_client), "%s/oracle/dart-interop/interop-client", root);
+    test_path(dart_client, sizeof(dart_client), root, "/oracle/dart-interop/interop-client");
     if (!file_exists(dart_client)) {
         printf("TestInteropServerOracle DART SKIP (dart client not built)\n");
     } else {
@@ -2311,8 +2321,7 @@ static void test_dynamic(void) {
     char root[1024];
     find_root(root, sizeof(root));
     char fixture[1024];
-    snprintf(fixture, sizeof(fixture), "%s/fixtures/echo_descriptor_set.bin",
-             root);
+    test_path(fixture, sizeof(fixture), root, "/fixtures/echo_descriptor_set.bin");
     FILE *f = fopen(fixture, "rb");
     if (!f) {
         printf("TestDynamic SKIP (descriptor fixture missing)\n");
@@ -2400,7 +2409,7 @@ static void test_sidecar(void) {
     char root[1024];
     find_root(root, sizeof(root));
     char bin[1024];
-    snprintf(bin, sizeof(bin), "%s/webrtc/rust/target/debug/examples/direct_sidecar", root);
+    test_path(bin, sizeof(bin), root, "/webrtc/rust/target/debug/examples/direct_sidecar");
     if (!file_exists(bin)) {
         char cmd[1200];
         snprintf(cmd, sizeof(cmd), "cd %s/webrtc/rust && cargo build --example direct_sidecar", root);
@@ -2534,7 +2543,7 @@ static char *kafka_create_topic(KafkaClient *client, char *topic, size_t cap) {
         check(grpcdc_status_is_ok(st), "list offsets rpc");
         if (latest.error_code == 0) return topic;
         check(waited < 15000, "topic not visible");
-        usleep(250000);
+        poll(NULL, 0, 250);
     }
 }
 

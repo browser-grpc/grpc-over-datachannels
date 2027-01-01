@@ -1,3 +1,5 @@
+mod structdc_cases;
+
 use std::collections::HashMap;
 
 #[path = "msgs_pb.rs"]
@@ -58,8 +60,33 @@ fn unhex(s: &str) -> Vec<u8> {
 }
 
 fn main() {
+    let mut paths = std::env::args().skip(3);
+    for inner in [true, false] {
+        let vectors = paths.next().expect("typed protobuf corpus");
+        for (i, line) in std::fs::read_to_string(&vectors)
+            .unwrap()
+            .lines()
+            .enumerate()
+        {
+            let (input, expected) = line.split_once(' ').unwrap();
+            let bytes = unhex(input);
+            let result = if inner {
+                Inner::decode(&bytes).map(|v| v.encode())
+            } else {
+                WireSample::decode(&bytes).map(|v| v.encode())
+            };
+            match result {
+                Err(_) if expected == "-" => {}
+                Ok(out) if expected != "-" && out == unhex(expected) => {}
+                _ => panic!("{} vector {}", vectors, i + 1),
+            }
+        }
+    }
     let golden_hex = std::env::args().nth(1).expect("hex arg");
     let golden: Vec<u8> = unhex(&golden_hex);
+    structdc_cases::check_outer(&golden, |bytes| {
+        Some(Outer::unmarshal_struct(bytes).ok()?.marshal_struct())
+    });
     let m = value();
     let got = m.marshal_struct();
     if got != golden {

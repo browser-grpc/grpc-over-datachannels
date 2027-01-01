@@ -74,6 +74,7 @@ int main(void) {
     snprintf(received[count], sizeof(received[0]), "#%llu %.*s",
              (unsigned long long)event.seq, (int)event.payload.len,
              (const char *)event.payload.data);
+    Event_clear_decoded(&event);
     count++;
   }
   grpcdc_eventbus_local_close(&local);

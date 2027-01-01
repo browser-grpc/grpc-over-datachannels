@@ -2,7 +2,7 @@ import {asset} from "./download.mjs";
 // Project composition runs in the page. Templates are plain source files,
 // also used during preview, and user-supplied values stay in JSON.
 import {rpcMethods,jsonCodec} from "./assets/connect-web.js";
-import {application,callOptions,dispatcher,inputStream,localPair} from "./project/core.mjs";
+import {application,configureCodec,backendAssets,hasDataChannel,prepareBackend,callOptions,dispatcher,inputStream,localPair} from "./project/core.mjs";
 import {fields,policy} from "./project/mesh-policy.mjs";
 import {respond} from "./project/sample.mjs";
 import {nativeEcho,nativeEchoPaths,supportsNativeEcho} from "./project/native-echo.mjs";
@@ -108,7 +108,14 @@ async function projectEntries(config,bytes,bundle) {
   };
   const browser=[c.client,c.server].includes("browser");
   const native=[c.client,c.server].includes("node");
+  // Only the packaged browser runtime. Native handlers and extra files
+  // dropped into the project after extraction stay private.
+  const runtime=files.map(f=>f.name).filter(name=>/^runtime\/js\/[\w-]+\.js$/.test(name));
+  text("project/runtime-files.mjs","export default "+pretty(runtime.sort())+";\n");
   const tasks=[];
+  for (const [src,name] of backendAssets(c)) {
+    if (!files.some(f=>f.name===name)) tasks.push(add(src,name));
+  }
   if(c.direct) {
     tasks.push(add("project/native-handler.mjs"));
     tasks.push(add("assets/app/invite-server.mjs","native/rtc/invite-server.mjs"));
@@ -134,7 +141,9 @@ async function projectEntries(config,bytes,bundle) {
       }
     }
   }
-  if (c.direct || t.endsWith("stdio")) tasks.push(add("assets/app/stdio.js","runtime/js/stdio.js"));
+  if (c.direct || t.endsWith("stdio")) {
+    tasks.push(add("project/stdio.mjs"),add("assets/app/stdio.js","runtime/js/stdio.js"));
+  }
   if (t==="grpc" || c.server==="node" && ["connect","grpc-web"].includes(t))
     tasks.push(add("assets/app/http.mjs","native/http.mjs"));
   for (const name of ["LICENSE","GENERATED-CODE-LICENSE.md","NOTICE","ws-LICENSE"])
@@ -176,21 +185,31 @@ async function projectEntries(config,bytes,bundle) {
     text("handlers.mjs",handlers.join("\n")+"\n");
   }
   await Promise.all(tasks);
-  const core=files.find(f=>f.name==="project/core.mjs");
-  core.data=encoder.encode(decoder.decode(core.data).replaceAll("../assets/runtime/","../runtime/"));
+  for (const f of files) if (["project/core.mjs","project/rtc.mjs"].includes(f.name))
+    f.data=encoder.encode(decoder.decode(f.data).replaceAll("../assets/runtime/","../runtime/"));
   text("app.json",pretty(c)+"\n");
+  if (c.codec==="dcs1" && c.mesh?.clientAssist) {
+    // A FileDescriptorSet concatenates as repeated FileDescriptorProto.
+    // The application and the generated discovery RPC share one channel.
+    const extra=new Uint8Array(await (await asset("assets/app/mesh.bin")).arrayBuffer());
+    const joined=new Uint8Array(bytes.length+extra.length);
+    joined.set(bytes); joined.set(extra,bytes.length);
+    bytes=joined;
+  }
   files.push({name:"schema.bin",data:bytes});
   text("package.json",pretty({private:true,type:"module",engines:{node:">=22.13"},
     scripts:{start:"node start.mjs",...(c.client==="node"?{client:"node client.mjs"}:{})}}));
   text("start.mjs",'import "./project/start.mjs";\n');
   if (c.client==="node") text("client.mjs",'import "./project/client.mjs";\n');
   text("README.md",["# "+c.name,"",labels[c.client]+" → "+labels[c.server]+" over "+protocols[t]+".",
+    ...(c.backend==="rust"?["This app uses the bundled Rust/WASM RPC backend. Browser WebRTC stays native. To use JavaScript, set backend to js in app.json and restart."]:[]),
     "Use Node.js 22.13 or later."+(c.mesh?"":" Everything required for the JavaScript app is included."),"",
     ...instructions(c).map((s,i)=>String(i+1)+". "+s),"",
     "## Customize the app","",
     "Requests in app.json are arrays of protobuf JSON inputs. The CLI accepts a method path and a JSON array as arguments.",
     c.server==="external"?"The endpoint must accept the selected protocol and origin.":
     c.direct?.handoff?"Edit handlers.mjs for service logic. Direct Echo uses the request count for server streams, up to eight responses.":"Edit handlers.mjs for service logic. The sample uses the last input on client streams, two replies on server streams and one reply per bidirectional input.",
+    c.codec==="dcs1"?"DCS1 is enabled for this link. The bundled Rust codec loads the local schema.bin. Other endpoints need the same method layout. The HTTP gateway upstream and native handoff use standard protobuf. Switch codec to protobuf in app.json to use the default.":"",
     "The app uses schema.bin at runtime. The gen and runtime directories include separate SDK sources. Regenerate after changing the proto files.",
     "To accept a separate browser client, set RPC_ORIGIN on the listener to the exact browser origin. The default allows same-origin requests.",
     "The included development host binds to 127.0.0.1. Set PORT to change its port. Set TLS_CERT and TLS_KEY to PEM file paths for HTTPS and RPC_URL to the matching URL on native clients. Use a trusted CA.",
@@ -280,6 +299,11 @@ export function mountBuilder({schema,build,download,languages}) {
     if (!allowed(value("transport"),client,server))
       el("transport").value=Object.keys(protocols).find(t=>allowed(t,client,server)) || "";
     const t=value("transport");
+    configureCodec(el("codec"),el("codec-info"),t);
+    el("backend").disabled=!hasDataChannel(t);
+    if(el("backend").disabled) el("backend").value="js";
+    el("backend-info").textContent=el("backend").disabled?"HTTP uses the selected protocol library.":
+      value("backend")==="rust"?"Includes local WASM modules. Browsers handle WebRTC.":"No additional RPC modules.";
     const auth=server==="node" || server==="external";
     el("auth").disabled=!auth;
     el("issuer").disabled=server!=="node";
@@ -307,7 +331,7 @@ export function mountBuilder({schema,build,download,languages}) {
     if (exposed.some(([path])=>path===current)) el("method").value=current;
     showMethod();
     el("route").textContent=labels[client]+"  →  "+labels[server];
-    el("summary").textContent=exposed.length+" procedures · "+(protocols[t]||"Choose at least one endpoint");
+    el("summary").textContent=exposed.length+" procedures · "+(protocols[t]||"Choose at least one endpoint")+(value("backend")==="rust"?" · Rust/WASM":"")+(value("codec")==="dcs1"?" · DCS1":"");
     const problem=!t?"Choose a client or server to generate.":!source?"Fix schema errors in the editor.":
       !available.length?"Add a service with an RPC to the schema.":!exposed.length?"gRPC-Web cannot stream requests. Select Connect or WebRTC.":"";
     el("download").disabled=el("test").disabled=!!problem;
@@ -328,7 +352,7 @@ export function mountBuilder({schema,build,download,languages}) {
     if(direct && enabled("mobile")) direct.mobile=true;
     if(direct && enabled("handoff")) direct.handoff=true;
     return {direct,mesh:meshPlan(),name:value("name").trim(),client:value("client"),server:value("server"),transport:value("transport"),
-      auth:value("auth"),monitor:enabled("monitor"),trace:enabled("trace"),ice:enabled("ice"),
+      backend:value("backend"),codec:value("codec"),auth:value("auth"),monitor:enabled("monitor"),trace:enabled("trace"),ice:enabled("ice"),
       mirror:enabled("mirror"),forward:enabled("forward"),timeoutMs:el("timeout").valueAsNumber};
   }
   function project() {
@@ -396,7 +420,7 @@ export function mountBuilder({schema,build,download,languages}) {
     update();
   }
   el("preset").onchange=preset;
-  for (const id of ["service","client","server","transport","auth","forward","monitor","trace","ice","mirror"])
+  for (const id of ["service","client","server","transport","backend","codec","auth","forward","monitor","trace","ice","mirror"])
     el(id).onchange=()=>{el("preset").value="";update();};
   el("method").onchange=()=>{showMethod();status("");};
   el("test").onclick=async()=>{
@@ -405,12 +429,14 @@ export function mountBuilder({schema,build,download,languages}) {
       const app=application({...c,auth:"none",transport:c.transport.startsWith("connect")?"connect-local":"local"},source);
       const handlers={[path]:(requests,ctx)=>respond(requests,ctx,c.responses[path]??sample(m.output),c.mirror?matching(m):[],m.methodKind)};
       if(c.direct?.handoff && nativeEchoPaths.includes(path)) handlers[path]=nativeEcho;
-      const pair=localPair(app,dispatcher(app,handlers));
+      let pair;
       try {
+        await prepareBackend(app);
+        pair=localPair(app,dispatcher(app,handlers));
         const out=[];
         for await (const v of pair.call(path,c.requests[path],callOptions(c))) out.push(v);
         status("Local sample · "+out.length+" replies\n"+pretty(out));
-      } finally { pair.close(); }
+      } finally { pair?.close(); app.dcs1?.free(); }
     } catch (e) {status(e.message,true);}
   };
   el("download").onclick=async()=>{
@@ -420,7 +446,7 @@ export function mountBuilder({schema,build,download,languages}) {
       const langs=[...el("languages").querySelectorAll("input:checked")].map(cb=>cb.value);
       el("form").disabled=true;
       status("Generating application and "+langs.length+" SDK targets…");
-      const bundle=await build(langs);
+      const bundle=await build(langs,config.codec);
       if (bytes!==schema()) throw Error("Schema changed. Generate the app again.");
       const files=await projectEntries(config,bytes,bundle);
       if (bytes!==schema()) throw Error("Schema changed. Generate the app again.");

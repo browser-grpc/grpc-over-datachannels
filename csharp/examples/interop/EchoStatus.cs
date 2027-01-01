@@ -18,27 +18,25 @@ public sealed class EchoStatus : IMarshaler, IUnmarshaler {
         var w = new MessagesPb.Writer();
         if (Code != 0) { w.Tag(1, 0); w.Varint(Code); }
         w.StringField(2, Message);
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Code = 0;
         Message = "";
-        var r = new MessagesPb.Reader(data);
-        MessagesPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = MessagesPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: {
                     Code = (int) field.VarintValue;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     Message = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

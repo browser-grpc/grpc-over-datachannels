@@ -9,19 +9,14 @@ public final class ListTopologiesRequest implements grpcdc.Marshaler, grpcdc.Unm
     @Override
     public byte[] marshalDc() {
         Kafka_streamsPb.Writer pbW = new Kafka_streamsPb.Writer();
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
-        Kafka_streamsPb.Reader pbR = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                default -> { unknownFields = Kafka_streamsPb.concatBytes(unknownFields, pbField.rawValue); }
-            }
-        }
+        unknownFields = Kafka_streamsPb.readFields(data, pbField -> {
+            return false;
+        });
     }
 }

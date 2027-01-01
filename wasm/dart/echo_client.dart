@@ -14,11 +14,13 @@ import 'dart:typed_data';
 
 import '../../dart/grpcdc/channel.dart';
 import '../../dart/grpcdc/status.dart';
+import '../../dart/grpcdc/rust_web.dart';
 import '../../dart/grpcdc/web_transport.dart';
 import '../../dart/examples/echo_grpc_dc.dart';
 import '../../dart/examples/echo_messages.dart';
 
 Future<String> runEcho(JSObject jsTransport) async {
+  useRustWebControl();
   final channel = Channel(WebTransport(jsTransport));
   final client = EchoClient(channel);
 

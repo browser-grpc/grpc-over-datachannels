@@ -53,3 +53,52 @@ test("chunkedDataChannel pair moves 1 MiB each way; raw peer still works", async
   b.send(small); // raw (unchunked wrapper) send still delivers
   assert.deepEqual(new Uint8Array(await gotA), small);
 });
+
+test("invalid split sizes fail before sending or installing listeners", () => {
+  for (const maxPayload of [0, -1, NaN, Infinity, 0.5, 2 ** 53]) {
+    const dc = { addEventListener() { assert.fail("invalid wrapper subscribed"); } };
+    assert.throws(() => splitDcMessage(Uint8Array.of(1), maxPayload), RangeError);
+    assert.throws(() => chunkedDataChannel(dc, {maxPayload}), RangeError);
+  }
+});
+
+test("chunking bounds incomplete frames and discards their entire tail", () => {
+  const limit = 16 * 1024 * 1024 + 9;
+  const reassembler = new DcChunkReassembler();
+  const frame = new Uint8Array(limit).fill(23);
+  const part = new Uint8Array(MAX_DC_CHUNK_PAYLOAD + 2);
+  part[0] = 0xf0;
+  for (let n = 0; n < 257; n++) assert.equal(reassembler.push(part), null);
+  assert.equal(reassembler.push(Uint8Array.of(0xf0, 1, 23))?.length, undefined);
+  assert.equal(reassembler.push(Uint8Array.of(0xf0, 0)), null);
+  assert.equal(reassembler.push(Uint8Array.of(0xf0, 1, 4)), null);
+  assert.equal(reassembler.push(part), null);
+  assert.deepEqual(reassembler.push(Uint8Array.of(42)), Uint8Array.of(42));
+  let complete;
+  for (const piece of splitDcMessage(frame)) complete = reassembler.push(piece);
+  assert.deepEqual(complete, frame);
+  assert.throws(() => splitDcMessage(new Uint8Array(limit + 1)), RangeError);
+});
+
+test("chunker owns only the bytes retained and preserves offsets", () => {
+  const reassembler = new DcChunkReassembler();
+  const source = Uint8Array.of(88,0xf0,0,3,4,5,88);
+  assert.equal(reassembler.push(source.subarray(1,6)), null);
+  source.fill(0);
+  assert.deepEqual(reassembler.push(Uint8Array.of(0xf0,1,6)), Uint8Array.of(3,4,5,6));
+  assert.deepEqual(splitDcMessage(new DataView(Uint8Array.of(1,2,3).buffer,1,1)), [Uint8Array.of(2)]);
+});
+
+test("reject incompatible browser channel policies before installing listeners", () => {
+  for (const policy of [
+    { ordered: false }, { maxRetransmits: 0 }, { maxPacketLifeTime: 0 },
+    { maxRetransmits: 2 }, { maxPacketLifeTime: 100 },
+  ]) {
+    const dc = { ...policy, addEventListener() { assert.fail("listener installed"); } };
+    assert.throws(() => chunkedDataChannel(dc), /reliable ordered/);
+  }
+  const [a, b] = memoryDataChannelPair();
+  Object.assign(a, { ordered: true, maxRetransmits: null, maxPacketLifeTime: null });
+  chunkedDataChannel(a).close();
+  b.close();
+});

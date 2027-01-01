@@ -15,6 +15,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`BddScenarios.swift`](tests/BddScenarios.swift) — BDD scenario suite (generated)
 - [`BddSchemas.swift`](tests/BddSchemas.swift) — BDD scenario suite (generated)
 - [`Fixtures.swift`](tests/Fixtures.swift) — Generated suite/example
+- [`Http2TlsChecks.swift`](tests/Http2TlsChecks.swift) — HTTP/2 transport
 - [`InteropCases.swift`](tests/InteropCases.swift) — Cross-language interop
 - [`OracleScenarios.swift`](tests/OracleScenarios.swift) — Official-implementation oracle, via the proxy
 - [`ScenarioRunner.swift`](tests/ScenarioRunner.swift) — Generated suite/example
@@ -58,7 +59,6 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`EchoServiceImpl.swift`](examples/EchoServiceImpl.swift) — Echo: all four call shapes
 - [`EventBusDemo.swift`](examples/EventBusDemo.swift) — Event bus end-to-end
 - [`main.swift`](examples/InteropServerStdio/main.swift) — Generated suite/example
-- [`Pb.swift`](examples/Pb.swift) — Generated suite/example
 - [`StdioTransport.swift`](examples/StdioTransport.swift) — Generated suite/example
 - [`StructDcBridge.swift`](examples/StructDcBridge.swift) — Generated suite/example
 - [`StructDcBridgePure.swift`](examples/StructDcBridgePure.swift) — Generated suite/example
@@ -78,7 +78,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

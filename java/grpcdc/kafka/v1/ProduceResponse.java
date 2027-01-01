@@ -23,8 +23,7 @@ public final class ProduceResponse implements grpcdc.Marshaler, grpcdc.Unmarshal
         if (baseOffset != 0) { pbW.tag(2, 0); pbW.varint(baseOffset); }
         if (logAppendTimeMs != 0) { pbW.tag(3, 0); pbW.varint(logAppendTimeMs); }
         if (errorCode != 0) { pbW.tag(4, 0); pbW.varint(errorCode); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -34,24 +33,23 @@ public final class ProduceResponse implements grpcdc.Marshaler, grpcdc.Unmarshal
         baseOffset = 0L;
         logAppendTimeMs = 0L;
         errorCode = 0;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     partition = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     baseOffset = pbField.varintValue;
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     logAppendTimeMs = pbField.varintValue;
                 }
-                case 4 -> {
+                case (4 << 3) | 0 -> {
                     errorCode = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

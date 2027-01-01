@@ -36,7 +36,7 @@ public final class SidecarTransport: Transport {
     }
 
     public func Send(_ data: [UInt8]) throws {
-        if closedFlag { throw EndOfStreamError() }
+        if closedFlag || data.count > Codec.MaxDataPayload + Codec.HeaderLen { throw EndOfStreamError() }
         var frame = [UInt8](repeating: 0, count: 4)
         frame[0] = UInt8((data.count >> 24) & 0xff)
         frame[1] = UInt8((data.count >> 16) & 0xff)
@@ -49,6 +49,10 @@ public final class SidecarTransport: Transport {
     public func Recv() throws -> [UInt8] {
         let header = try readExact(4)
         let length = (Int(header[0]) << 24) | (Int(header[1]) << 16) | (Int(header[2]) << 8) | Int(header[3])
+        guard length <= Codec.MaxDataPayload + Codec.HeaderLen else {
+            Close()
+            throw EndOfStreamError()
+        }
         return try readExact(length)
     }
 

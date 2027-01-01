@@ -1,11 +1,12 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Connect compatibility · grpc-dc</title>
+<title>RPC compatibility · grpc-dc</title>
 <style>
 body { font: 1rem/1.5 system-ui; color: #153348; margin: 4vh auto; max-width: 72rem; padding: 0 1rem }
 h1 { line-height: 1.15 }
 label, input { display: inline-block; margin: .5rem .5rem .5rem 0 }
+[hidden] { display: none }
 details { border-top: 1px solid #adc5d2; padding: .75rem 0 }
 summary { cursor: pointer; font-weight: 600 }
 div { overflow: auto }
@@ -17,11 +18,12 @@ th:first-child { position: sticky; left: 0; text-align: left }
 .fail, .duplicate, .missing { color: #832504; background: #ffe8df }
 h2 { font-size: 1.1rem; padding: .6rem 1rem }
 </style>
-<h1>Connect compatibility</h1>
+<h1>RPC compatibility</h1>
 <!-- interactive -->
 <a href="./">Back to the generator</a>
 <p>Select the extracted report folder. The browser checks the JSON files locally. Use the browser scope for the public repository’s smaller CI matrix.</p>
-<label>Scope <select id="scope"><option value="all">Full source</option><option value="browser">Browser</option></select></label>
+<label>Scope <select id="scope"><option value="all">Full source</option><option value="browser">Browser</option><option value="codecs">Protobuf and DCS1</option><option value="browser-codecs">Browser protobuf and DCS1</option></select></label>
+<label id="engine-label" hidden>Browser engine <select id="engine"><option>chromium</option><option>firefox</option><option>webkit</option><option value="all">All three</option></select></label>
 <label>Report folder <input type="file" id="folder" webkitdirectory multiple></label>
 <main aria-live="polite"></main>
 <script type="module">
@@ -30,6 +32,8 @@ const folder = document.querySelector("#folder"), scope = document.querySelector
 const output = document.querySelector("main");
 async function show() {
   output.textContent = "";
+  const codecs = scope.value.endsWith("codecs");
+  document.querySelector("#engine-label").hidden = !codecs;
   const files = new Map();
   try {
     for (const file of folder.files) {
@@ -37,10 +41,10 @@ async function show() {
       const path = file.webkitRelativePath.split("/").slice(1).join("/");
       files.set(path, JSON.parse(await file.text()));
     }
-    output.innerHTML = report(files, scope.value === "browser").html;
+    output.innerHTML = report(files, scope.value.startsWith("browser"), codecs ? document.querySelector("#engine").value : null).html;
   } catch {
     output.textContent = "Invalid report. Select the folder containing the matrix JSON files.";
   }
 }
-folder.onchange = scope.onchange = show;
+document.querySelector("#engine").onchange = folder.onchange = scope.onchange = show;
 </script>

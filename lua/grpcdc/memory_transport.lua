@@ -3,6 +3,7 @@
 --- In-memory transport pair for tests (one queue per direction).
 --- recvMessage never blocks; client loops consult peerPump so the
 --- peer endpoint makes progress in this single-threaded runtime.
+local Queue = require("grpcdc.endpoint").StreamInput
 local MemoryTransport = {}
 MemoryTransport.__index = MemoryTransport
 
@@ -14,10 +15,16 @@ function MemoryTransport:send(data)
   if self.closedFlag then
     error(require("grpcdc.status").EndOfStream, 0)
   end
-  self.outbox[#self.outbox + 1] = data
+  if self.outbox.put then
+    self.outbox:put(data)
+  else
+    -- Preserve MemoryTransport.new with caller-owned Lua arrays.
+    self.outbox[#self.outbox + 1] = data
+  end
 end
 
 function MemoryTransport:recvMessage()
+  if self.inbox.get then return self.inbox:get() end
   if #self.inbox > 0 then
     return table.remove(self.inbox, 1)
   end
@@ -27,21 +34,43 @@ end
 function MemoryTransport:close()
   self.closedFlag = true
   self.inbox.closedFlag = true
+  self.ready = nil
 end
 
---- Pump the peer endpoint once (loopback progress hook).
-function MemoryTransport:peerPump()
-  if self.peer and self.peer.endpoint then
-    return self.peer.endpoint:pump()
+-- Only suspend an in-memory producer running under our own scheduler.
+-- A caller driving the endpoint by hand retains control of its coroutine.
+function MemoryTransport:yieldToPeer()
+  if self.driving and self.driving == coroutine.running() then coroutine.yield() end
+end
+
+function MemoryTransport:step(co)
+  self.driving = co
+  local ok, result = coroutine.resume(co)
+  self.driving = nil
+  if not ok then error(result, 0) end
+  if not self.closedFlag and coroutine.status(co) == "suspended" then
+    self.ready:put(co)
   end
-  return false
+end
+
+--- Route a pending request or cancellation before resuming a producer.
+function MemoryTransport:peerPump()
+  local peer = self.peer
+  if not peer or not peer.endpoint or peer.closedFlag or peer.driving then return false end
+  if not peer.ready then return peer.endpoint:pump() end
+  local producer = peer.ready:get()
+  local incoming = peer.inbox:hasData()
+  if incoming then peer:step(coroutine.create(function() peer.endpoint:pump() end)) end
+  if producer and not peer.closedFlag then peer:step(producer) end
+  return incoming or producer ~= nil
 end
 
 --- Returns the two transports of a connected pair.
 local function memoryTransportPair()
-  local aToB, bToA = {}, {}
+  local aToB, bToA = Queue.new(), Queue.new()
   local a = MemoryTransport.new(bToA, aToB)
   local b = MemoryTransport.new(aToB, bToA)
+  a.ready, b.ready = Queue.new(), Queue.new()
   a.peer = b
   b.peer = a
   return a, b

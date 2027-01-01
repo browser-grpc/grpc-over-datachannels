@@ -14,25 +14,26 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
-import { Channel } from "../index.js";
-import { dec, enc, sleep, tcpChannelForAddr } from "./kafka_helpers.js";
+import { Channel, StatusCode } from "../index.js";
+import { consume, dec, enc, makeTopic, sleep, tcpChannelForAddr } from "./kafka_helpers.js";
 import { KafkaStreamsClient } from "../src/kafka_streams_grpc_dc.js";
 import {
+  Aggregator,
   CreateTopologyRequest,
   DeleteTopologyRequest,
   DescribeTopologyRequest,
+  FetchWindowRequest,
   GetStoreValueRequest,
   ListTopologiesRequest,
   Operator,
+  Step,
   Topology,
 } from "../src/kafka_streams_pb.js";
 import { KafkaClient } from "../src/kafka_grpc_dc.js";
 import {
   ConsumeRequest,
-  CreateTopicsRequest,
   DeleteTopicsRequest,
   MetadataRequest,
-  NewTopic,
   ProduceRequest,
   Record,
 } from "../src/kafka_pb.js";
@@ -42,16 +43,6 @@ function makeClients() {
   const dc = tcpChannelForAddr(PROXY_ADDR);
   const channel = new Channel(dc);
   return { dc, kafka: new KafkaClient(channel), streams: new KafkaStreamsClient(channel) };
-}
-
-async function makeTopic(kafka, name) {
-  const created = await kafka.createTopics(
-    new CreateTopicsRequest({
-      topics: [new NewTopic({ name, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }),
-  );
-  assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
 }
 
 async function setupStreams(t, { partitions = 1 } = {}) {
@@ -70,13 +61,7 @@ async function setupStreams(t, { partitions = 1 } = {}) {
     dc.close();
   });
   for (const topic of [source, sink]) {
-    const created = await kafka.createTopics(
-      new CreateTopicsRequest({
-        topics: [new NewTopic({ name: topic, numPartitions: partitions, replicationFactor: 1 })],
-        timeoutMs: 15000,
-      }),
-    );
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
+    await makeTopic(kafka, topic, partitions);
   }
   const info = await streams.createTopology(
     new CreateTopologyRequest({
@@ -89,7 +74,7 @@ async function setupStreams(t, { partitions = 1 } = {}) {
     }),
   );
   assert.equal(info.state, "RUNNING");
-  return { kafka, streams, source, sink, name };
+  return { kafka, streams, source, sink, name, id, info };
 }
 
 async function produceLines(kafka, topic, lines, partition = 0) {
@@ -110,6 +95,8 @@ async function waitStore(streams, name, word, count) {
   for (let i = 0; i < 80; i++) {
     got = await streams.getStoreValue(new GetStoreValueRequest({ topology: name, key: word }));
     if (got.found && got.value === count) return got;
+    const state = await streams.describeTopology(new DescribeTopologyRequest({ name }));
+    assert.notEqual(state.state, "FAILED", state.error || "topology " + name + " failed");
     await sleep(250);
   }
   assert.fail(`store never reached ${word}=${count} (last: found=${got?.found} value=${got?.value})`);
@@ -119,59 +106,29 @@ async function drainSink(kafka, sink, partitions) {
   const finalCounts = {};
   let total = 0;
   for (let p = 0; p < partitions; p++) {
-    const stream = await kafka.consume(
-      new ConsumeRequest({ topic: sink, partition: p, offset: 0n, maxRecords: 200 }),
-    );
-    // The consume stream only yields when records exist, so
-    // an empty partition would block forever: race the first
-    // chunk against a timeout and move on when it loses.
-    const iter = stream[Symbol.asyncIterator]();
-    const first = await Promise.race([
-      iter.next(),
-      sleep(3000).then(() => null),
-    ]);
-    if (first && !first.done) {
-      const chunk = first.value;
-      assert.equal(chunk.errorCode, 0);
-      for (const r of chunk.records) {
-        finalCounts[dec(r.key)] = dec(r.value);
-        total++;
+    const request = new ConsumeRequest({ topic: sink, partition: p, offset: 0n, maxRecords: 200 });
+    let empty = true;
+    try {
+      for await (const chunk of await kafka.consume(request, { timeout: 3000 })) {
+        assert.equal(chunk.errorCode, 0);
+        for (const r of chunk.records) {
+          finalCounts[dec(r.key)] = dec(r.value);
+          total++;
+          empty = false;
+        }
+        // An empty partition never yields. For non-empty partitions, follow
+        // the high watermark even when the broker splits a fetch.
+        if (chunk.records.length && chunk.records.at(-1).offset + 1n >= chunk.highWatermark) break;
       }
+    } catch (error) {
+      if (!empty || error.code !== StatusCode.DEADLINE_EXCEEDED) throw error;
     }
-    await iter.return?.();
   }
   return { finalCounts, total };
 }
 
 test("kafka streams word count over gRPC", { skip: !PROXY_ADDR }, async (t) => {
-  const { dc, kafka, streams } = makeClients();
-  const id = randomUUID().slice(0, 12);
-  const source = `streams-in-${id}`;
-  const sink = `streams-out-${id}`;
-  const name = `wc-${id}`;
-  t.after(async () => {
-    try {
-      await streams.deleteTopology(new DeleteTopologyRequest({ name }));
-      await kafka.deleteTopics(new DeleteTopicsRequest({ topics: [source, sink] }));
-    } catch {
-      /* best effort */
-    }
-    dc.close();
-  });
-  await makeTopic(kafka, source);
-  await makeTopic(kafka, sink);
-
-  const info = await streams.createTopology(
-    new CreateTopologyRequest({
-      topology: new Topology({
-        name,
-        sourceTopic: source,
-        sinkTopic: sink,
-        operators: [Operator.TOKENIZE_WORDS, Operator.GROUP_BY_KEY, Operator.COUNT],
-      }),
-    }),
-  );
-  assert.equal(info.state, "RUNNING");
+  const { kafka, streams, source, sink, name, id, info } = await setupStreams(t);
   assert.equal(info.applicationId, `streams-${name}`);
 
   // An unsupported chain is rejected, not silently ignored.
@@ -189,30 +146,11 @@ test("kafka streams word count over gRPC", { skip: !PROXY_ADDR }, async (t) => {
   );
 
   const lines = ["hello world hello", "world of streams", "hello streams"];
-  for (const line of lines) {
-    const resp = await kafka.produce(
-      new ProduceRequest({
-        topic: source,
-        partition: 0,
-        records: [new Record({ value: enc(line) })],
-      }),
-    );
-    assert.equal(resp.errorCode, 0);
-  }
+  await produceLines(kafka, source, lines);
 
-  // Interactive query: hello x3, world x2, streams x2, of x1.
   const want = { hello: 3n, world: 2n, streams: 2n, of: 1n };
   for (const [word, count] of Object.entries(want)) {
-    let got = null;
-    for (let i = 0; i < 60; i++) {
-      got = await streams.getStoreValue(
-        new GetStoreValueRequest({ topology: name, key: word }),
-      );
-      if (got.found && got.value === count) break;
-      await sleep(250);
-    }
-    assert.equal(got.found, true, `store never counted ${word}`);
-    assert.equal(got.value, count, `wrong count for ${word}`);
+    await waitStore(streams, name, word, count);
   }
   const missing = await streams.getStoreValue(
     new GetStoreValueRequest({ topology: name, key: "absent" }),
@@ -221,19 +159,8 @@ test("kafka streams word count over gRPC", { skip: !PROXY_ADDR }, async (t) => {
 
   // The sink carries the running counts; the last record per
   // word is its final count.
-  const finalCounts = {};
-  const stream = await kafka.consume(
-    new ConsumeRequest({ topic: sink, partition: 0, offset: 0n, maxRecords: 50 }),
-  );
-  let seen = 0;
-  for await (const chunk of stream) {
-    assert.equal(chunk.errorCode, 0);
-    for (const r of chunk.records) {
-      finalCounts[dec(r.key)] = dec(r.value);
-      seen++;
-    }
-    if (seen >= 7) break;
-  }
+  const records = await consume(kafka, sink, 0, 8, { maxRecords: 50 });
+  const finalCounts = Object.fromEntries(records.map(r => [dec(r.key), dec(r.value)]));
   assert.deepEqual(finalCounts, { hello: "3", world: "2", streams: "2", of: "1" });
 });
 
@@ -349,13 +276,8 @@ test("kafka streams aggregation and stateless chain", { skip: !PROXY_ADDR }, asy
     dc.close();
   });
   for (const topic of [source, sink]) {
-    const created = await kafka.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }));
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
+    await makeTopic(kafka, topic);
   }
-  const { Step, Aggregator } = await import("../src/kafka_streams_pb.js");
   const info = await streams.createTopology(new CreateTopologyRequest({
     topology: new Topology({
       name,
@@ -394,77 +316,94 @@ test("kafka streams aggregation and stateless chain", { skip: !PROXY_ADDR }, asy
   assert.equal(one.found, false, "filtered record reached the store");
 });
 
-test("kafka streams tumbling window counts and FetchWindow", { skip: !PROXY_ADDR }, async (t) => {
+// Retention uses the event timestamp. Reserve two full minutes for the
+// longest fixture and keep all event times on or before the current clock.
+function windowOrigin(nowMs) {
+  const minute = 60_000n;
+  return (BigInt(nowMs) / minute - 2n) * minute;
+}
+
+test("Kafka window fixtures keep all events recent and aligned", () => {
+  for (const now of [Date.UTC(2025, 0, 1), Date.UTC(2030, 11, 31, 23, 59, 59, 999)]) {
+    const origin = windowOrigin(now);
+    assert.equal(origin % 60_000n, 0n);
+    assert.ok(origin + 120_000n <= BigInt(now));
+    assert.ok(origin + 180_000n > BigInt(now));
+  }
+});
+
+function countByValue(window) {
+  return [
+    new Step({ operator: Operator.SELECT_KEY, param: "value" }),
+    new Step({ operator: Operator.GROUP_BY_KEY }),
+    new Step(window),
+    new Step({ operator: Operator.COUNT }),
+  ];
+}
+
+async function setupWindow(t, label, steps) {
   const { dc, kafka, streams } = makeClients();
   const id = randomUUID().slice(0, 12);
-  const source = `streams-win-in-${id}`;
-  const sink = `streams-win-out-${id}`;
-  const name = `win-${id}`;
+  const source = `streams-${label}-in-${id}`;
+  const sink = `streams-${label}-out-${id}`;
+  const name = `${label}-${id}`;
   t.after(async () => {
     try {
       await streams.deleteTopology(new DeleteTopologyRequest({ name }));
-      await kafka.deleteTopics(new DeleteTopicsRequest({ topics: [source, sink] }));
-    } catch { /* best effort */ }
-    dc.close();
+    } finally {
+      try {
+        await kafka.deleteTopics(new DeleteTopicsRequest({ topics: [source, sink] }));
+      } finally {
+        dc.close();
+      }
+    }
   });
   for (const topic of [source, sink]) {
-    const created = await kafka.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }));
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
+    await makeTopic(kafka, topic);
   }
-  const { Step, FetchWindowRequest } = await import("../src/kafka_streams_pb.js");
-  const T0 = 1_699_999_980_000n; // 60s-window aligned (T0 % 60000 == 0)
   const info = await streams.createTopology(new CreateTopologyRequest({
-    topology: new Topology({
-      name,
-      sourceTopic: source,
-      sinkTopic: sink,
-      steps: [
-        new Step({ operator: Operator.SELECT_KEY, param: "value" }),
-        new Step({ operator: Operator.GROUP_BY_KEY }),
-        new Step({ operator: Operator.WINDOW_TUMBLING, windowSizeMs: 60000n }),
-        new Step({ operator: Operator.COUNT }),
-      ],
-    }),
+    topology: new Topology({ name, sourceTopic: source, sinkTopic: sink, steps }),
   }));
-  assert.equal(info.state, "RUNNING");
-  const produceAt = async (word, ts) => {
-    const resp = await kafka.produce(new ProduceRequest({
-      topic: source, partition: 0,
-      records: [new Record({ value: enc(word), timestampMs: ts })],
-    }));
+  assert.equal(info.state, "RUNNING", info.error || info.state);
+
+  const origin = windowOrigin(Date.now());
+  async function produce(offset, value, key) {
+    const record = new Record({ value: enc(value), timestampMs: origin + offset });
+    if (key !== undefined) record.key = enc(key);
+    const resp = await kafka.produce(new ProduceRequest({ topic: source, partition: 0, records: [record] }));
     assert.equal(resp.errorCode, 0);
-  };
-  // Window A [T0, T0+60s): apple x2, banana x1.
-  // Window B [T0+60s, T0+120s): apple x1.
-  await produceAt("apple", T0 + 1000n);
-  await produceAt("apple", T0 + 2000n);
-  await produceAt("banana", T0 + 3000n);
-  await produceAt("apple", T0 + 61000n);
-  const fetchWin = async (key, start, end) => {
-    let got = null;
+  }
+  function fetchWindow(key, start, end) {
+    return streams.fetchWindow(new FetchWindowRequest({
+      topology: name, key, windowStartMs: origin + start, windowEndMs: origin + end,
+    }));
+  }
+  async function expectCount(key, start, end, want) {
+    let got;
     for (let i = 0; i < 80; i++) {
-      got = await streams.fetchWindow(new FetchWindowRequest({
-        topology: name, key, windowStartMs: start, windowEndMs: end,
-      }));
-      if (got.found) break;
+      got = await fetchWindow(key, start, end);
+      if (got.found && got.value === want) return;
+      const state = await streams.describeTopology(new DescribeTopologyRequest({ name }));
+      assert.equal(state.state, "RUNNING", state.error || state.state);
       await sleep(250);
     }
-    return got;
-  };
-  const aApple = await fetchWin("apple", T0, T0 + 60000n);
-  assert.equal(aApple.found, true);
-  assert.equal(aApple.value, 2n);
-  const bApple = await fetchWin("apple", T0 + 60000n, T0 + 120000n);
-  assert.equal(bApple.value, 1n);
-  const aBanana = await fetchWin("banana", T0, T0 + 60000n);
-  assert.equal(aBanana.value, 1n);
-  const none = await streams.fetchWindow(new FetchWindowRequest({
-    topology: name, key: "apple", windowStartMs: T0 + 120000n, windowEndMs: T0 + 180000n,
+    assert.fail(`${label} ${key} [${start},${end}) at ${origin} expected ${want}, got ${got.found ? got.value : "missing"}`);
+  }
+  return { produce, fetchWindow, expectCount };
+}
+
+test("kafka streams tumbling window counts and FetchWindow", { skip: !PROXY_ADDR }, async (t) => {
+  const { produce, expectCount, fetchWindow } = await setupWindow(t, "win", countByValue({
+    operator: Operator.WINDOW_TUMBLING, windowSizeMs: 60_000n,
   }));
-  assert.equal(none.found, false);
+  await produce(1_000n, "apple");
+  await produce(2_000n, "apple");
+  await produce(3_000n, "banana");
+  await produce(61_000n, "apple");
+  await expectCount("apple", 0n, 60_000n, 2n);
+  await expectCount("apple", 60_000n, 120_000n, 1n);
+  await expectCount("banana", 0n, 60_000n, 1n);
+  assert.equal((await fetchWindow("apple", 120_000n, 180_000n)).found, false);
 });
 
 test("kafka streams group membership splits partitions", { skip: !PROXY_ADDR }, async (t) => {
@@ -483,11 +422,7 @@ test("kafka streams group membership splits partitions", { skip: !PROXY_ADDR }, 
     dc.close();
   });
   for (const topic of [source, sinkA, sinkB]) {
-    const created = await kafka.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 4, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }));
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
+    await makeTopic(kafka, topic, 4);
   }
   const chain = [Operator.TOKENIZE_WORDS, Operator.GROUP_BY_KEY, Operator.COUNT];
   const mk = (name, sinkTopic) => streams.createTopology(new CreateTopologyRequest({
@@ -547,11 +482,7 @@ test("kafka streams exactly-once commits sink and offsets atomically", { skip: !
     dc.close();
   });
   for (const topic of [source, sink]) {
-    const created = await kafka.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }));
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
+    await makeTopic(kafka, topic);
   }
   const { ProcessingGuarantee } = await import("../src/kafka_streams_pb.js");
   const info = await streams.createTopology(new CreateTopologyRequest({
@@ -569,23 +500,12 @@ test("kafka streams exactly-once commits sink and offsets atomically", { skip: !
   await waitStore(streams, name, "eos", 3n);
   // read_committed must see exactly the committed counts:
   // final records eos=3, test=1, and nothing aborted/duplicated.
-  const finalCounts = {};
-  let total = 0;
-  const stream = await kafka.consume(new ConsumeRequest({
-    topic: sink, partition: 0, offset: 0n, maxRecords: 50, readCommitted: true,
-  }));
-  const iter = stream[Symbol.asyncIterator]();
-  const first = await Promise.race([iter.next(), sleep(8000).then(() => null)]);
-  assert.ok(first && !first.done, "no read_committed records from EXACTLY_ONCE sink");
-  for (const r of first.value.records) {
-    finalCounts[dec(r.key)] = dec(r.value);
-    total++;
-  }
-  await iter.return?.();
+  const records = await consume(kafka, sink, 0, 4, { maxRecords: 50, readCommitted: true });
+  const finalCounts = Object.fromEntries(records.map(r => [dec(r.key), dec(r.value)]));
   assert.deepEqual(finalCounts, { eos: "3", test: "1" });
   // Every emitted increment committed exactly once:
   // eos: 1,2,3 (3 records) + test: 1 (1 record).
-  assert.equal(total, 4);
+  assert.equal(records.length, 4);
 });
 
 test("kafka streams stream-table join enriches records", { skip: !PROXY_ADDR }, async (t) => {
@@ -603,11 +523,7 @@ test("kafka streams stream-table join enriches records", { skip: !PROXY_ADDR }, 
     dc.close();
   });
   for (const topic of [source, table, sink]) {
-    const created = await kafka.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }));
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
+    await makeTopic(kafka, topic);
   }
   // Table: user id -> profile name.
   for (const [k, v] of [["u1", "Ada"], ["u2", "Grace"]]) {
@@ -617,7 +533,6 @@ test("kafka streams stream-table join enriches records", { skip: !PROXY_ADDR }, 
     }));
     assert.equal(resp.errorCode, 0);
   }
-  const { Step } = await import("../src/kafka_streams_pb.js");
   const info = await streams.createTopology(new CreateTopologyRequest({
     topology: new Topology({
       name,
@@ -637,102 +552,21 @@ test("kafka streams stream-table join enriches records", { skip: !PROXY_ADDR }, 
     assert.equal(resp.errorCode, 0);
   }
   // Sink must carry enriched values and drop u3 (no table entry).
-  const joined = {};
-  let total = 0;
-  for (let i = 0; i < 60 && total < 2; i++) {
-    const stream = await kafka.consume(new ConsumeRequest({
-      topic: sink, partition: 0, offset: 0n, maxRecords: 50,
-    }));
-    const iter = stream[Symbol.asyncIterator]();
-    const first = await Promise.race([iter.next(), sleep(1000).then(() => null)]);
-    if (first && !first.done) {
-      total = 0;
-      for (const r of first.value.records) {
-        joined[dec(r.key)] = dec(r.value);
-        total++;
-      }
-    }
-    await iter.return?.();
-    if (total < 2) await sleep(250);
-  }
+  const records = await consume(kafka, sink, 0, 2, { maxRecords: 50 });
+  const joined = Object.fromEntries(records.map(r => [dec(r.key), dec(r.value)]));
   assert.deepEqual(joined, { u1: "clicked:Ada", u2: "bought:Grace" });
-  assert.equal(total, 2, "record without a table entry must be dropped");
+  assert.equal(records.length, 2, "record without a table entry must be dropped");
 });
 
 test("kafka streams session window merges by gap", { skip: !PROXY_ADDR }, async (t) => {
-  const { dc, kafka, streams } = makeClients();
-  const id = randomUUID().slice(0, 12);
-  const source = `streams-sess-in-${id}`;
-  const sink = `streams-sess-out-${id}`;
-  const name = `sess-${id}`;
-  t.after(async () => {
-    try {
-      await streams.deleteTopology(new DeleteTopologyRequest({ name }));
-      await kafka.deleteTopics(new DeleteTopicsRequest({ topics: [source, sink] }));
-    } catch { /* best effort */ }
-    dc.close();
-  });
-  for (const topic of [source, sink]) {
-    const created = await kafka.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }));
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
-  }
-  const { Step, FetchWindowRequest } = await import("../src/kafka_streams_pb.js");
-  // CreateTopics may return before both leaders are visible to the
-  // topology task. Poll metadata without auto-creating a missing topic.
-  for (let attempt = 0; ; attempt++) {
-    const { topics } = await kafka.metadata(new MetadataRequest({ topics: [source, sink] }));
-    if ([source, sink].every(topic => topics.some(t => t.name === topic && t.errorCode === 0 &&
-        t.partitions.length === 1 && t.partitions[0].errorCode === 0 && t.partitions[0].leaderId >= 0))) break;
-    assert.ok(attempt < 49, "Kafka session fixture did not acquire both leaders");
-    await sleep(100);
-  }
-  // Preserve the exact event-time gaps without depending on retention of
-  // historical timestamps or the broker accepting future-dated records.
-  const T0 = BigInt(Date.now()) - 120_000n;
-  const info = await streams.createTopology(new CreateTopologyRequest({
-    topology: new Topology({
-      name, sourceTopic: source, sinkTopic: sink,
-      steps: [
-        new Step({ operator: Operator.SELECT_KEY, param: "value" }),
-        new Step({ operator: Operator.GROUP_BY_KEY }),
-        new Step({ operator: Operator.WINDOW_SESSION, gapMs: 30000n }),
-        new Step({ operator: Operator.COUNT }),
-      ],
-    }),
+  const { produce, expectCount } = await setupWindow(t, "sess", countByValue({
+    operator: Operator.WINDOW_SESSION, gapMs: 30_000n,
   }));
-  assert.equal(info.state, "RUNNING");
-  const at = async (word, off) => {
-    const resp = await kafka.produce(new ProduceRequest({
-      topic: source, partition: 0,
-      records: [new Record({ value: enc(word), timestampMs: T0 + off })],
-    }));
-    assert.equal(resp.errorCode, 0);
-  };
-  // clicks at +0s, +10s (same session, gap 30s), +120s (new).
-  await at("click", 0n);
-  await at("click", 10_000n);
-  await at("click", 120_000n);
-  const fetchWin = async (start, end) => {
-    let got = null;
-    for (let i = 0; i < 80; i++) {
-      got = await streams.fetchWindow(new FetchWindowRequest({
-        topology: name, key: "click", windowStartMs: start, windowEndMs: end,
-      }));
-      if (got.found) return got;
-      const state = await streams.describeTopology(new DescribeTopologyRequest({ name }));
-      assert.equal(state.state, "RUNNING", state.error || state.state);
-      await sleep(250);
-    }
-    assert.fail("Missing click session at offset " + (start - T0) + "ms");
-  };
-  const s1 = await fetchWin(T0, T0 + 10_001n);
-  assert.equal(s1.found, true);
-  assert.equal(s1.value, 2n);
-  const s2 = await fetchWin(T0 + 120_000n, T0 + 120_001n);
-  assert.equal(s2.value, 1n);
+  await produce(0n, "click");
+  await produce(10_000n, "click");
+  await produce(120_000n, "click");
+  await expectCount("click", 0n, 10_001n, 2n);
+  await expectCount("click", 120_000n, 120_001n, 1n);
 });
 
 test("kafka streams cogroup folds extra topics into the store", { skip: !PROXY_ADDR }, async (t) => {
@@ -750,13 +584,8 @@ test("kafka streams cogroup folds extra topics into the store", { skip: !PROXY_A
     dc.close();
   });
   for (const topic of [source, extra, sink]) {
-    const created = await kafka.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }));
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
+    await makeTopic(kafka, topic);
   }
-  const { Step } = await import("../src/kafka_streams_pb.js");
   const info = await streams.createTopology(new CreateTopologyRequest({
     topology: new Topology({
       name, sourceTopic: source, sinkTopic: sink, cogroupSources: [extra],
@@ -777,17 +606,10 @@ test("kafka streams cogroup folds extra topics into the store", { skip: !PROXY_A
   await put(source, "a", "5");
   await put(extra, "a", "7");
   await put(extra, "b", "3");
-  // Store for "a": main aggregate (5) + cogroup fold (7) in
-  // some order; wait until the total reaches 12.
-  let got = null;
-  for (let i = 0; i < 80; i++) {
-    got = await streams.getStoreValue(new GetStoreValueRequest({ topology: name, key: "a" }));
-    if (got.found && got.value === 12n) break;
-    await sleep(250);
-  }
-  assert.equal(got?.value, 12n, `cogroup total wrong: ${got?.value}`);
-  const b = await streams.getStoreValue(new GetStoreValueRequest({ topology: name, key: "b" }));
-  assert.equal(b.value, 3n);
+  // Observing the fold for "a" does not mean the worker has applied the
+  // following record for "b". Check each result against its own key.
+  await waitStore(streams, name, "a", 12n);
+  await waitStore(streams, name, "b", 3n);
 });
 
 test("kafka streams global table join sees all partitions", { skip: !PROXY_ADDR }, async (t) => {
@@ -805,11 +627,7 @@ test("kafka streams global table join sees all partitions", { skip: !PROXY_ADDR 
     dc.close();
   });
   for (const [topic, parts] of [[source, 1], [table, 3], [sink, 1]]) {
-    const created = await kafka.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: parts, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }));
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
+    await makeTopic(kafka, topic, parts);
   }
   // Table entries spread across all 3 partitions.
   for (let p = 0; p < 3; p++) {
@@ -819,7 +637,6 @@ test("kafka streams global table join sees all partitions", { skip: !PROXY_ADDR 
     }));
     assert.equal(resp.errorCode, 0);
   }
-  const { Step } = await import("../src/kafka_streams_pb.js");
   const info = await streams.createTopology(new CreateTopologyRequest({
     topology: new Topology({
       name, sourceTopic: source, tableTopic: table, sinkTopic: sink,
@@ -834,19 +651,8 @@ test("kafka streams global table join sees all partitions", { skip: !PROXY_ADDR 
     }));
     assert.equal(resp.errorCode, 0);
   }
-  const joined = {};
-  let total = 0;
-  for (let i = 0; i < 60 && total < 3; i++) {
-    const stream = await kafka.consume(new ConsumeRequest({ topic: sink, partition: 0, offset: 0n, maxRecords: 50 }));
-    const iter = stream[Symbol.asyncIterator]();
-    const first = await Promise.race([iter.next(), sleep(1000).then(() => null)]);
-    if (first && !first.done) {
-      total = 0;
-      for (const r of first.value.records) { joined[dec(r.key)] = dec(r.value); total++; }
-    }
-    await iter.return?.();
-    if (total < 3) await sleep(250);
-  }
+  const records = await consume(kafka, sink, 0, 3, { maxRecords: 50 });
+  const joined = Object.fromEntries(records.map(r => [dec(r.key), dec(r.value)]));
   assert.deepEqual(joined, { k0: "hit=T0", k1: "hit=T1", k2: "hit=T2" });
 });
 
@@ -898,13 +704,8 @@ test("kafka streams PROCESS routes through a client-hosted processor", { skip: !
     dc.close();
   });
   for (const topic of [source, sink]) {
-    const created = await kafka.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }));
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
+    await makeTopic(kafka, topic);
   }
-  const { Step } = await import("../src/kafka_streams_pb.js");
   const info = await streams.createTopology(new CreateTopologyRequest({
     topology: new Topology({
       name, sourceTopic: source, sinkTopic: sink,
@@ -918,19 +719,9 @@ test("kafka streams PROCESS routes through a client-hosted processor", { skip: !
     }));
     assert.equal(resp.errorCode, 0);
   }
-  const got = {};
-  let total = 0;
-  for (let i = 0; i < 60 && total < 3; i++) {
-    const stream = await kafka.consume(new ConsumeRequest({ topic: sink, partition: 0, offset: 0n, maxRecords: 50 }));
-    const iter = stream[Symbol.asyncIterator]();
-    const first = await Promise.race([iter.next(), sleep(1000).then(() => null)]);
-    if (first && !first.done) {
-      total = 0;
-      for (const r of first.value.records) { got[dec(r.value)] = dec(r.key); total++; }
-    }
-    await iter.return?.();
-    if (total < 3) await sleep(250);
-  }
+  // Exercise a processor reply split across multiple Consume frames.
+  const records = await consume(kafka, sink, 0, 3, { maxRecords: 1 });
+  const got = Object.fromEntries(records.map(r => [dec(r.value), dec(r.key)]));
   assert.deepEqual(got, { HELLO: "a", AGAIN: "a", WORLD: "b" });
   // ProcessorContext wrote call counts into the topology store.
   const calls = await streams.getStoreValue(new GetStoreValueRequest({ topology: name, key: "a" }));
@@ -945,7 +736,6 @@ import { KAFKA_STREAMS_SCENARIOS } from "./kafka_streams_scenarios.generated.js"
 
 for (const scenario of KAFKA_STREAMS_SCENARIOS) {
   test(`kafka streams generated scenario: ${scenario.name}`, { skip: !PROXY_ADDR }, async (t) => {
-    const { Step, Aggregator } = await import("../src/kafka_streams_pb.js");
     const { kafka, streams, source, sink, name } = await setupStreams(t);
     void kafka;
     void streams;
@@ -968,11 +758,7 @@ for (const scenario of KAFKA_STREAMS_SCENARIOS) {
       dc.close();
     });
     for (const topic of [src, out]) {
-      const created = await k2.createTopics(new CreateTopicsRequest({
-        topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-        timeoutMs: 15000,
-      }));
-      assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
+      await makeTopic(k2, topic);
     }
     const steps = scenario.chain.map((st) => new Step({
       operator: Operator[st.operator],
@@ -987,8 +773,9 @@ for (const scenario of KAFKA_STREAMS_SCENARIOS) {
     for (const [key, value] of Object.entries(scenario.store)) {
       await waitStore(s2, topoName, key, BigInt(value));
     }
-    const { finalCounts } = await drainSink(k2, out, 1);
-    assert.deepEqual(finalCounts, scenario.sink);
+    const records = await consume(k2, out, 0, scenario.sinkRecords, { maxRecords: 1 });
+    assert.equal(records.length, scenario.sinkRecords);
+    assert.deepEqual(Object.fromEntries(records.map(r => [dec(r.key), dec(r.value)])), scenario.sink);
   });
 }
 
@@ -1006,11 +793,7 @@ test("kafka streams state_dir restores from changelog on recreate", { skip: !PRO
     dc.close();
   });
   for (const topic of [source, sink]) {
-    const created = await kafka.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }));
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
+    await makeTopic(kafka, topic);
   }
   const mk = () => streams.createTopology(new CreateTopologyRequest({
     topology: new Topology({
@@ -1053,11 +836,7 @@ test("kafka streams EXACTLY_ONCE + state_dir: changelog commits in the batch tra
     dc.close();
   });
   for (const topic of [source, sink]) {
-    const created = await kafka.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }));
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
+    await makeTopic(kafka, topic);
   }
   const { ProcessingGuarantee } = await import("../src/kafka_streams_pb.js");
   const mk = () => streams.createTopology(new CreateTopologyRequest({
@@ -1071,7 +850,7 @@ test("kafka streams EXACTLY_ONCE + state_dir: changelog commits in the batch tra
   await produceLines(kafka, source, ["atomic atomic state"]);
   await waitStore(streams, name, "atomic", 2n);
   // The changelog topic exists and holds the snapshot.
-  const meta = await kafka.metadata(new (await import("../src/kafka_pb.js")).MetadataRequest({ topics: [] }));
+  const meta = await kafka.metadata(new MetadataRequest({ topics: [] }));
   const changelogName = `streams-${name}-store-changelog`;
   assert.ok(meta.topics.some((x) => x.name === changelogName), "changelog topic missing");
   // Delete + recreate: restore comes from the changelog
@@ -1087,18 +866,10 @@ test("kafka streams EXACTLY_ONCE + state_dir: changelog commits in the batch tra
     await sleep(250);
   }
   assert.equal(restored?.value, 2n);
-  const stream = await kafka.consume(new ConsumeRequest({
-    topic: sink, partition: 0, offset: 0n, maxRecords: 50, readCommitted: true,
-  }));
-  const iter = stream[Symbol.asyncIterator]();
-  const first = await Promise.race([iter.next(), sleep(8000).then(() => null)]);
-  assert.ok(first && !first.done);
-  const final = {};
-  let total = 0;
-  for (const r of first.value.records) { final[dec(r.key)] = dec(r.value); total++; }
-  await iter.return?.();
+  const records = await consume(kafka, sink, 0, 3, { maxRecords: 50, readCommitted: true });
+  const final = Object.fromEntries(records.map(r => [dec(r.key), dec(r.value)]));
   assert.deepEqual(final, { atomic: "2", state: "1" });
-  assert.equal(total, 3);
+  assert.equal(records.length, 3);
 });
 
 test("kafka streams standby promotes with a warm store on delete", { skip: !PROXY_ADDR }, async (t) => {
@@ -1162,119 +933,25 @@ test("kafka streams standby promotes with a warm store on delete", { skip: !PROX
 });
 
 test("kafka streams hopping window counts", { skip: !PROXY_ADDR }, async (t) => {
-  const { dc, kafka, streams } = makeClients();
-  const id = randomUUID().slice(0, 12);
-  const source = `streams-hop-in-${id}`;
-  const sink = `streams-hop-out-${id}`;
-  const name = `hop-${id}`;
-  t.after(async () => {
-    try {
-      await streams.deleteTopology(new DeleteTopologyRequest({ name }));
-      await kafka.deleteTopics(new DeleteTopicsRequest({ topics: [source, sink] }));
-    } catch { /* best effort */ }
-    dc.close();
-  });
-  for (const topic of [source, sink]) {
-    const created = await kafka.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }));
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
-  }
-  const { Step, FetchWindowRequest } = await import("../src/kafka_streams_pb.js");
-  const T0 = 1_699_999_980_000n;
-  await streams.createTopology(new CreateTopologyRequest({
-    topology: new Topology({
-      name, sourceTopic: source, sinkTopic: sink,
-      steps: [
-        new Step({ operator: Operator.SELECT_KEY, param: "value" }),
-        new Step({ operator: Operator.GROUP_BY_KEY }),
-        new Step({ operator: Operator.WINDOW_HOPPING, windowSizeMs: 60000n, windowAdvanceMs: 30000n }),
-        new Step({ operator: Operator.COUNT }),
-      ],
-    }),
+  const { produce, expectCount } = await setupWindow(t, "hop", countByValue({
+    operator: Operator.WINDOW_HOPPING, windowSizeMs: 60_000n, windowAdvanceMs: 30_000n,
   }));
-  const at = async (off) => {
-    const resp = await kafka.produce(new ProduceRequest({
-      topic: source, partition: 0,
-      records: [new Record({ value: enc("tick"), timestampMs: T0 + off })],
-    }));
-    assert.equal(resp.errorCode, 0);
-  };
-  await at(10_000n); // windows [T0-30s, T0+30s) and [T0, T0+60s)
-  await at(40_000n); // windows [T0, T0+60s) and [T0+30s, T0+90s)
-  const fetchWin = async (start, end, want) => {
-    let got = null;
-    for (let i = 0; i < 80; i++) {
-      got = await streams.fetchWindow(new FetchWindowRequest({
-        topology: name, key: "tick", windowStartMs: start, windowEndMs: end,
-      }));
-      if (got.found && got.value === want) return;
-      await sleep(250);
-    }
-    assert.fail(`window [${start},${end}) never reached ${want} (got ${got?.value})`);
-  };
-  await fetchWin(T0 - 30_000n, T0 + 30_000n, 1n);
-  await fetchWin(T0, T0 + 60_000n, 2n);
-  await fetchWin(T0 + 30_000n, T0 + 90_000n, 1n);
+  await produce(10_000n, "tick");
+  await produce(40_000n, "tick");
+  await expectCount("tick", -30_000n, 30_000n, 1n);
+  await expectCount("tick", 0n, 60_000n, 2n);
+  await expectCount("tick", 30_000n, 90_000n, 1n);
 });
 
 test("kafka streams sliding window aggregates by record time", { skip: !PROXY_ADDR }, async (t) => {
-  const { dc, kafka, streams } = makeClients();
-  const id = randomUUID().slice(0, 12);
-  const source = `streams-sld-in-${id}`;
-  const sink = `streams-sld-out-${id}`;
-  const name = `sld-${id}`;
-  t.after(async () => {
-    try {
-      await streams.deleteTopology(new DeleteTopologyRequest({ name }));
-      await kafka.deleteTopics(new DeleteTopicsRequest({ topics: [source, sink] }));
-    } catch { /* best effort */ }
-    dc.close();
-  });
-  for (const topic of [source, sink]) {
-    const created = await kafka.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-      timeoutMs: 15000,
-    }));
-    assert.deepEqual(created.results.map((r) => r.errorCode), [0]);
-  }
-  const { Step, FetchWindowRequest, Aggregator } = await import("../src/kafka_streams_pb.js");
-  const T0 = 1_699_999_980_000n;
-  await streams.createTopology(new CreateTopologyRequest({
-    topology: new Topology({
-      name, sourceTopic: source, sinkTopic: sink,
-      steps: [
-        new Step({ operator: Operator.GROUP_BY_KEY }),
-        new Step({ operator: Operator.WINDOW_SLIDING, windowSizeMs: 10000n }),
-        new Step({ operator: Operator.AGGREGATE, aggregator: Aggregator.AGGREGATE_COUNT }),
-      ],
-    }),
-  }));
-  // Records are pre-keyed "evt"; each counts 1 per window.
-  const at = async (off) => {
-    const resp = await kafka.produce(new ProduceRequest({
-      topic: source, partition: 0,
-      records: [new Record({ key: enc("evt"), value: enc("x"), timestampMs: T0 + off })],
-    }));
-    assert.equal(resp.errorCode, 0);
-  };
-  await at(0n);
-  await at(5_000n);
-  await at(30_000n);
-  // Window anchored at first record: [T0-9999, T0+1) has 1;
-  // window anchored at second: [T0-4999, T0+5001) has 2.
-  const fetchWin = async (start, end, want) => {
-    let got = null;
-    for (let i = 0; i < 80; i++) {
-      got = await streams.fetchWindow(new FetchWindowRequest({
-        topology: name, key: "evt", windowStartMs: start, windowEndMs: end,
-      }));
-      if (got.found && got.value === want) return;
-      await sleep(250);
-    }
-    assert.fail(`sliding window [${start},${end}) never reached ${want} (got ${got?.value})`);
-  };
-  await fetchWin(T0 - 9_999n, T0 + 1n, 1n);
-  await fetchWin(T0 - 4_999n, T0 + 5_001n, 2n);
+  const { produce, expectCount } = await setupWindow(t, "sld", [
+    new Step({ operator: Operator.GROUP_BY_KEY }),
+    new Step({ operator: Operator.WINDOW_SLIDING, windowSizeMs: 10_000n }),
+    new Step({ operator: Operator.AGGREGATE, aggregator: Aggregator.AGGREGATE_COUNT }),
+  ]);
+  await produce(0n, "x", "evt");
+  await produce(5_000n, "x", "evt");
+  await produce(30_000n, "x", "evt");
+  await expectCount("evt", -9_999n, 1n, 1n);
+  await expectCount("evt", -4_999n, 5_001n, 2n);
 });

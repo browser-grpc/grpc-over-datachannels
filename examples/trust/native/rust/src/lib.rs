@@ -89,31 +89,6 @@ pub fn verify<'a>(expected: &Value, p: &'a Value) -> Option<&'a str> {
         .ok()?
         .then_some(tag)
 }
-#[cfg(test)]
-macro_rules! message {
-    ($($t:ident),*) => {$(
-        impl grpc_dc::Message for pb::$t {
-            fn encode(&self) -> Vec<u8> { pb::$t::encode(self) }
-            fn decode(bytes:&[u8]) -> Result<Self,grpc_dc::Status> {
-                pb::$t::decode(bytes).map_err(grpc_dc::Status::invalid_argument)
-            }
-        }
-    )*};
-}
-#[cfg(test)]
-message!(
-    Empty,
-    Action,
-    Confirmed,
-    Result,
-    Roster,
-    Submission,
-    Receipt,
-    Comment,
-    Comments,
-    RosterQuery
-);
-
 // The application selects a live eligible root and scope for the slot and
 // commits the returned nullifier atomically after rechecking that snapshot.
 pub struct Snapshot {

@@ -15,10 +15,6 @@ function handleError(f, args) {
     }
 }
 
-const cachedTextDecoder = (typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8', { ignoreBOM: true, fatal: true }) : { decode: () => { throw Error('TextDecoder not available') } } );
-
-if (typeof TextDecoder !== 'undefined') { cachedTextDecoder.decode(); };
-
 let cachedUint8ArrayMemory0 = null;
 
 function getUint8ArrayMemory0() {
@@ -27,6 +23,15 @@ function getUint8ArrayMemory0() {
     }
     return cachedUint8ArrayMemory0;
 }
+
+function getArrayU8FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
+}
+
+const cachedTextDecoder = (typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8', { ignoreBOM: true, fatal: true }) : { decode: () => { throw Error('TextDecoder not available') } } );
+
+if (typeof TextDecoder !== 'undefined') { cachedTextDecoder.decode(); };
 
 function getStringFromWasm0(ptr, len) {
     ptr = ptr >>> 0;
@@ -115,11 +120,18 @@ function passArray8ToWasm0(arg, malloc) {
     WASM_VECTOR_LEN = arg.length;
     return ptr;
 }
-
-function getArrayU8FromWasm0(ptr, len) {
-    ptr = ptr >>> 0;
-    return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
+/**
+ * Keep the validated IDs in the host string.
+ * @param {string} text
+ * @returns {number}
+ */
+export function rpcTraceparent(text) {
+    const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.rpcTraceparent(ptr0, len0);
+    return ret;
 }
+
 /**
  * @param {number} code_v
  * @returns {string}
@@ -138,12 +150,148 @@ export function codeString(code_v) {
 }
 
 /**
+ * Pass at most 20 bytes from the current position. total includes
+ * the rest of the field, which stays in the caller's byte array.
+ * @param {Uint8Array} prefix
+ * @param {number} total
+ * @param {number} wire
+ * @param {Uint8Array} out
+ * @returns {number}
+ */
+export function rpcPbScan(prefix, total, wire, out) {
+    const ptr0 = passArray8ToWasm0(prefix, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    var ptr1 = passArray8ToWasm0(out, wasm.__wbindgen_malloc);
+    var len1 = WASM_VECTOR_LEN;
+    const ret = wasm.rpcPbScan(ptr0, len0, total, wire, ptr1, len1, out);
+    return ret;
+}
+
+/**
+ * @param {number} ms
+ * @returns {string}
+ */
+export function rpcTimeoutWrite(ms) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.rpcTimeoutWrite(ms);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * Pass only a header view. The payload stays in JS memory.
+ * @param {number} kind
+ * @param {number} id
+ * @param {number} len
+ * @param {Uint8Array} out
+ * @returns {number}
+ */
+export function rpcFrameWrite(kind, id, len, out) {
+    var ptr0 = passArray8ToWasm0(out, wasm.__wbindgen_malloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.rpcFrameWrite(kind, id, len, ptr0, len0, out);
+    return ret;
+}
+
+/**
+ * See dc_control_json. A successful result always contains at least one byte.
+ * @param {number} op
+ * @param {Uint8Array} data
+ * @returns {Uint8Array | undefined}
+ */
+export function rpcControlJson(op, data) {
+    const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.rpcControlJson(op, ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    }
+    return v2;
+}
+
+/**
+ * @param {Uint8Array} header
+ * @param {number} total
+ * @returns {number}
+ */
+export function rpcFrameRead(header, total) {
+    const ptr0 = passArray8ToWasm0(header, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.rpcFrameRead(ptr0, len0, total);
+    return ret;
+}
+
+let cachedFloat64ArrayMemory0 = null;
+
+function getFloat64ArrayMemory0() {
+    if (cachedFloat64ArrayMemory0 === null || cachedFloat64ArrayMemory0.byteLength === 0) {
+        cachedFloat64ArrayMemory0 = new Float64Array(wasm.memory.buffer);
+    }
+    return cachedFloat64ArrayMemory0;
+}
+
+function getArrayF64FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
+}
+/**
+ * Keep seconds and nanoseconds separate for hosts with exact durations.
+ * Both components fit in the exact integer range of JavaScript numbers.
+ * @param {string} text
+ * @returns {Float64Array | undefined}
+ */
+export function rpcTimeoutParts(text) {
+    const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.rpcTimeoutParts(ptr0, len0);
+    let v2;
+    if (ret[0] !== 0) {
+        v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    }
+    return v2;
+}
+
+/**
  * @param {number} code_v
  * @returns {number}
  */
 export function codeHttpStatus(code_v) {
     const ret = wasm.codeHttpStatus(code_v);
     return ret;
+}
+
+/**
+ * @param {bigint} value
+ * @param {Uint8Array} out
+ * @returns {number}
+ */
+export function rpcPbWrite(value, out) {
+    var ptr0 = passArray8ToWasm0(out, wasm.__wbindgen_malloc);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.rpcPbWrite(value, ptr0, len0, out);
+    return ret >>> 0;
+}
+
+/**
+ * JavaScript clocks use fractional milliseconds. Preserve the wire
+ * precision for small inputs and avoid overflowing a nanosecond counter.
+ * @param {string} text
+ * @returns {number | undefined}
+ */
+export function rpcTimeoutRead(text) {
+    const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.rpcTimeoutRead(ptr0, len0);
+    return ret[0] === 0 ? undefined : ret[1];
 }
 
 const ConnectAdapterFinalization = (typeof FinalizationRegistry === 'undefined')
@@ -155,6 +303,14 @@ const ConnectAdapterFinalization = (typeof FinalizationRegistry === 'undefined')
  */
 export class ConnectAdapter {
 
+    static __wrap(ptr) {
+        ptr = ptr >>> 0;
+        const obj = Object.create(ConnectAdapter.prototype);
+        obj.__wbg_ptr = ptr;
+        ConnectAdapterFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+
     __destroy_into_raw() {
         const ptr = this.__wbg_ptr;
         this.__wbg_ptr = 0;
@@ -165,6 +321,15 @@ export class ConnectAdapter {
     free() {
         const ptr = this.__destroy_into_raw();
         wasm.__wbg_connectadapter_free(ptr, 0);
+    }
+    /**
+     * Dispatch unknown procedures through the server registry so a
+     * missing method returns UNIMPLEMENTED without closing the channel.
+     * @returns {ConnectAdapter}
+     */
+    static forServer() {
+        const ret = wasm.connectadapter_forServer();
+        return ConnectAdapter.__wrap(ret);
     }
     /**
      * @param {string} binding
@@ -322,6 +487,109 @@ export class ConnectMux {
     }
 }
 
+const RpcSessionFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_rpcsession_free(ptr >>> 0, 1));
+/**
+ * A worker may drive several streams on a single event loop. Call free()
+ * after close. The byte result is an owned copy, independent of Wasm memory.
+ */
+export class RpcSession {
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        RpcSessionFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_rpcsession_free(ptr, 0);
+    }
+    /**
+     * @param {boolean} incoming
+     * @param {number} limit
+     */
+    constructor(incoming, limit) {
+        const ret = wasm.rpcsession_new(incoming, limit);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0] >>> 0;
+        RpcSessionFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {number} op
+     * @param {number} id
+     * @param {number} arg
+     * @param {Uint8Array} input
+     * @returns {number}
+     */
+    step(op, id, arg, input) {
+        const ptr0 = passArray8ToWasm0(input, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.rpcsession_step(this.__wbg_ptr, op, id, arg, ptr0, len0);
+        return ret;
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    output() {
+        const ret = wasm.rpcsession_output(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+}
+
+const ScatterFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_scatter_free(ptr >>> 0, 1));
+/**
+ * Optional unary fan-out planner. Commands and batches have exactly the
+ * same representation as dc_scatter_step. No RPC payload crosses this API.
+ */
+export class Scatter {
+
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ScatterFinalization.unregister(this);
+        return ptr;
+    }
+
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_scatter_free(ptr, 0);
+    }
+    constructor() {
+        const ret = wasm.scatter_new();
+        this.__wbg_ptr = ret >>> 0;
+        ScatterFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {string} input
+     * @returns {string}
+     */
+    step(input) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(input, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.scatter_step(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+}
+
 async function __wbg_load(module, imports) {
     if (typeof Response === 'function' && module instanceof Response) {
         if (typeof WebAssembly.instantiateStreaming === 'function') {
@@ -360,6 +628,16 @@ function __wbg_get_imports() {
         const ret = arg0.buffer;
         return ret;
     };
+    imports.wbg.__wbg_instanceof_Uint8Array_17156bcf118086a9 = function(arg0) {
+        let result;
+        try {
+            result = arg0 instanceof Uint8Array;
+        } catch (_) {
+            result = false;
+        }
+        const ret = result;
+        return ret;
+    };
     imports.wbg.__wbg_length_a446193dc22c12f8 = function(arg0) {
         const ret = arg0.length;
         return ret;
@@ -376,6 +654,10 @@ function __wbg_get_imports() {
         const ret = new Uint8Array(arg0, arg1 >>> 0, arg2 >>> 0);
         return ret;
     };
+    imports.wbg.__wbg_newwithlength_a381634e90c276d4 = function(arg0) {
+        const ret = new Uint8Array(arg0 >>> 0);
+        return ret;
+    };
     imports.wbg.__wbg_set_65595bdd868b3009 = function(arg0, arg1, arg2) {
         arg0.set(arg1, arg2 >>> 0);
     };
@@ -383,6 +665,13 @@ function __wbg_get_imports() {
         const ret = Reflect.set(arg0, arg1, arg2);
         return ret;
     }, arguments) };
+    imports.wbg.__wbg_subarray_aa9065fa9dc5df96 = function(arg0, arg1, arg2) {
+        const ret = arg0.subarray(arg1 >>> 0, arg2 >>> 0);
+        return ret;
+    };
+    imports.wbg.__wbindgen_copy_to_typed_array = function(arg0, arg1, arg2) {
+        new Uint8Array(arg2.buffer, arg2.byteOffset, arg2.byteLength).set(getArrayU8FromWasm0(arg0, arg1));
+    };
     imports.wbg.__wbindgen_init_externref_table = function() {
         const table = wasm.__wbindgen_export_2;
         const offset = table.grow(4);
@@ -419,6 +708,7 @@ function __wbg_init_memory(imports, memory) {
 function __wbg_finalize_init(instance, module) {
     wasm = instance.exports;
     __wbg_init.__wbindgen_wasm_module = module;
+    cachedFloat64ArrayMemory0 = null;
     cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
 

@@ -17,8 +17,7 @@ public final class GroupError implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         KafkaPb.Writer pbW = new KafkaPb.Writer();
         if (errorCode != 0) { pbW.tag(1, 0); pbW.varint(errorCode); }
         pbW.stringField(2, message);
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,18 +25,17 @@ public final class GroupError implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         unknownFields = new byte[0];
         errorCode = 0;
         message = "";
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     errorCode = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     message = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

@@ -4,6 +4,7 @@
 export { udpPacketIo, prf, sha256, Reader } from "./dtls_shared.js";
 export { Certificate, fingerprintOfDer } from "./x509.js";
 export { DcEndpoint, DataChannel, SCTP_PORT } from "./endpoint.js";
+export { linkMonitorLine, linkStatsSince } from "./link_stats_gen.js";
 export { Peer } from "./peer.js";
 export { PeerMux } from "./mux.js";
 export {

@@ -34,18 +34,26 @@ pub fn marshalForCodec(alloc: std.mem.Allocator, struct_codec: bool, msg: anytyp
 
 /// Decode data into msg (a pointer) with the codec selected for a call.
 pub fn unmarshalForCodec(struct_codec: bool, alloc: std.mem.Allocator, data: []const u8, msg: anytype) void {
+    unmarshalForCodecChecked(struct_codec, alloc, data, msg) catch return;
+}
+
+/// RPCs propagate malformed input. Legacy hand-written messages can still
+/// implement the original non-throwing methods.
+pub fn unmarshalForCodecChecked(struct_codec: bool, alloc: std.mem.Allocator, data: []const u8, msg: anytype) !void {
     const T = @TypeOf(msg);
     const Child = switch (@typeInfo(T)) {
         .pointer => |ptr| ptr.child,
         else => T,
     };
     if (struct_codec) {
+        if (@hasDecl(Child, "unmarshalStructChecked")) return msg.unmarshalStructChecked(alloc, data);
         if (@hasDecl(Child, "unmarshalStruct")) {
             msg.unmarshalStruct(alloc, data);
             return;
         }
-        @panic("message has no struct codec");
+        return error.NoStructCodec;
     }
+    if (@hasDecl(Child, "unmarshalDcChecked")) return msg.unmarshalDcChecked(alloc, data);
     msg.unmarshalDc(alloc, data);
 }
 
@@ -77,17 +85,24 @@ pub const Codec = struct {
             return .{ .status = Status.init(wire.codeInvalidArgument,
                 "frame shorter than 9-byte header") };
         }
-        const length = getU32(data, 5);
-        if (length != data.len - header_len) {
+        const tag: i64 = if (comptime status_mod.use_rust_control)
+            status_mod.rust_control.dc_control_frame_read(data.ptr, header_len, data.len)
+        else if (getU32(data, 5) != data.len - header_len)
+            -2
+        else if (data[0] == wire.frameData and data.len - header_len > max_data_payload)
+            -3
+        else
+            (@as(i64, data[0]) << 32) | getU32(data, 1);
+        if (tag == -3) {
+            return .{ .status = Status.init(wire.codeResourceExhausted, "DATA payload exceeds 16 MiB") };
+        }
+        if (tag < 0) {
             return .{ .status = Status.init(wire.codeInvalidArgument,
                 "payload length does not match message size") };
         }
-        if (data[0] == wire.frameData and length > max_data_payload) {
-            return .{ .status = Status.init(wire.codeResourceExhausted, "DATA payload exceeds 16 MiB") };
-        }
         return .{ .frame = .{
-            .type = data[0],
-            .stream_id = getU32(data, 1),
+            .type = @intCast(tag >> 32),
+            .stream_id = @truncate(@as(u64, @intCast(tag))),
             .payload = data[header_len..],
         } };
     }
@@ -99,17 +114,30 @@ pub const Codec = struct {
 
     /// Build one DataChannel message: header + payload.
     pub fn encodeFrame(alloc: std.mem.Allocator, frame_type: u8, stream_id: u32, payload: []const u8) EncodeResult {
-        if (!wire.isFrameType(frame_type)) {
-            return .{ .status = Status.init(wire.codeInvalidArgument, "unknown frame type") };
-        }
-        if (frame_type == wire.frameData and payload.len > max_data_payload) {
+        var header: [header_len]u8 = undefined;
+        const result: i64 = if (comptime status_mod.use_rust_control)
+            status_mod.rust_control.dc_control_frame_write(frame_type, stream_id, payload.len, &header, header.len)
+        else if (!wire.isFrameType(frame_type))
+            -4
+        else if (frame_type == wire.frameData and payload.len > max_data_payload)
+            -3
+        else if (payload.len > std.math.maxInt(u32))
+            -5
+        else blk: {
+            header[0] = frame_type;
+            putU32(&header, 1, stream_id);
+            putU32(&header, 5, @intCast(payload.len));
+            break :blk header_len;
+        };
+        if (result == -3) {
             return .{ .status = Status.init(wire.codeResourceExhausted, "DATA payload exceeds 16 MiB") };
         }
+        if (result == -4) return .{ .status = Status.init(wire.codeInvalidArgument, "unknown frame type") };
+        if (result != header_len or payload.len > std.math.maxInt(usize) - header_len)
+            return .{ .status = Status.init(wire.codeInvalidArgument, "payload length exceeds wire range") };
         const out = alloc.alloc(u8, header_len + payload.len) catch
             return .{ .status = Status.init(wire.codeResourceExhausted, "out of memory") };
-        out[0] = frame_type;
-        putU32(out, 1, stream_id);
-        putU32(out, 5, @intCast(payload.len));
+        @memcpy(out[0..header_len], &header);
         @memcpy(out[header_len..], payload);
         return .{ .bytes = out };
     }
@@ -133,36 +161,111 @@ pub const Codec = struct {
         status: Status,
     };
 
-    /// Parse a HEADERS payload. Keys/values are duplicated with alloc;
-    /// free with freeHeaders. Metadata preserves insertion order via
-    /// JSON object order (std.json.ObjectMap is insertion-ordered).
-    pub fn parseHeaders(alloc: std.mem.Allocator, payload: []const u8) HeadersResult {
-        const parsed = std.json.parseFromSlice(std.json.Value, alloc, payload, .{}) catch
-            return .{ .status = Status.init(wire.codeInvalidArgument, "bad HEADERS payload") };
+    const Pair = status_mod.TrailerPair;
+    const Fields = struct {
+        tag: u8 = 0,
+        text: []const u8 = "",
+        pairs: std.ArrayList(Pair) = .empty,
+
+        fn add(self: *Fields, alloc: std.mem.Allocator, key: []const u8, value: []const u8) !void {
+            const k = try alloc.dupe(u8, key);
+            errdefer alloc.free(k);
+            const v = try alloc.dupe(u8, value);
+            errdefer alloc.free(v);
+            try self.pairs.append(alloc, .{ .key = k, .value = v });
+        }
+
+        fn deinit(self: *Fields, alloc: std.mem.Allocator) void {
+            alloc.free(self.text);
+            for (self.pairs.items) |pair| {
+                alloc.free(pair.key);
+                alloc.free(pair.value);
+            }
+            self.pairs.deinit(alloc);
+        }
+    };
+
+    fn controlJson(alloc: std.mem.Allocator, op: i32, input: []const u8) ![]u8 {
+        const core = status_mod.rust_control;
+        var small: [512]u8 = undefined;
+        const n = core.dc_control_json(op, input.ptr, input.len, &small, small.len);
+        if (n <= 0) return error.InvalidControl;
+        const size: usize = @intCast(n);
+        if (size <= small.len) return alloc.dupe(u8, small[0..size]);
+        const raw = try alloc.alloc(u8, size);
+        errdefer alloc.free(raw);
+        if (core.dc_control_json(op, input.ptr, input.len, raw.ptr, size) != n) return error.InvalidControl;
+        return raw;
+    }
+
+    fn nextField(raw: []const u8, pos: *usize) ![]const u8 {
+        const end = status_mod.rust_control.dc_json_next(raw.ptr, raw.len, pos.*);
+        if (end == 0) return error.InvalidControl;
+        defer pos.* = end;
+        return raw[pos.* + 4 .. end];
+    }
+
+    fn readControl(alloc: std.mem.Allocator, kind: u8, payload: []const u8) !Fields {
+        var fields: Fields = .{};
+        errdefer fields.deinit(alloc);
+        if (comptime status_mod.use_rust_control) {
+            const raw = try controlJson(alloc, kind, payload);
+            defer alloc.free(raw);
+            fields.tag = raw[0];
+            var pos: usize = 1;
+            fields.text = try alloc.dupe(u8, try nextField(raw, &pos));
+            while (pos < raw.len) {
+                const key = try nextField(raw, &pos);
+                try fields.add(alloc, key, try nextField(raw, &pos));
+            }
+            return fields;
+        }
+        const parsed = try std.json.parseFromSlice(std.json.Value, alloc, payload, .{});
         defer parsed.deinit();
-        if (parsed.value != .object) {
-            return .{ .status = Status.init(wire.codeInvalidArgument, "bad HEADERS payload: not an object") };
+        if (parsed.value != .object) return error.InvalidControl;
+        const obj = parsed.value.object;
+        if (kind == wire.frameHeaders) {
+            if (obj.get("path")) |path| {
+                if (path == .string) {
+                    fields.tag = 1;
+                    fields.text = try alloc.dupe(u8, path.string);
+                } else if (path != .null) return error.InvalidControl;
+            }
+        } else {
+            const code = obj.get("code") orelse return error.InvalidControl;
+            if (code != .integer or code.integer < 0 or code.integer > wire.codeUnauthenticated)
+                return error.InvalidControl;
+            fields.tag = @intCast(code.integer);
+            if (obj.get("message")) |m| {
+                if (m != .string) return error.InvalidControl;
+                fields.text = try alloc.dupe(u8, m.string);
+            }
         }
+        if (obj.get("metadata")) |md| {
+            if (md != .object) return error.InvalidControl;
+            var it = md.object.iterator();
+            while (it.next()) |entry| {
+                if (entry.value_ptr.* != .string) return error.InvalidControl;
+                try fields.add(alloc, entry.key_ptr.*, entry.value_ptr.*.string);
+            }
+        }
+        return fields;
+    }
+
+    /// Parse a HEADERS payload. The caller owns all strings via freeHeaders.
+    pub fn parseHeaders(alloc: std.mem.Allocator, payload: []const u8) HeadersResult {
+        var fields = readControl(alloc, wire.frameHeaders, payload) catch |err| {
+            if (err == error.OutOfMemory) return .{ .status = Status.init(wire.codeResourceExhausted, "out of memory") };
+            return .{ .status = Status.init(wire.codeInvalidArgument, "bad HEADERS payload") };
+        };
         var headers = Headers{ .metadata = std.StringHashMap([]const u8).init(alloc) };
-        if (parsed.value.object.get("path")) |p| {
-            if (p == .string) {
-                headers.path = alloc.dupe(u8, p.string) catch
-                    return .{ .status = Status.init(wire.codeResourceExhausted, "out of memory") };
-            }
-        }
-        if (parsed.value.object.get("metadata")) |md| {
-            if (md == .object) {
-                var it = md.object.iterator();
-                while (it.next()) |entry| {
-                    const key = alloc.dupe(u8, entry.key_ptr.*) catch continue;
-                    const val = switch (entry.value_ptr.*) {
-                        .string => |s| alloc.dupe(u8, s) catch continue,
-                        else => alloc.dupe(u8, "") catch continue,
-                    };
-                    headers.metadata.put(key, val) catch continue;
-                }
-            }
-        }
+        headers.metadata.ensureTotalCapacity(@intCast(fields.pairs.items.len)) catch {
+            fields.deinit(alloc);
+            return .{ .status = Status.init(wire.codeResourceExhausted, "out of memory") };
+        };
+        if (fields.tag == 1) headers.path = fields.text;
+        for (fields.pairs.items) |pair| headers.metadata.putAssumeCapacity(pair.key, pair.value);
+        fields.pairs.deinit(alloc);
         return .{ .headers = headers };
     }
 
@@ -176,7 +279,45 @@ pub const Codec = struct {
         headers.metadata.deinit();
     }
 
+    fn addField(alloc: std.mem.Allocator, raw: *std.ArrayList(u8), text: []const u8) !void {
+        const core = status_mod.rust_control;
+        const pos = raw.items.len;
+        const end = core.dc_json_append(null, 0, pos, null, text.len);
+        if (end == 0) return error.InvalidControl;
+        try raw.resize(alloc, end);
+        if (core.dc_json_append(raw.items.ptr, end, pos, text.ptr, text.len) != end)
+            return error.InvalidControl;
+    }
+
+    fn controlFrame(alloc: std.mem.Allocator, kind: u8, stream_id: u32, tag: i32, text: []const u8,
+        md: ?*const std.StringHashMap([]const u8), trailers: []const Pair) EncodeResult
+    {
+        var raw: std.ArrayList(u8) = .empty;
+        defer raw.deinit(alloc);
+        const invalid = EncodeResult{ .status = Status.init(wire.codeInvalidArgument, "bad control fields") };
+        const byte = std.math.cast(u8, tag) orelse return invalid;
+        raw.append(alloc, byte) catch return oom();
+        addField(alloc, &raw, text) catch return invalid;
+        if (md) |map| {
+            var it = map.iterator();
+            while (it.next()) |entry| {
+                addField(alloc, &raw, entry.key_ptr.*) catch return invalid;
+                addField(alloc, &raw, entry.value_ptr.*) catch return invalid;
+            }
+        }
+        for (trailers) |pair| {
+            addField(alloc, &raw, pair.key) catch return invalid;
+            addField(alloc, &raw, pair.value) catch return invalid;
+        }
+        const op: i32 = if (kind == wire.frameHeaders) wire.frameHeaders else wire.frameTrailers;
+        const body = controlJson(alloc, -op, raw.items) catch return invalid;
+        defer alloc.free(body);
+        return encodeFrame(alloc, kind, stream_id, body);
+    }
+
     pub fn headersFrame(alloc: std.mem.Allocator, stream_id: u32, path: ?[]const u8, metadata: ?*const std.StringHashMap([]const u8)) EncodeResult {
+        if (comptime status_mod.use_rust_control)
+            return controlFrame(alloc, wire.frameHeaders, stream_id, @intFromBool(path != null), path orelse "", metadata, &.{});
         var aw: std.Io.Writer.Allocating = .init(alloc);
         defer aw.deinit();
         aw.writer.writeAll("{") catch return oom();
@@ -211,6 +352,11 @@ pub const Codec = struct {
     /// milliseconds or coarser units, rounded up to fit eight digits.
     /// Caller owns the returned string.
     pub fn encodeTimeout(alloc: std.mem.Allocator, timeout_ms: u64) []u8 {
+        if (comptime status_mod.use_rust_control) {
+            var buf: [10]u8 = undefined;
+            const n = status_mod.rust_control.dc_control_timeout_encode(timeout_ms, &buf, buf.len);
+            return alloc.dupe(u8, buf[0..n]) catch @panic("out of memory");
+        }
         var value = timeout_ms;
         for ("mSMH") |unit| {
             if (value <= 99999999 or unit == 'H') {
@@ -224,6 +370,10 @@ pub const Codec = struct {
 
     /// Decoded grpc-timeout in milliseconds, or null when malformed.
     pub fn parseTimeout(text: []const u8) ?u64 {
+        if (comptime status_mod.use_rust_control) {
+            const ms = status_mod.rust_control.dc_control_timeout_ms(text.ptr, text.len);
+            return if (ms < 0) null else @intCast(ms);
+        }
         if (text.len < 2 or text.len > 9) return null;
         var n: u64 = 0;
         for (text[0 .. text.len - 1]) |c| {
@@ -242,6 +392,8 @@ pub const Codec = struct {
     }
 
     pub fn statusFrame(alloc: std.mem.Allocator, frame_type: u8, stream_id: u32, st: Status) EncodeResult {
+        if (comptime status_mod.use_rust_control)
+            return controlFrame(alloc, frame_type, stream_id, st.code, st.message, null, st.trailers);
         var aw: std.Io.Writer.Allocating = .init(alloc);
         defer aw.deinit();
         aw.writer.print("{{\"code\":{d},\"message\":", .{st.code}) catch return oom();
@@ -260,36 +412,29 @@ pub const Codec = struct {
         return encodeFrame(alloc, frame_type, stream_id, aw.written());
     }
 
-    /// Parse a TRAILERS/RST payload; the message is duplicated with
-    /// alloc (caller owns it). Malformed payloads yield UNKNOWN.
+    /// Parse TRAILERS or RST. Even an error result can be released with
+    /// freeStatus or moved into a StreamEvent.
     pub fn parseStatus(alloc: std.mem.Allocator, payload: []const u8) Status {
-        const parsed = std.json.parseFromSlice(std.json.Value, alloc, payload, .{}) catch
-            return Status.init(wire.codeUnknown, "malformed trailers");
-        defer parsed.deinit();
-        if (parsed.value != .object) return Status.init(wire.codeUnknown, "malformed trailers");
-        const code_val = parsed.value.object.get("code") orelse
-            return Status.init(wire.codeUnknown, "malformed trailers");
-        if (code_val != .integer) return Status.init(wire.codeUnknown, "malformed trailers");
-        var message: []const u8 = "";
-        if (parsed.value.object.get("message")) |m| {
-            if (m == .string) message = m.string;
+        var fields = readControl(alloc, wire.frameTrailers, payload) catch |err| {
+            if (err == error.OutOfMemory) return Status.init(wire.codeResourceExhausted, "");
+            const message = alloc.dupe(u8, "malformed trailers") catch "";
+            return Status.init(wire.codeUnknown, message);
+        };
+        const trailers = fields.pairs.toOwnedSlice(alloc) catch {
+            fields.deinit(alloc);
+            return Status.init(wire.codeResourceExhausted, "");
+        };
+        return .{ .code = fields.tag, .message = fields.text, .trailers = trailers };
+    }
+
+    /// Release only owned statuses, e.g. the result of parseStatus.
+    pub fn freeStatus(alloc: std.mem.Allocator, status: Status) void {
+        alloc.free(status.message);
+        for (status.trailers) |pair| {
+            alloc.free(pair.key);
+            alloc.free(pair.value);
         }
-        const owned = alloc.dupe(u8, message) catch "";
-        var status = Status.init(@intCast(code_val.integer), owned);
-        if (parsed.value.object.get("metadata")) |md| {
-            if (md == .object) {
-                var pairs: std.ArrayList(status_mod.TrailerPair) = .empty;
-                var it = md.object.iterator();
-                while (it.next()) |entry| {
-                    if (entry.value_ptr.* != .string) continue;
-                    const k = alloc.dupe(u8, entry.key_ptr.*) catch continue;
-                    const v = alloc.dupe(u8, entry.value_ptr.*.string) catch continue;
-                    pairs.append(alloc, .{ .key = k, .value = v }) catch continue;
-                }
-                status.trailers = pairs.toOwnedSlice(alloc) catch &.{};
-            }
-        }
-        return status;
+        alloc.free(status.trailers);
     }
 
     fn oom() EncodeResult {

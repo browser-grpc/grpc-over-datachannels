@@ -5,6 +5,7 @@
 // DcEndpoint whose channels look like RTCDataChannels.
 
 import dgram from "node:dgram";
+import { bindPeerSocket, closeSocket } from "./udp.js";
 import net from "node:net";
 import os from "node:os";
 import { emitStackEvent } from "./trace.js";
@@ -133,22 +134,27 @@ export class Peer {
       .filter(Boolean);
     const wantsV6 =
       effectiveIps.some((ip) => isIpv6(ip)) || serverAddrs.some((ip) => isIpv6(ip));
-    const socket = dgram.createSocket(wantsV6 ? "udp6" : "udp4");
-    socket.on("error", () => {}); // async send errors must not crash the process
-    await new Promise((resolve) => socket.bind(0, wantsV6 ? "::" : "0.0.0.0", resolve));
-    return Peer.createWithSocket(socket, {
-      localIps,
-      requirePeerCertificate,
-      stunServers,
-      turnServers,
-      traceStep,
-      consentIntervalMs,
-      consentExpiryMs,
-      chunkMessages,
-      assocFactory,
-      iceAgentFactory,
-      dtlsFactory,
-    });
+    const socket = await bindPeerSocket(wantsV6);
+    try {
+      return await Peer.createWithSocket(socket, {
+        localIps,
+        requirePeerCertificate,
+        stunServers,
+        turnServers,
+        traceStep,
+        consentIntervalMs,
+        consentExpiryMs,
+        chunkMessages,
+        assocFactory,
+        iceAgentFactory,
+        dtlsFactory,
+      });
+    } catch (err) {
+      // No peer is returned to own the socket if a Wasm import or one
+      // of the supplied factories fails during setup.
+      closeSocket(socket);
+      throw err;
+    }
   }
 
   // Build a peer on an already-bound datagram socket (a real
@@ -210,9 +216,7 @@ export class Peer {
       // demux as stream-transport framing. (TCP/TLS TURN
       // rides its own stream either way.)
       const wantsV6 = effectiveIps.some((ip) => isIpv6(ip));
-      const turnSocket = dgram.createSocket(wantsV6 ? "udp6" : "udp4");
-      turnSocket.on("error", () => {});
-      await new Promise((resolve) => turnSocket.bind(0, wantsV6 ? "::" : "0.0.0.0", resolve));
+      const turnSocket = await bindPeerSocket(wantsV6);
       peer.#turnSocket = turnSocket;
       turnSocket.on("message", (msg) => peer.onTurnPacket(msg));
     }
@@ -781,15 +785,7 @@ export class Peer {
     } catch {
       /* best effort */
     }
-    try {
-      this.#socket.close();
-    } catch {
-      /* already closed */
-    }
-    try {
-      this.#turnSocket?.close();
-    } catch {
-      /* already closed */
-    }
+    closeSocket(this.#socket);
+    if (this.#turnSocket) closeSocket(this.#turnSocket);
   }
 }

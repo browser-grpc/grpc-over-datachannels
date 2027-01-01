@@ -80,10 +80,14 @@ extension Marshaler {
 /// Implemented by hand-written protobuf message types.
 public protocol Unmarshaler {
     func UnmarshalDc(_ data: [UInt8])
+    func UnmarshalDcChecked(_ data: [UInt8]) throws
     func UnmarshalStruct(_ data: [UInt8]) throws
 }
 
 extension Unmarshaler {
+    /// Older and hand-written types keep their existing decoder.
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws { UnmarshalDc(data) }
+
     /// Decoding side of Marshaler.MarshalStruct.
     public func UnmarshalStruct(_ data: [UInt8]) throws {
         throw StatusException(Wire.CodeInternal, "message has no struct codec")

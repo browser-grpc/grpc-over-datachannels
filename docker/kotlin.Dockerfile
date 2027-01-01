@@ -5,11 +5,28 @@
 # docker/interop.Dockerfile for cross-language runs.
 #   docker build -f docker/kotlin.Dockerfile -t grpc-dc-kotlin .
 #   docker run --rm grpc-dc-kotlin
+FROM rust:1-bookworm AS runtime
+WORKDIR /src
+COPY rust ./rust
+COPY crates/dc-connect ./crates/dc-connect
+COPY webrtc/rust ./webrtc/rust
+COPY crates/kafka-native ./crates/kafka-native
+COPY crates/kafka-service ./crates/kafka-service
+RUN cd rust && cargo build --release --locked --lib
+FROM eclipse-temurin:21-jdk AS jdk
+FROM runtime AS jni
+COPY --from=jdk /opt/java/openjdk/include /opt/java/include
+COPY java/jni/structdc_jni.c ./java/jni/structdc_jni.c
+RUN cc -shared -fPIC -I/opt/java/include -I/opt/java/include/linux java/jni/structdc_jni.c -ldl -o /libgrpcdc_structdc_jni.so
 FROM eclipse-temurin:21-jdk
 WORKDIR /src
-RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs git && rm -rf /var/lib/apt/lists/*
 RUN apt-get update && apt-get install -y curl unzip && curl -fsSL https://github.com/JetBrains/kotlin/releases/download/v2.4.0/kotlin-compiler-2.4.0.zip -o /tmp/kotlin.zip && unzip -q /tmp/kotlin.zip -d /opt && rm /tmp/kotlin.zip
 ENV PATH="/opt/kotlinc/bin:${PATH}"
+COPY --from=runtime /src/rust/target/release/libgrpc_dc.so ./rust/target/release/libgrpc_dc.so
+ENV GRPCDC_STRUCTDC_LIB=/src/rust/target/release/libgrpc_dc.so
+COPY --from=jni /libgrpcdc_structdc_jni.so /usr/local/lib/libgrpcdc_structdc_jni.so
+ENV GRPC_DC_STRUCTDC_JNI=/usr/local/lib/libgrpcdc_structdc_jni.so
 COPY kotlin ./kotlin
 COPY fixtures ./fixtures
 COPY bin ./bin
@@ -17,5 +34,7 @@ COPY webapp/testdata ./webapp/testdata
 COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
-RUN mkdir -p kotlin/build && kotlinc -include-runtime kotlin/grpcdc/*.kt kotlin/examples/Pb.kt kotlin/examples/EchoMessages.kt kotlin/examples/EchoRequestStruct.kt kotlin/examples/EchoResponseStruct.kt kotlin/examples/EchoGrpcDc.kt kotlin/examples/EchoServiceImpl.kt kotlin/examples/StdioTransport.kt kotlin/examples/DynamicEchoService.kt kotlin/examples/interop/*.kt kotlin/tests/*.kt -d kotlin/build/tests.jar && kotlinc -include-runtime kotlin/grpcdc/*.kt kotlin/examples/Pb.kt kotlin/examples/EchoMessages.kt kotlin/examples/EchoRequestStruct.kt kotlin/examples/EchoResponseStruct.kt kotlin/examples/EchoGrpcDc.kt kotlin/examples/EchoServiceImpl.kt kotlin/examples/StdioTransport.kt kotlin/examples/EchoServerStdio/Main.kt -d kotlin/build/echo_server_stdio.jar && kotlinc -include-runtime kotlin/grpcdc/*.kt kotlin/examples/Pb.kt kotlin/examples/EchoMessages.kt kotlin/examples/EchoRequestStruct.kt kotlin/examples/EchoResponseStruct.kt kotlin/examples/EchoGrpcDc.kt kotlin/examples/EchoServiceImpl.kt kotlin/examples/StdioTransport.kt kotlin/examples/EchoClientStdio/Main.kt -d kotlin/build/echo_client_stdio.jar && kotlinc -include-runtime kotlin/grpcdc/*.kt kotlin/examples/StdioTransport.kt kotlin/examples/DynamicEchoService.kt kotlin/examples/DynamicEchoServerStdio/Main.kt -d kotlin/build/dynamic_echo_server_stdio.jar
-CMD ["sh", "-c", "java -jar kotlin/build/tests.jar TestCodec && java -jar kotlin/build/tests.jar TestClientInterceptors && java -jar kotlin/build/tests.jar TestEcho && java -jar kotlin/build/tests.jar TestBdd && java -jar kotlin/build/tests.jar TestDeadline && java -jar kotlin/build/tests.jar TestBddSchemas && java -jar kotlin/build/tests.jar TestPbMessages"]
+COPY scripts/atomic-output.sh ./scripts/atomic-output.sh
+COPY scripts/build-jvm-tests.sh ./scripts/build-jvm-tests.sh
+RUN sh scripts/build-jvm-tests.sh kotlin public
+CMD ["sh", "-c", "java -jar kotlin/build/tests.jar TestCodec && java -jar kotlin/build/tests.jar TestClientInterceptors && java -jar kotlin/build/tests.jar TestStructCodec && java -jar kotlin/build/tests.jar TestEcho && java -jar kotlin/build/tests.jar TestBdd && java -jar kotlin/build/tests.jar TestDeadline && java -jar kotlin/build/tests.jar TestTracing && java -jar kotlin/build/tests.jar TestInlinePump && java -jar kotlin/build/tests.jar TestEventBus && java -jar kotlin/build/tests.jar TestBddSchemas && java -jar kotlin/build/tests.jar TestPbMessages"]

@@ -5,11 +5,28 @@
 # docker/interop.Dockerfile for cross-language runs.
 #   docker build -f docker/scala.Dockerfile -t grpc-dc-scala .
 #   docker run --rm grpc-dc-scala
+FROM rust:1-bookworm AS runtime
+WORKDIR /src
+COPY rust ./rust
+COPY crates/dc-connect ./crates/dc-connect
+COPY webrtc/rust ./webrtc/rust
+COPY crates/kafka-native ./crates/kafka-native
+COPY crates/kafka-service ./crates/kafka-service
+RUN cd rust && cargo build --release --locked --lib
+FROM eclipse-temurin:21-jdk AS jdk
+FROM runtime AS jni
+COPY --from=jdk /opt/java/openjdk/include /opt/java/include
+COPY java/jni/structdc_jni.c ./java/jni/structdc_jni.c
+RUN cc -shared -fPIC -I/opt/java/include -I/opt/java/include/linux java/jni/structdc_jni.c -ldl -o /libgrpcdc_structdc_jni.so
 FROM eclipse-temurin:21-jdk
 WORKDIR /src
-RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs git && rm -rf /var/lib/apt/lists/*
 RUN apt-get update && apt-get install -y curl && curl -fsSL https://github.com/scala/scala3/releases/download/3.3.6/scala3-3.3.6.tar.gz -o /tmp/scala3.tar.gz && mkdir -p /usr/local/scala3 && tar -xzf /tmp/scala3.tar.gz -C /usr/local/scala3 --strip-components=1 && rm /tmp/scala3.tar.gz
 ENV PATH="/usr/local/scala3/bin:${PATH}"
+COPY --from=runtime /src/rust/target/release/libgrpc_dc.so ./rust/target/release/libgrpc_dc.so
+ENV GRPCDC_STRUCTDC_LIB=/src/rust/target/release/libgrpc_dc.so
+COPY --from=jni /libgrpcdc_structdc_jni.so /usr/local/lib/libgrpcdc_structdc_jni.so
+ENV GRPC_DC_STRUCTDC_JNI=/usr/local/lib/libgrpcdc_structdc_jni.so
 COPY scala ./scala
 COPY fixtures ./fixtures
 COPY bin ./bin
@@ -17,5 +34,7 @@ COPY webapp/testdata ./webapp/testdata
 COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
-RUN mkdir -p scala/build && scalac -d scala/build/tests.jar scala/grpcdc/*.scala scala/examples/EchoMessages.scala scala/examples/EchoRequestStruct.scala scala/examples/EchoResponseStruct.scala scala/examples/EchoGrpcDc.scala scala/examples/EchoServiceImpl.scala scala/examples/StdioTransport.scala scala/examples/DynamicEchoService.scala scala/examples/interop/*.scala scala/tests/*.scala && scalac -d scala/build/echo_server_stdio.jar scala/grpcdc/*.scala scala/examples/EchoMessages.scala scala/examples/EchoRequestStruct.scala scala/examples/EchoResponseStruct.scala scala/examples/EchoGrpcDc.scala scala/examples/EchoServiceImpl.scala scala/examples/StdioTransport.scala scala/examples/EchoServerStdio/Main.scala && scalac -d scala/build/echo_client_stdio.jar scala/grpcdc/*.scala scala/examples/EchoMessages.scala scala/examples/EchoRequestStruct.scala scala/examples/EchoResponseStruct.scala scala/examples/EchoGrpcDc.scala scala/examples/StdioTransport.scala scala/examples/EchoClientStdio/Main.scala && scalac -d scala/build/dynamic_echo_server_stdio.jar scala/grpcdc/*.scala scala/examples/StdioTransport.scala scala/examples/DynamicEchoService.scala scala/examples/DynamicEchoServerStdio/Main.scala
-CMD ["sh", "-c", "java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestCodec && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestClientInterceptors && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestEcho && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestBdd && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestBddSchemas && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestPbMessages"]
+COPY scripts/atomic-output.sh ./scripts/atomic-output.sh
+COPY scripts/build-jvm-tests.sh ./scripts/build-jvm-tests.sh
+RUN sh scripts/build-jvm-tests.sh scala public
+CMD ["sh", "-c", "java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestCodec && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestClientInterceptors && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestStructCodec && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestEcho && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestBdd && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestDeadline && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestTracing && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestEventBus && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestBddSchemas && java -cp scala/build/tests.jar:/usr/local/scala3/lib/scala3-library_3-3.3.6.jar:/usr/local/scala3/lib/scala-library-2.13.16.jar tests.Main TestPbMessages"]

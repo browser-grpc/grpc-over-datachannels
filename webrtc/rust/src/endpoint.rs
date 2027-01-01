@@ -7,7 +7,8 @@ use crate::dcep::{
     PPID_DCEP, PPID_STRING, PPID_STRING_EMPTY,
 };
 use crate::dtls::{Dtls, DtlsIo, Role};
-use crate::sctp::{Association, Event as SctpEvent};
+use crate::chunking::DcAssociation as Association;
+use crate::sctp::Event as SctpEvent;
 use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,67 +23,10 @@ pub enum EndpointEvent {
     ChannelClosed { stream: u16 },
 }
 
-/// DC message chunking (mirrors js/src/chunking.js and the
-/// JS/Go stacks): browsers cap one RTCDataChannel message at
-/// the negotiated max-message-size (262144 in Chromium), so
-/// endpoints with chunking enabled split binary messages over
-/// 64 KiB into [0xF0, flags]-headed chunks and reassemble on
-/// receipt. 0xF0 is an unknown grpc-dc frame type, so a peer
-/// without chunking ignores chunks per the forward-compat
-/// rule instead of misdecoding them.
-pub const DC_CHUNK_MAGIC: u8 = 0xF0;
-pub const DC_CHUNK_FINAL: u8 = 0x01;
-pub const MAX_DC_CHUNK_PAYLOAD: usize = 65536;
-
-pub fn split_dc_message(data: &[u8]) -> Vec<Vec<u8>> {
-    if data.len() <= MAX_DC_CHUNK_PAYLOAD {
-        return vec![data.to_vec()];
-    }
-    let mut out = Vec::new();
-    let mut off = 0;
-    while off < data.len() {
-        let n = MAX_DC_CHUNK_PAYLOAD.min(data.len() - off);
-        let last = off + n >= data.len();
-        let mut chunk = Vec::with_capacity(2 + n);
-        chunk.push(DC_CHUNK_MAGIC);
-        chunk.push(if last { DC_CHUNK_FINAL } else { 0 });
-        chunk.extend_from_slice(&data[off..off + n]);
-        out.push(chunk);
-        off += n;
-    }
-    out
-}
-
-#[derive(Default)]
-pub struct DcChunkReassembler {
-    parts: Option<Vec<Vec<u8>>>,
-}
-
-impl DcChunkReassembler {
-    /// Push one wire message; Some(whole) when a message is
-    /// complete (non-chunk messages pass through untouched).
-    pub fn push(&mut self, data: &[u8]) -> Option<Vec<u8>> {
-        if self.parts.is_none() && (data.len() < 2 || data[0] != DC_CHUNK_MAGIC) {
-            return Some(data.to_vec());
-        }
-        if data.len() < 2 || data[0] != DC_CHUNK_MAGIC {
-            self.parts = None;
-            return Some(data.to_vec());
-        }
-        let final_chunk = data[1] & DC_CHUNK_FINAL != 0;
-        self.parts.get_or_insert_with(Vec::new).push(data[2..].to_vec());
-        if !final_chunk {
-            return None;
-        }
-        let parts = self.parts.take().unwrap_or_default();
-        let total: usize = parts.iter().map(|p| p.len()).sum();
-        let mut out = Vec::with_capacity(total);
-        for part in parts {
-            out.extend_from_slice(&part);
-        }
-        Some(out)
-    }
-}
+// Preserve the public helper paths for existing endpoint consumers.
+pub use crate::chunking::{
+    split_dc_message, DcChunkReassembler, DC_CHUNK_FINAL, DC_CHUNK_MAGIC, MAX_DC_CHUNK_PAYLOAD,
+};
 
 enum Cmd {
     Open {
@@ -117,14 +61,26 @@ pub struct ChannelHandle {
 
 impl ChannelHandle {
     pub fn send_binary(&self, data: &[u8]) -> io::Result<()> {
-        self.cmd_tx
-            .send(Cmd::SendData { stream: self.stream, text: false, data: data.to_vec() })
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "endpoint closed"))
+        self.send_binary_owned(data.to_vec())
+    }
+
+    /// Transfer the buffer directly to the endpoint queue.
+    pub fn send_binary_owned(&self, data: Vec<u8>) -> io::Result<()> {
+        self.enqueue(data, false)
     }
 
     pub fn send_text(&self, text: &str) -> io::Result<()> {
+        self.enqueue(text.as_bytes().to_vec(), true)
+    }
+
+    /// Preserve the UTF-8 allocation while transferring it to the queue.
+    pub fn send_text_owned(&self, text: String) -> io::Result<()> {
+        self.enqueue(text.into_bytes(), true)
+    }
+
+    fn enqueue(&self, data: Vec<u8>, text: bool) -> io::Result<()> {
         self.cmd_tx
-            .send(Cmd::SendData { stream: self.stream, text: true, data: text.as_bytes().to_vec() })
+            .send(Cmd::SendData { stream: self.stream, text, data })
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "endpoint closed"))
     }
 
@@ -221,10 +177,9 @@ impl DcEndpoint {
         ShutdownHandle { cmd_tx: self.cmd_tx.clone() }
     }
 
-    /// Enable DC message chunking for large binary messages
-    /// (see split_dc_message). Enable on both ends of a link
-    /// that must carry messages over the peer's RTCDataChannel
-    /// max-message-size (browsers: 256 KiB).
+    /// Enable DC message chunking on both ends for large binary messages
+    /// on reliable ordered channels. Other channels retain SCTP message
+    /// boundaries and remain subject to the peer's message size limit.
     pub fn set_chunk_messages(&self, enabled: bool) {
         let _ = self.cmd_tx.send(Cmd::SetChunking { enabled });
     }
@@ -291,9 +246,6 @@ fn run_loop<I: DtlsIo>(
     };
     let mut channels: HashMap<u16, ChannelState> = HashMap::new();
     let mut sctp_connected = false;
-    let mut chunking = false;
-    let mut reassemblers: HashMap<u16, DcChunkReassembler> = HashMap::new();
-
     // Idle strategy: the pump is a single thread (DTLS send/recv
     // share one state), so application commands and SCTP timers
     // wait out the current receive slice. Inbound packets wake
@@ -338,8 +290,6 @@ fn run_loop<I: DtlsIo>(
                             &cmd_tx,
                             &event_tx,
                             &mut sctp_connected,
-                            chunking,
-                            &mut reassemblers,
                             now(start),
                         );
                     }
@@ -367,8 +317,6 @@ fn run_loop<I: DtlsIo>(
                 &cmd_tx,
                 &event_tx,
                 &mut sctp_connected,
-                chunking,
-                &mut reassemblers,
                 now(start),
             );
         }
@@ -391,11 +339,11 @@ fn run_loop<I: DtlsIo>(
                     };
                     let open = encode_open(&params);
                     channels.insert(stream, ChannelState { params, acked: false });
-                    let _ = dtls.send_app_batch(&assoc.send_data(stream, PPID_DCEP, &open, Default::default(), now(start)));
+                    let _ = dtls.send_app_batch(&assoc.send_data_owned(stream, PPID_DCEP, open, Default::default(), now(start)));
                     let _ = respond.send(handle);
                 }
                 Ok(Cmd::SetChunking { enabled }) => {
-                    chunking = enabled;
+                    assoc.set_chunk_messages(enabled);
                 }
                 Ok(Cmd::Stats { respond }) => {
                     let _ = respond.send(assoc.stats());
@@ -403,19 +351,13 @@ fn run_loop<I: DtlsIo>(
                 Ok(Cmd::SendData { stream, text, data }) => {
                     if let Some(state) = channels.get(&stream) {
                         let opts = state.params.send_options();
-                        if chunking && !text && data.len() > MAX_DC_CHUNK_PAYLOAD {
-                            for chunk in split_dc_message(&data) {
-                                let _ = dtls.send_app_batch(&assoc.send_data(stream, PPID_BINARY, &chunk, opts, now(start)));
-                            }
-                            continue;
-                        }
                         let ppid = match (text, data.is_empty()) {
                             (true, false) => PPID_STRING,
                             (true, true) => PPID_STRING_EMPTY,
                             (false, false) => PPID_BINARY,
                             (false, true) => PPID_BINARY_EMPTY,
                         };
-                        let _ = dtls.send_app_batch(&assoc.send_data(stream, ppid, &data, opts, now(start)));
+                        let _ = dtls.send_app_batch(&assoc.send_data_owned(stream, ppid, data, opts, now(start)));
                     }
                 }
                 Ok(Cmd::CloseChannel { stream }) => {
@@ -448,8 +390,6 @@ fn handle_sctp_event<I: DtlsIo>(
     cmd_tx: &Sender<Cmd>,
     event_tx: &Sender<EndpointEvent>,
     sctp_connected: &mut bool,
-    chunking: bool,
-    reassemblers: &mut HashMap<u16, DcChunkReassembler>,
     now_ms: u64,
 ) {
     match event {
@@ -470,7 +410,7 @@ fn handle_sctp_event<I: DtlsIo>(
                         cmd_tx: cmd_tx.clone(),
                     };
                     channels.insert(stream, ChannelState { params, acked: true });
-                    let _ = dtls.send_app_batch(&assoc.send_data(stream, PPID_DCEP, &encode_ack(), Default::default(), now_ms));
+                    let _ = dtls.send_app_batch(&assoc.send_data_owned(stream, PPID_DCEP, encode_ack(), Default::default(), now_ms));
                     let _ = event_tx.send(EndpointEvent::ChannelOpened { channel: handle });
                 }
             }
@@ -478,22 +418,39 @@ fn handle_sctp_event<I: DtlsIo>(
                 let _ = event_tx.send(EndpointEvent::Message { stream, text: true, data: payload });
             }
             PPID_BINARY | PPID_BINARY_EMPTY => {
-                if chunking {
-                    let whole = reassemblers.entry(stream).or_default().push(&payload);
-                    if let Some(data) = whole {
-                        let _ = event_tx.send(EndpointEvent::Message { stream, text: false, data });
-                    }
-                } else {
-                    let _ = event_tx.send(EndpointEvent::Message { stream, text: false, data: payload });
-                }
+                let _ = event_tx.send(EndpointEvent::Message { stream, text: false, data: payload });
             }
             _ => {}
         },
         SctpEvent::StreamReset { stream } => {
             channels.remove(&stream);
-            reassemblers.remove(&stream);
             let _ = event_tx.send(EndpointEvent::ChannelClosed { stream });
         }
         SctpEvent::Closed => {}
     }
+}
+
+#[test]
+fn owned_messages_keep_the_original_allocation_in_the_endpoint_queue() {
+    let (cmd_tx, rx) = std::sync::mpsc::channel();
+    let handle = ChannelHandle {
+        stream: 3,
+        label: String::new(),
+        protocol: String::new(),
+        cmd_tx,
+    };
+    let binary = vec![0xa5; 8192];
+    let text = String::from("text");
+    let expected = [(binary.as_ptr(), false), (text.as_ptr(), true)];
+    handle.send_binary_owned(binary).unwrap();
+    handle.send_text_owned(text).unwrap();
+    for (ptr, kind) in expected {
+        let Cmd::SendData { stream, text, data } = rx.try_recv().unwrap() else {
+            panic!("expected queued data");
+        };
+        assert_eq!((stream, text, data.as_ptr()), (3, kind, ptr));
+    }
+    drop(rx);
+    let err = handle.send_binary_owned(vec![]).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
 }

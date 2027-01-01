@@ -27,8 +27,12 @@ module Grpcdc
       h
     end
 
-    def slot_size(f)
+    def scalar_size(f)
       FIXED32_TYPES.include?(f.type) ? 4 : 8
+    end
+
+    def slot_size(f)
+      f.repeated? ? 8 : scalar_size(f)
     end
 
     def s32(v)
@@ -260,7 +264,7 @@ module Grpcdc
           else
             values.each do |v|
               write_scalar(buf, vp, f, v)
-              vp += slot_size(f)
+              vp += scalar_size(f)
             end
           end
         elsif [TYPE_STRING, TYPE_BYTES, TYPE_MESSAGE].include?(f.type)
@@ -369,9 +373,9 @@ module Grpcdc
             end
           else
             n.times do |j|
-              msg.add(f.number, read_scalar(data, base + j * slot_size(f), f))
+              msg.add(f.number, read_scalar(data, base + j * scalar_size(f), f))
             end
-            vend = [vend, base + n * slot_size(f)].max
+            vend = [vend, base + n * scalar_size(f)].max
           end
         elsif [TYPE_STRING, TYPE_BYTES, TYPE_MESSAGE].include?(f.type)
           base = get_u32(data, off)
@@ -477,6 +481,9 @@ module Grpcdc
     # Transcode protobuf <-> struct bytes for type_name under
     # the FileDescriptorSet bytes +descriptor+.
     def transcode_struct(descriptor, type_name, data, encode)
+      convert = Grpcdc.rust_control&.fetch(:struct, nil)
+      return convert.call(descriptor, type_name, data, encode) if convert
+
       key = descriptor.hash
       fm = @cache[key]
       if fm.nil?

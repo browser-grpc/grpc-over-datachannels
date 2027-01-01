@@ -3,61 +3,38 @@
 #ifndef GRPCDC_KAFKA_STREAMS_MESSAGES_H
 #define GRPCDC_KAFKA_STREAMS_MESSAGES_H
 
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+#include "grpc_dc_protobuf.h"
 
-typedef struct { uint8_t *data; size_t len; } Kafka_streamsPbBytes;
-
-static inline Kafka_streamsPbBytes Kafka_streamsPb_bytes_empty(void) { Kafka_streamsPbBytes b; b.data = NULL; b.len = 0; return b; }
-static inline Kafka_streamsPbBytes Kafka_streamsPb_bytes_copy(const uint8_t *data, size_t len) { Kafka_streamsPbBytes b; b.data = (uint8_t *)malloc(len ? len : 1); if (len) memcpy(b.data, data, len); b.len = len; return b; }
-static inline char *Kafka_streamsPb_strdup_bytes(const uint8_t *data, size_t len) { char *s = (char *)malloc(len + 1); if (len) memcpy(s, data, len); s[len] = 0; return s; }
-
-typedef struct { uint8_t *data; size_t len; size_t cap; } Kafka_streamsPbWriter;
-
-static inline void Kafka_streamsPb_writer_init(Kafka_streamsPbWriter *w) { w->data = NULL; w->len = 0; w->cap = 0; }
-static inline void Kafka_streamsPb_writer_free(Kafka_streamsPbWriter *w) { free(w->data); w->data = NULL; w->len = w->cap = 0; }
-static inline void Kafka_streamsPb_writer_reserve(Kafka_streamsPbWriter *w, size_t n) { if (w->len + n > w->cap) { size_t cap = w->cap ? w->cap * 2 : 64; while (cap < w->len + n) cap *= 2; w->data = (uint8_t *)realloc(w->data, cap); w->cap = cap; } }
-static inline void Kafka_streamsPb_writer_varint(Kafka_streamsPbWriter *w, uint64_t v) { Kafka_streamsPb_writer_reserve(w, 10); while (v > 0x7f) { w->data[w->len++] = (uint8_t)((v & 0x7f) | 0x80); v >>= 7; } w->data[w->len++] = (uint8_t)v; }
-static inline void Kafka_streamsPb_writer_tag(Kafka_streamsPbWriter *w, int field, int wire) { Kafka_streamsPb_writer_varint(w, (uint64_t)((field << 3) | wire)); }
-static inline void Kafka_streamsPb_writer_bytes_field(Kafka_streamsPbWriter *w, int field, const uint8_t *payload, size_t len) { Kafka_streamsPb_writer_tag(w, field, 2); Kafka_streamsPb_writer_varint(w, (uint64_t)len); Kafka_streamsPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void Kafka_streamsPb_writer_string_field(Kafka_streamsPbWriter *w, int field, const char *value) { if (!value || !value[0]) return; Kafka_streamsPb_writer_bytes_field(w, field, (const uint8_t *)value, strlen(value)); }
-static inline void Kafka_streamsPb_writer_raw(Kafka_streamsPbWriter *w, const uint8_t *payload, size_t len) { Kafka_streamsPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void Kafka_streamsPb_writer_fixed_u32(Kafka_streamsPbWriter *w, uint32_t v) { Kafka_streamsPb_writer_reserve(w, 4); for (int i = 0; i < 4; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void Kafka_streamsPb_writer_fixed_u64(Kafka_streamsPbWriter *w, uint64_t v) { Kafka_streamsPb_writer_reserve(w, 8); for (int i = 0; i < 8; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void Kafka_streamsPb_writer_fixed_i32(Kafka_streamsPbWriter *w, int32_t v) { Kafka_streamsPb_writer_fixed_u32(w, (uint32_t)v); }
-static inline void Kafka_streamsPb_writer_fixed_i64(Kafka_streamsPbWriter *w, int64_t v) { Kafka_streamsPb_writer_fixed_u64(w, (uint64_t)v); }
-static inline void Kafka_streamsPb_writer_fixed_f32(Kafka_streamsPbWriter *w, float v) { uint32_t u; memcpy(&u, &v, 4); Kafka_streamsPb_writer_fixed_u32(w, u); }
-static inline void Kafka_streamsPb_writer_fixed_f64(Kafka_streamsPbWriter *w, double v) { uint64_t u; memcpy(&u, &v, 8); Kafka_streamsPb_writer_fixed_u64(w, u); }
-static inline float Kafka_streamsPb_fixed_to_f32(uint32_t u) { float v; memcpy(&v, &u, 4); return v; }
-static inline double Kafka_streamsPb_fixed_to_f64(uint64_t u) { double v; memcpy(&v, &u, 8); return v; }
-static inline Kafka_streamsPbBytes Kafka_streamsPb_writer_to_bytes(Kafka_streamsPbWriter *w) { Kafka_streamsPbBytes b; b.data = w->data; b.len = w->len; w->data = NULL; w->len = w->cap = 0; return b; }
-
-typedef struct { int number; int wire; uint64_t varint_value; Kafka_streamsPbBytes bytes_value; uint64_t fixed_value; Kafka_streamsPbBytes raw_value; } Kafka_streamsPbField;
-
-typedef struct { const uint8_t *buf; size_t len; size_t pos; } Kafka_streamsPbReader;
-
-static inline void Kafka_streamsPb_reader_init(Kafka_streamsPbReader *r, const uint8_t *buf, size_t len) { r->buf = buf; r->len = len; r->pos = 0; }
-static inline bool Kafka_streamsPb_reader_done(const Kafka_streamsPbReader *r) { return r->pos >= r->len; }
-static inline uint64_t Kafka_streamsPb_reader_varint(Kafka_streamsPbReader *r) { uint64_t result = 0; int shift = 0; while (1) { if (r->pos >= r->len) return result; uint8_t b = r->buf[r->pos++]; result |= (uint64_t)(b & 0x7f) << shift; if ((b & 0x80) == 0) return result; shift += 7; if (shift >= 64) return result; } }
-static inline uint32_t Kafka_streamsPb_reader_fixed_u32(Kafka_streamsPbReader *r) { uint32_t v = 0; for (int i = 0; i < 4; i++) { if (r->pos < r->len) v |= (uint32_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline uint64_t Kafka_streamsPb_reader_fixed_u64(Kafka_streamsPbReader *r) { uint64_t v = 0; for (int i = 0; i < 8; i++) { if (r->pos < r->len) v |= (uint64_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline bool Kafka_streamsPb_reader_next(Kafka_streamsPbReader *r, Kafka_streamsPbField *field) {
-    if (r->pos >= r->len) return false;
-    size_t start = r->pos;
-    uint64_t tag = Kafka_streamsPb_reader_varint(r); field->number = (int)(tag >> 3); field->wire = (int)(tag & 7);
-    field->varint_value = 0; field->fixed_value = 0; field->bytes_value.data = NULL; field->bytes_value.len = 0;
-    switch (field->wire) {
-        case 0: field->varint_value = Kafka_streamsPb_reader_varint(r); break;
-        case 2: { uint64_t n = Kafka_streamsPb_reader_varint(r); if (r->pos + (size_t)n > r->len) n = r->len - r->pos; field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = (size_t)n; r->pos += (size_t)n; break; }
-        case 1: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 8 <= r->len - r->pos ? 8 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        case 5: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 4 <= r->len - r->pos ? 4 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        default: return false;
-    }
-    field->raw_value.data = (uint8_t *)(r->buf + start); field->raw_value.len = r->pos - start;
-    return true;
-}
+typedef GrpcDcSharedPbBytes Kafka_streamsPbBytes;
+#define Kafka_streamsPb_bytes_empty GrpcDcSharedPb_bytes_empty
+#define Kafka_streamsPb_bytes_copy GrpcDcSharedPb_bytes_copy
+#define Kafka_streamsPb_strdup_bytes GrpcDcSharedPb_strdup_bytes
+typedef GrpcDcSharedPbWriter Kafka_streamsPbWriter;
+#define Kafka_streamsPb_writer_init GrpcDcSharedPb_writer_init
+#define Kafka_streamsPb_writer_free GrpcDcSharedPb_writer_free
+#define Kafka_streamsPb_writer_reserve GrpcDcSharedPb_writer_reserve
+#define Kafka_streamsPb_writer_varint GrpcDcSharedPb_writer_varint
+#define Kafka_streamsPb_writer_tag GrpcDcSharedPb_writer_tag
+#define Kafka_streamsPb_writer_bytes_field GrpcDcSharedPb_writer_bytes_field
+#define Kafka_streamsPb_writer_string_field GrpcDcSharedPb_writer_string_field
+#define Kafka_streamsPb_writer_raw GrpcDcSharedPb_writer_raw
+#define Kafka_streamsPb_writer_fixed_u32 GrpcDcSharedPb_writer_fixed_u32
+#define Kafka_streamsPb_writer_fixed_u64 GrpcDcSharedPb_writer_fixed_u64
+#define Kafka_streamsPb_writer_fixed_i32 GrpcDcSharedPb_writer_fixed_i32
+#define Kafka_streamsPb_writer_fixed_i64 GrpcDcSharedPb_writer_fixed_i64
+#define Kafka_streamsPb_writer_fixed_f32 GrpcDcSharedPb_writer_fixed_f32
+#define Kafka_streamsPb_writer_fixed_f64 GrpcDcSharedPb_writer_fixed_f64
+#define Kafka_streamsPb_fixed_to_f32 GrpcDcSharedPb_fixed_to_f32
+#define Kafka_streamsPb_fixed_to_f64 GrpcDcSharedPb_fixed_to_f64
+#define Kafka_streamsPb_writer_to_bytes GrpcDcSharedPb_writer_to_bytes
+typedef GrpcDcSharedPbField Kafka_streamsPbField;
+typedef GrpcDcSharedPbReader Kafka_streamsPbReader;
+#define Kafka_streamsPb_reader_init GrpcDcSharedPb_reader_init
+#define Kafka_streamsPb_reader_done GrpcDcSharedPb_reader_done
+#define Kafka_streamsPb_reader_varint GrpcDcSharedPb_reader_varint
+#define Kafka_streamsPb_reader_fixed_u32 GrpcDcSharedPb_reader_fixed_u32
+#define Kafka_streamsPb_reader_fixed_u64 GrpcDcSharedPb_reader_fixed_u64
+#define Kafka_streamsPb_reader_next GrpcDcSharedPb_reader_next
 
 typedef enum Operator {
     Operator_OPERATOR_UNSPECIFIED = 0,
@@ -255,58 +232,94 @@ struct FetchWindowRangeResponse {
 
 static inline void Step_init(Step *m);
 static inline Kafka_streamsPbBytes Step_marshal(const Step *m);
+static inline bool Step_unmarshal_checked(Step *m, const uint8_t *data, size_t len);
 static inline void Step_unmarshal(Step *m, const uint8_t *data, size_t len);
+static inline void Step_clear_decoded(Step *m);
 static inline void Topology_init(Topology *m);
 static inline Kafka_streamsPbBytes Topology_marshal(const Topology *m);
+static inline bool Topology_unmarshal_checked(Topology *m, const uint8_t *data, size_t len);
 static inline void Topology_unmarshal(Topology *m, const uint8_t *data, size_t len);
+static inline void Topology_clear_decoded(Topology *m);
 static inline void TopologyInfo_init(TopologyInfo *m);
 static inline Kafka_streamsPbBytes TopologyInfo_marshal(const TopologyInfo *m);
+static inline bool TopologyInfo_unmarshal_checked(TopologyInfo *m, const uint8_t *data, size_t len);
 static inline void TopologyInfo_unmarshal(TopologyInfo *m, const uint8_t *data, size_t len);
+static inline void TopologyInfo_clear_decoded(TopologyInfo *m);
 static inline void CreateTopologyRequest_init(CreateTopologyRequest *m);
 static inline Kafka_streamsPbBytes CreateTopologyRequest_marshal(const CreateTopologyRequest *m);
+static inline bool CreateTopologyRequest_unmarshal_checked(CreateTopologyRequest *m, const uint8_t *data, size_t len);
 static inline void CreateTopologyRequest_unmarshal(CreateTopologyRequest *m, const uint8_t *data, size_t len);
+static inline void CreateTopologyRequest_clear_decoded(CreateTopologyRequest *m);
 static inline void DescribeTopologyRequest_init(DescribeTopologyRequest *m);
 static inline Kafka_streamsPbBytes DescribeTopologyRequest_marshal(const DescribeTopologyRequest *m);
+static inline bool DescribeTopologyRequest_unmarshal_checked(DescribeTopologyRequest *m, const uint8_t *data, size_t len);
 static inline void DescribeTopologyRequest_unmarshal(DescribeTopologyRequest *m, const uint8_t *data, size_t len);
+static inline void DescribeTopologyRequest_clear_decoded(DescribeTopologyRequest *m);
 static inline void ListTopologiesRequest_init(ListTopologiesRequest *m);
 static inline Kafka_streamsPbBytes ListTopologiesRequest_marshal(const ListTopologiesRequest *m);
+static inline bool ListTopologiesRequest_unmarshal_checked(ListTopologiesRequest *m, const uint8_t *data, size_t len);
 static inline void ListTopologiesRequest_unmarshal(ListTopologiesRequest *m, const uint8_t *data, size_t len);
+static inline void ListTopologiesRequest_clear_decoded(ListTopologiesRequest *m);
 static inline void ListTopologiesResponse_init(ListTopologiesResponse *m);
 static inline Kafka_streamsPbBytes ListTopologiesResponse_marshal(const ListTopologiesResponse *m);
+static inline bool ListTopologiesResponse_unmarshal_checked(ListTopologiesResponse *m, const uint8_t *data, size_t len);
 static inline void ListTopologiesResponse_unmarshal(ListTopologiesResponse *m, const uint8_t *data, size_t len);
+static inline void ListTopologiesResponse_clear_decoded(ListTopologiesResponse *m);
 static inline void DeleteTopologyRequest_init(DeleteTopologyRequest *m);
 static inline Kafka_streamsPbBytes DeleteTopologyRequest_marshal(const DeleteTopologyRequest *m);
+static inline bool DeleteTopologyRequest_unmarshal_checked(DeleteTopologyRequest *m, const uint8_t *data, size_t len);
 static inline void DeleteTopologyRequest_unmarshal(DeleteTopologyRequest *m, const uint8_t *data, size_t len);
+static inline void DeleteTopologyRequest_clear_decoded(DeleteTopologyRequest *m);
 static inline void DeleteTopologyResponse_init(DeleteTopologyResponse *m);
 static inline Kafka_streamsPbBytes DeleteTopologyResponse_marshal(const DeleteTopologyResponse *m);
+static inline bool DeleteTopologyResponse_unmarshal_checked(DeleteTopologyResponse *m, const uint8_t *data, size_t len);
 static inline void DeleteTopologyResponse_unmarshal(DeleteTopologyResponse *m, const uint8_t *data, size_t len);
+static inline void DeleteTopologyResponse_clear_decoded(DeleteTopologyResponse *m);
 static inline void GetStoreValueRequest_init(GetStoreValueRequest *m);
 static inline Kafka_streamsPbBytes GetStoreValueRequest_marshal(const GetStoreValueRequest *m);
+static inline bool GetStoreValueRequest_unmarshal_checked(GetStoreValueRequest *m, const uint8_t *data, size_t len);
 static inline void GetStoreValueRequest_unmarshal(GetStoreValueRequest *m, const uint8_t *data, size_t len);
+static inline void GetStoreValueRequest_clear_decoded(GetStoreValueRequest *m);
 static inline void GetStoreValueResponse_init(GetStoreValueResponse *m);
 static inline Kafka_streamsPbBytes GetStoreValueResponse_marshal(const GetStoreValueResponse *m);
+static inline bool GetStoreValueResponse_unmarshal_checked(GetStoreValueResponse *m, const uint8_t *data, size_t len);
 static inline void GetStoreValueResponse_unmarshal(GetStoreValueResponse *m, const uint8_t *data, size_t len);
+static inline void GetStoreValueResponse_clear_decoded(GetStoreValueResponse *m);
 static inline void FetchWindowRequest_init(FetchWindowRequest *m);
 static inline Kafka_streamsPbBytes FetchWindowRequest_marshal(const FetchWindowRequest *m);
+static inline bool FetchWindowRequest_unmarshal_checked(FetchWindowRequest *m, const uint8_t *data, size_t len);
 static inline void FetchWindowRequest_unmarshal(FetchWindowRequest *m, const uint8_t *data, size_t len);
+static inline void FetchWindowRequest_clear_decoded(FetchWindowRequest *m);
 static inline void FetchWindowResponse_init(FetchWindowResponse *m);
 static inline Kafka_streamsPbBytes FetchWindowResponse_marshal(const FetchWindowResponse *m);
+static inline bool FetchWindowResponse_unmarshal_checked(FetchWindowResponse *m, const uint8_t *data, size_t len);
 static inline void FetchWindowResponse_unmarshal(FetchWindowResponse *m, const uint8_t *data, size_t len);
+static inline void FetchWindowResponse_clear_decoded(FetchWindowResponse *m);
 static inline void StoreEntry_init(StoreEntry *m);
 static inline Kafka_streamsPbBytes StoreEntry_marshal(const StoreEntry *m);
+static inline bool StoreEntry_unmarshal_checked(StoreEntry *m, const uint8_t *data, size_t len);
 static inline void StoreEntry_unmarshal(StoreEntry *m, const uint8_t *data, size_t len);
+static inline void StoreEntry_clear_decoded(StoreEntry *m);
 static inline void FetchRangeRequest_init(FetchRangeRequest *m);
 static inline Kafka_streamsPbBytes FetchRangeRequest_marshal(const FetchRangeRequest *m);
+static inline bool FetchRangeRequest_unmarshal_checked(FetchRangeRequest *m, const uint8_t *data, size_t len);
 static inline void FetchRangeRequest_unmarshal(FetchRangeRequest *m, const uint8_t *data, size_t len);
+static inline void FetchRangeRequest_clear_decoded(FetchRangeRequest *m);
 static inline void FetchRangeResponse_init(FetchRangeResponse *m);
 static inline Kafka_streamsPbBytes FetchRangeResponse_marshal(const FetchRangeResponse *m);
+static inline bool FetchRangeResponse_unmarshal_checked(FetchRangeResponse *m, const uint8_t *data, size_t len);
 static inline void FetchRangeResponse_unmarshal(FetchRangeResponse *m, const uint8_t *data, size_t len);
+static inline void FetchRangeResponse_clear_decoded(FetchRangeResponse *m);
 static inline void FetchWindowRangeRequest_init(FetchWindowRangeRequest *m);
 static inline Kafka_streamsPbBytes FetchWindowRangeRequest_marshal(const FetchWindowRangeRequest *m);
+static inline bool FetchWindowRangeRequest_unmarshal_checked(FetchWindowRangeRequest *m, const uint8_t *data, size_t len);
 static inline void FetchWindowRangeRequest_unmarshal(FetchWindowRangeRequest *m, const uint8_t *data, size_t len);
+static inline void FetchWindowRangeRequest_clear_decoded(FetchWindowRangeRequest *m);
 static inline void FetchWindowRangeResponse_init(FetchWindowRangeResponse *m);
 static inline Kafka_streamsPbBytes FetchWindowRangeResponse_marshal(const FetchWindowRangeResponse *m);
+static inline bool FetchWindowRangeResponse_unmarshal_checked(FetchWindowRangeResponse *m, const uint8_t *data, size_t len);
 static inline void FetchWindowRangeResponse_unmarshal(FetchWindowRangeResponse *m, const uint8_t *data, size_t len);
+static inline void FetchWindowRangeResponse_clear_decoded(FetchWindowRangeResponse *m);
 
 static inline void Step_init(Step *m) {
     memset(m, 0, sizeof(*m));
@@ -328,52 +341,64 @@ static inline Kafka_streamsPbBytes Step_marshal(const Step *m) {
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void Step_unmarshal(Step *m, const uint8_t *data, size_t len) {
+static inline bool Step_unmarshal_checked(Step *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->operator = Operator_OPERATOR_UNSPECIFIED;
-    m->param = "";
+    m->param = NULL;
     m->aggregator = Aggregator_AGGREGATOR_UNSPECIFIED;
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->operator = ((Operator)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->param);
                     m->param = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->aggregator = ((Aggregator)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->window_size_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 5: {
+                case 40: {
                     m->window_advance_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 6: {
+                case 48: {
                     m->grace_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 7: {
+                case 56: {
                     m->gap_ms = ((int64_t)field.varint_value);
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { Step_clear_decoded(m); return false; }
+    if (!m->param) m->param = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void Step_unmarshal(Step *m, const uint8_t *data, size_t len) {
+    (void)Step_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Step_clear_decoded(Step *m) {
+    if (!m) return;
+    free(m->param);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void Topology_init(Topology *m) {
@@ -412,39 +437,44 @@ static inline Kafka_streamsPbBytes Topology_marshal(const Topology *m) {
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void Topology_unmarshal(Topology *m, const uint8_t *data, size_t len) {
+static inline bool Topology_unmarshal_checked(Topology *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->name = "";
-    m->application_id = "";
-    m->source_topic = "";
-    m->sink_topic = "";
+    m->name = NULL;
+    m->application_id = NULL;
+    m->source_topic = NULL;
+    m->sink_topic = NULL;
     m->operators = NULL;
     m->processing_guarantee = ProcessingGuarantee_PROCESSING_GUARANTEE_UNSPECIFIED;
-    m->table_topic = "";
+    m->table_topic = NULL;
     m->cogroup_sources = NULL;
-    m->state_dir = "";
-    m->join_topic = "";
+    m->state_dir = NULL;
+    m->join_topic = NULL;
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->name);
                     m->name = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->application_id);
                     m->application_id = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->source_topic);
                     m->source_topic = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 4: {
+                case 34: {
+                    free(m->sink_topic);
                     m->sink_topic = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 5: {
+                case 40: case 42: {
                     if (field.wire == 2) {
                         Kafka_streamsPbReader sub; Kafka_streamsPb_reader_init(&sub, field.bytes_value.data, field.bytes_value.len);
                         while (!Kafka_streamsPb_reader_done(&sub)) {
@@ -452,53 +482,88 @@ static inline void Topology_unmarshal(Topology *m, const uint8_t *data, size_t l
                             m->operators = (Operator *)realloc(m->operators, sizeof(Operator) * (m->operators_count + 1));
                             m->operators[m->operators_count++] = ((Operator)((int32_t)(uint32_t)raw));
                         }
+                        if (sub.failed) r.failed = true;
                     } else {
                         m->operators = (Operator *)realloc(m->operators, sizeof(Operator) * (m->operators_count + 1));
                         m->operators[m->operators_count++] = ((Operator)((int32_t)(uint32_t)field.varint_value));
                     }
                     break;
                 }
-                case 6: {
+                case 50: {
                     Step item; memset(&item, 0, sizeof(item));
-                    Step_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!Step_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->steps = (Step *)realloc(m->steps, sizeof(Step) * (m->steps_count + 1));
                     m->steps[m->steps_count++] = item;
                     break;
                 }
-                case 7: {
+                case 56: {
                     m->processing_guarantee = ((ProcessingGuarantee)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 8: {
+                case 66: {
+                    free(m->table_topic);
                     m->table_topic = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 9: {
+                case 74: {
                     m->cogroup_sources = (char * *)realloc(m->cogroup_sources, sizeof(char *) * (m->cogroup_sources_count + 1));
                     m->cogroup_sources[m->cogroup_sources_count++] = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 10: {
+                case 82: {
+                    free(m->state_dir);
                     m->state_dir = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 11: {
+                case 90: {
+                    free(m->join_topic);
                     m->join_topic = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 12: {
+                case 96: {
                     m->standby_replicas = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { Topology_clear_decoded(m); return false; }
+    if (!m->name) m->name = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->application_id) m->application_id = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->source_topic) m->source_topic = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->sink_topic) m->sink_topic = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->table_topic) m->table_topic = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->state_dir) m->state_dir = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->join_topic) m->join_topic = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void Topology_unmarshal(Topology *m, const uint8_t *data, size_t len) {
+    (void)Topology_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Topology_clear_decoded(Topology *m) {
+    if (!m) return;
+    free(m->name);
+    free(m->application_id);
+    free(m->source_topic);
+    free(m->sink_topic);
+    free(m->operators);
+    for (size_t i = 0; i < m->steps_count; i++) {
+        Step_clear_decoded(&m->steps[i]);
+    }
+    free(m->steps);
+    free(m->table_topic);
+    for (size_t i = 0; i < m->cogroup_sources_count; i++) {
+        free(m->cogroup_sources[i]);
+    }
+    free(m->cogroup_sources);
+    free(m->state_dir);
+    free(m->join_topic);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void TopologyInfo_init(TopologyInfo *m) {
@@ -532,48 +597,55 @@ static inline Kafka_streamsPbBytes TopologyInfo_marshal(const TopologyInfo *m) {
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void TopologyInfo_unmarshal(TopologyInfo *m, const uint8_t *data, size_t len) {
+static inline bool TopologyInfo_unmarshal_checked(TopologyInfo *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->name = "";
-    m->application_id = "";
-    m->source_topic = "";
-    m->sink_topic = "";
-    m->state = "";
-    m->error = "";
-    m->role = "";
+    m->name = NULL;
+    m->application_id = NULL;
+    m->source_topic = NULL;
+    m->sink_topic = NULL;
+    m->state = NULL;
+    m->error = NULL;
+    m->role = NULL;
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->name);
                     m->name = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->application_id);
                     m->application_id = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->source_topic);
                     m->source_topic = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 4: {
+                case 34: {
+                    free(m->sink_topic);
                     m->sink_topic = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 5: {
+                case 42: {
+                    free(m->state);
                     m->state = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 6: {
+                case 48: {
                     m->records_processed = ((int64_t)field.varint_value);
                     break;
                 }
-                case 7: {
+                case 58: {
+                    free(m->error);
                     m->error = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 8: {
+                case 64: case 66: {
                     if (field.wire == 2) {
                         Kafka_streamsPbReader sub; Kafka_streamsPb_reader_init(&sub, field.bytes_value.data, field.bytes_value.len);
                         while (!Kafka_streamsPb_reader_done(&sub)) {
@@ -581,29 +653,54 @@ static inline void TopologyInfo_unmarshal(TopologyInfo *m, const uint8_t *data, 
                             m->assigned_partitions = (int32_t *)realloc(m->assigned_partitions, sizeof(int32_t) * (m->assigned_partitions_count + 1));
                             m->assigned_partitions[m->assigned_partitions_count++] = ((int32_t)(uint32_t)raw);
                         }
+                        if (sub.failed) r.failed = true;
                     } else {
                         m->assigned_partitions = (int32_t *)realloc(m->assigned_partitions, sizeof(int32_t) * (m->assigned_partitions_count + 1));
                         m->assigned_partitions[m->assigned_partitions_count++] = ((int32_t)(uint32_t)field.varint_value);
                     }
                     break;
                 }
-                case 9: {
+                case 72: {
                     m->generation_id = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 10: {
+                case 82: {
+                    free(m->role);
                     m->role = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { TopologyInfo_clear_decoded(m); return false; }
+    if (!m->name) m->name = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->application_id) m->application_id = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->source_topic) m->source_topic = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->sink_topic) m->sink_topic = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->state) m->state = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->error) m->error = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->role) m->role = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void TopologyInfo_unmarshal(TopologyInfo *m, const uint8_t *data, size_t len) {
+    (void)TopologyInfo_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void TopologyInfo_clear_decoded(TopologyInfo *m) {
+    if (!m) return;
+    free(m->name);
+    free(m->application_id);
+    free(m->source_topic);
+    free(m->sink_topic);
+    free(m->state);
+    free(m->error);
+    free(m->assigned_partitions);
+    free(m->role);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void CreateTopologyRequest_init(CreateTopologyRequest *m) {
@@ -617,26 +714,37 @@ static inline Kafka_streamsPbBytes CreateTopologyRequest_marshal(const CreateTop
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void CreateTopologyRequest_unmarshal(CreateTopologyRequest *m, const uint8_t *data, size_t len) {
+static inline bool CreateTopologyRequest_unmarshal_checked(CreateTopologyRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    if (m->topology) { Topology_clear_decoded(m->topology); free(m->topology); }
                     m->topology = (Topology *)calloc(1, sizeof(Topology));
-                    Topology_unmarshal(m->topology, field.bytes_value.data, field.bytes_value.len);
+                    if (!Topology_unmarshal_checked(m->topology, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { CreateTopologyRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void CreateTopologyRequest_unmarshal(CreateTopologyRequest *m, const uint8_t *data, size_t len) {
+    (void)CreateTopologyRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void CreateTopologyRequest_clear_decoded(CreateTopologyRequest *m) {
+    if (!m) return;
+    if (m->topology) { Topology_clear_decoded(m->topology); free(m->topology); }
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DescribeTopologyRequest_init(DescribeTopologyRequest *m) {
@@ -651,26 +759,38 @@ static inline Kafka_streamsPbBytes DescribeTopologyRequest_marshal(const Describ
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void DescribeTopologyRequest_unmarshal(DescribeTopologyRequest *m, const uint8_t *data, size_t len) {
+static inline bool DescribeTopologyRequest_unmarshal_checked(DescribeTopologyRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->name = "";
+    m->name = NULL;
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->name);
                     m->name = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { DescribeTopologyRequest_clear_decoded(m); return false; }
+    if (!m->name) m->name = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void DescribeTopologyRequest_unmarshal(DescribeTopologyRequest *m, const uint8_t *data, size_t len) {
+    (void)DescribeTopologyRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DescribeTopologyRequest_clear_decoded(DescribeTopologyRequest *m) {
+    if (!m) return;
+    free(m->name);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ListTopologiesRequest_init(ListTopologiesRequest *m) {
@@ -683,21 +803,30 @@ static inline Kafka_streamsPbBytes ListTopologiesRequest_marshal(const ListTopol
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void ListTopologiesRequest_unmarshal(ListTopologiesRequest *m, const uint8_t *data, size_t len) {
+static inline bool ListTopologiesRequest_unmarshal_checked(ListTopologiesRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { ListTopologiesRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ListTopologiesRequest_unmarshal(ListTopologiesRequest *m, const uint8_t *data, size_t len) {
+    (void)ListTopologiesRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ListTopologiesRequest_clear_decoded(ListTopologiesRequest *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ListTopologiesResponse_init(ListTopologiesResponse *m) {
@@ -711,28 +840,41 @@ static inline Kafka_streamsPbBytes ListTopologiesResponse_marshal(const ListTopo
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void ListTopologiesResponse_unmarshal(ListTopologiesResponse *m, const uint8_t *data, size_t len) {
+static inline bool ListTopologiesResponse_unmarshal_checked(ListTopologiesResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     TopologyInfo item; memset(&item, 0, sizeof(item));
-                    TopologyInfo_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!TopologyInfo_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->topologies = (TopologyInfo *)realloc(m->topologies, sizeof(TopologyInfo) * (m->topologies_count + 1));
                     m->topologies[m->topologies_count++] = item;
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { ListTopologiesResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ListTopologiesResponse_unmarshal(ListTopologiesResponse *m, const uint8_t *data, size_t len) {
+    (void)ListTopologiesResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ListTopologiesResponse_clear_decoded(ListTopologiesResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->topologies_count; i++) {
+        TopologyInfo_clear_decoded(&m->topologies[i]);
+    }
+    free(m->topologies);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DeleteTopologyRequest_init(DeleteTopologyRequest *m) {
@@ -747,26 +889,38 @@ static inline Kafka_streamsPbBytes DeleteTopologyRequest_marshal(const DeleteTop
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void DeleteTopologyRequest_unmarshal(DeleteTopologyRequest *m, const uint8_t *data, size_t len) {
+static inline bool DeleteTopologyRequest_unmarshal_checked(DeleteTopologyRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->name = "";
+    m->name = NULL;
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->name);
                     m->name = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { DeleteTopologyRequest_clear_decoded(m); return false; }
+    if (!m->name) m->name = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void DeleteTopologyRequest_unmarshal(DeleteTopologyRequest *m, const uint8_t *data, size_t len) {
+    (void)DeleteTopologyRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DeleteTopologyRequest_clear_decoded(DeleteTopologyRequest *m) {
+    if (!m) return;
+    free(m->name);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DeleteTopologyResponse_init(DeleteTopologyResponse *m) {
@@ -779,21 +933,30 @@ static inline Kafka_streamsPbBytes DeleteTopologyResponse_marshal(const DeleteTo
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void DeleteTopologyResponse_unmarshal(DeleteTopologyResponse *m, const uint8_t *data, size_t len) {
+static inline bool DeleteTopologyResponse_unmarshal_checked(DeleteTopologyResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { DeleteTopologyResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DeleteTopologyResponse_unmarshal(DeleteTopologyResponse *m, const uint8_t *data, size_t len) {
+    (void)DeleteTopologyResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DeleteTopologyResponse_clear_decoded(DeleteTopologyResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void GetStoreValueRequest_init(GetStoreValueRequest *m) {
@@ -810,31 +973,46 @@ static inline Kafka_streamsPbBytes GetStoreValueRequest_marshal(const GetStoreVa
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void GetStoreValueRequest_unmarshal(GetStoreValueRequest *m, const uint8_t *data, size_t len) {
+static inline bool GetStoreValueRequest_unmarshal_checked(GetStoreValueRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topology = "";
-    m->key = "";
+    m->topology = NULL;
+    m->key = NULL;
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topology);
                     m->topology = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->key);
                     m->key = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { GetStoreValueRequest_clear_decoded(m); return false; }
+    if (!m->topology) m->topology = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->key) m->key = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void GetStoreValueRequest_unmarshal(GetStoreValueRequest *m, const uint8_t *data, size_t len) {
+    (void)GetStoreValueRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void GetStoreValueRequest_clear_decoded(GetStoreValueRequest *m) {
+    if (!m) return;
+    free(m->topology);
+    free(m->key);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void GetStoreValueResponse_init(GetStoreValueResponse *m) {
@@ -851,34 +1029,46 @@ static inline Kafka_streamsPbBytes GetStoreValueResponse_marshal(const GetStoreV
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void GetStoreValueResponse_unmarshal(GetStoreValueResponse *m, const uint8_t *data, size_t len) {
+static inline bool GetStoreValueResponse_unmarshal_checked(GetStoreValueResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->key = "";
+    m->key = NULL;
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->found = (field.varint_value != 0);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->key);
                     m->key = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->value = ((int64_t)field.varint_value);
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { GetStoreValueResponse_clear_decoded(m); return false; }
+    if (!m->key) m->key = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void GetStoreValueResponse_unmarshal(GetStoreValueResponse *m, const uint8_t *data, size_t len) {
+    (void)GetStoreValueResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void GetStoreValueResponse_clear_decoded(GetStoreValueResponse *m) {
+    if (!m) return;
+    free(m->key);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void FetchWindowRequest_init(FetchWindowRequest *m) {
@@ -897,39 +1087,54 @@ static inline Kafka_streamsPbBytes FetchWindowRequest_marshal(const FetchWindowR
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void FetchWindowRequest_unmarshal(FetchWindowRequest *m, const uint8_t *data, size_t len) {
+static inline bool FetchWindowRequest_unmarshal_checked(FetchWindowRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topology = "";
-    m->key = "";
+    m->topology = NULL;
+    m->key = NULL;
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topology);
                     m->topology = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->key);
                     m->key = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->window_start_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->window_end_ms = ((int64_t)field.varint_value);
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { FetchWindowRequest_clear_decoded(m); return false; }
+    if (!m->topology) m->topology = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->key) m->key = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void FetchWindowRequest_unmarshal(FetchWindowRequest *m, const uint8_t *data, size_t len) {
+    (void)FetchWindowRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void FetchWindowRequest_clear_decoded(FetchWindowRequest *m) {
+    if (!m) return;
+    free(m->topology);
+    free(m->key);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void FetchWindowResponse_init(FetchWindowResponse *m) {
@@ -948,42 +1153,54 @@ static inline Kafka_streamsPbBytes FetchWindowResponse_marshal(const FetchWindow
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void FetchWindowResponse_unmarshal(FetchWindowResponse *m, const uint8_t *data, size_t len) {
+static inline bool FetchWindowResponse_unmarshal_checked(FetchWindowResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->key = "";
+    m->key = NULL;
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->found = (field.varint_value != 0);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->key);
                     m->key = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->window_start_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->window_end_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 5: {
+                case 40: {
                     m->value = ((int64_t)field.varint_value);
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { FetchWindowResponse_clear_decoded(m); return false; }
+    if (!m->key) m->key = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void FetchWindowResponse_unmarshal(FetchWindowResponse *m, const uint8_t *data, size_t len) {
+    (void)FetchWindowResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void FetchWindowResponse_clear_decoded(FetchWindowResponse *m) {
+    if (!m) return;
+    free(m->key);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void StoreEntry_init(StoreEntry *m) {
@@ -1001,38 +1218,50 @@ static inline Kafka_streamsPbBytes StoreEntry_marshal(const StoreEntry *m) {
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void StoreEntry_unmarshal(StoreEntry *m, const uint8_t *data, size_t len) {
+static inline bool StoreEntry_unmarshal_checked(StoreEntry *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->key = "";
+    m->key = NULL;
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->key);
                     m->key = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->value = ((int64_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->window_start_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->window_end_ms = ((int64_t)field.varint_value);
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { StoreEntry_clear_decoded(m); return false; }
+    if (!m->key) m->key = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void StoreEntry_unmarshal(StoreEntry *m, const uint8_t *data, size_t len) {
+    (void)StoreEntry_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void StoreEntry_clear_decoded(StoreEntry *m) {
+    if (!m) return;
+    free(m->key);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void FetchRangeRequest_init(FetchRangeRequest *m) {
@@ -1050,35 +1279,50 @@ static inline Kafka_streamsPbBytes FetchRangeRequest_marshal(const FetchRangeReq
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void FetchRangeRequest_unmarshal(FetchRangeRequest *m, const uint8_t *data, size_t len) {
+static inline bool FetchRangeRequest_unmarshal_checked(FetchRangeRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topology = "";
-    m->prefix = "";
+    m->topology = NULL;
+    m->prefix = NULL;
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topology);
                     m->topology = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->prefix);
                     m->prefix = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->limit = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { FetchRangeRequest_clear_decoded(m); return false; }
+    if (!m->topology) m->topology = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->prefix) m->prefix = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void FetchRangeRequest_unmarshal(FetchRangeRequest *m, const uint8_t *data, size_t len) {
+    (void)FetchRangeRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void FetchRangeRequest_clear_decoded(FetchRangeRequest *m) {
+    if (!m) return;
+    free(m->topology);
+    free(m->prefix);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void FetchRangeResponse_init(FetchRangeResponse *m) {
@@ -1092,28 +1336,41 @@ static inline Kafka_streamsPbBytes FetchRangeResponse_marshal(const FetchRangeRe
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void FetchRangeResponse_unmarshal(FetchRangeResponse *m, const uint8_t *data, size_t len) {
+static inline bool FetchRangeResponse_unmarshal_checked(FetchRangeResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     StoreEntry item; memset(&item, 0, sizeof(item));
-                    StoreEntry_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!StoreEntry_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->entries = (StoreEntry *)realloc(m->entries, sizeof(StoreEntry) * (m->entries_count + 1));
                     m->entries[m->entries_count++] = item;
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { FetchRangeResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void FetchRangeResponse_unmarshal(FetchRangeResponse *m, const uint8_t *data, size_t len) {
+    (void)FetchRangeResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void FetchRangeResponse_clear_decoded(FetchRangeResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->entries_count; i++) {
+        StoreEntry_clear_decoded(&m->entries[i]);
+    }
+    free(m->entries);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void FetchWindowRangeRequest_init(FetchWindowRangeRequest *m) {
@@ -1132,39 +1389,54 @@ static inline Kafka_streamsPbBytes FetchWindowRangeRequest_marshal(const FetchWi
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void FetchWindowRangeRequest_unmarshal(FetchWindowRangeRequest *m, const uint8_t *data, size_t len) {
+static inline bool FetchWindowRangeRequest_unmarshal_checked(FetchWindowRangeRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topology = "";
-    m->key = "";
+    m->topology = NULL;
+    m->key = NULL;
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topology);
                     m->topology = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->key);
                     m->key = Kafka_streamsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->from_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->to_ms = ((int64_t)field.varint_value);
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { FetchWindowRangeRequest_clear_decoded(m); return false; }
+    if (!m->topology) m->topology = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    if (!m->key) m->key = Kafka_streamsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void FetchWindowRangeRequest_unmarshal(FetchWindowRangeRequest *m, const uint8_t *data, size_t len) {
+    (void)FetchWindowRangeRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void FetchWindowRangeRequest_clear_decoded(FetchWindowRangeRequest *m) {
+    if (!m) return;
+    free(m->topology);
+    free(m->key);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void FetchWindowRangeResponse_init(FetchWindowRangeResponse *m) {
@@ -1178,28 +1450,41 @@ static inline Kafka_streamsPbBytes FetchWindowRangeResponse_marshal(const FetchW
     return Kafka_streamsPb_writer_to_bytes(&w);
 }
 
-static inline void FetchWindowRangeResponse_unmarshal(FetchWindowRangeResponse *m, const uint8_t *data, size_t len) {
+static inline bool FetchWindowRangeResponse_unmarshal_checked(FetchWindowRangeResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    Kafka_streamsPbWriter unknown; Kafka_streamsPb_writer_init(&unknown);
     Kafka_streamsPbReader r; Kafka_streamsPb_reader_init(&r, data, len);
     Kafka_streamsPbField field;
     while (Kafka_streamsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     StoreEntry item; memset(&item, 0, sizeof(item));
-                    StoreEntry_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!StoreEntry_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->entries = (StoreEntry *)realloc(m->entries, sizeof(StoreEntry) * (m->entries_count + 1));
                     m->entries[m->entries_count++] = item;
                     break;
                 }
-            default: {
-                Kafka_streamsPbBytes raw = Kafka_streamsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streamsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streamsPb_writer_to_bytes(&unknown);
+    if (r.failed) { FetchWindowRangeResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void FetchWindowRangeResponse_unmarshal(FetchWindowRangeResponse *m, const uint8_t *data, size_t len) {
+    (void)FetchWindowRangeResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void FetchWindowRangeResponse_clear_decoded(FetchWindowRangeResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->entries_count; i++) {
+        StoreEntry_clear_decoded(&m->entries[i]);
+    }
+    free(m->entries);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 #endif /* GRPCDC_KAFKA_STREAMS_MESSAGES_H */

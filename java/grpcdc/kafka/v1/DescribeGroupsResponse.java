@@ -14,25 +14,23 @@ public final class DescribeGroupsResponse implements grpcdc.Marshaler, grpcdc.Un
     public byte[] marshalDc() {
         KafkaPb.Writer pbW = new KafkaPb.Writer();
         if (groups != null) for (DescribedGroup pbX : groups) pbW.bytesField(1, pbX.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         groups = new java.util.ArrayList<>();
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     DescribedGroup pbItem = new DescribedGroup();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     groups.add(pbItem);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

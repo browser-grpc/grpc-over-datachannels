@@ -26,8 +26,7 @@ public final class StreamingOutputCallRequest implements grpcdc.Marshaler, grpcd
         if (payload != null) pbW.bytesField(3, payload.marshalDc());
         if (responseStatus != null) pbW.bytesField(7, responseStatus.marshalDc());
         if (orcaOobReport != null) pbW.bytesField(8, orcaOobReport.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -38,32 +37,31 @@ public final class StreamingOutputCallRequest implements grpcdc.Marshaler, grpcd
         payload = null;
         responseStatus = null;
         orcaOobReport = null;
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     responseType = PayloadType.fromNumber((int) pbField.varintValue);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     ResponseParameters pbItem = new ResponseParameters();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     responseParameters.add(pbItem);
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     payload = new Payload();
                     payload.unmarshalDc(pbField.bytesValue);
                 }
-                case 7 -> {
+                case (7 << 3) | 2 -> {
                     responseStatus = new EchoStatus();
                     responseStatus.unmarshalDc(pbField.bytesValue);
                 }
-                case 8 -> {
+                case (8 << 3) | 2 -> {
                     orcaOobReport = new TestOrcaReport();
                     orcaOobReport.unmarshalDc(pbField.bytesValue);
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

@@ -14,25 +14,23 @@ public final class FetchWindowRangeResponse implements grpcdc.Marshaler, grpcdc.
     public byte[] marshalDc() {
         Kafka_streamsPb.Writer pbW = new Kafka_streamsPb.Writer();
         if (entries != null) for (StoreEntry pbX : entries) pbW.bytesField(1, pbX.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         entries = new java.util.ArrayList<>();
-        Kafka_streamsPb.Reader pbR = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streamsPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     StoreEntry pbItem = new StoreEntry();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     entries.add(pbItem);
                 }
-                default -> { unknownFields = Kafka_streamsPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

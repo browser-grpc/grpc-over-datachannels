@@ -8,8 +8,9 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
-import { chromium, firefox, webkit } from "playwright";
-import dgram from "node:dgram";
+import { launchBrowser } from "./harness.mjs";
+import { startLoopbackTurn, freePort } from "../webrtc/js/test/coturn.js";
+import { USER, PASS } from "../webrtc/js/test/fake_turn.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const bin = join(root, "webrtc/rust/target/debug/dc-relay");
@@ -29,21 +30,8 @@ function start(cmd, args, env = process.env) {
 }
 
 const dir = await mkdtemp(join(tmpdir(), "dc-test-"));
-const engine = { chromium, firefox, webkit }[process.argv[2] ?? "chromium"];
-const browser = await engine.launch(
-  engine === chromium
-    ? {
-        args: ["--no-sandbox", "--disable-dev-shm-usage"],
-      }
-    : engine === firefox
-      ? {
-          firefoxUserPrefs: {
-            "media.peerconnection.ice.loopback": true,
-            "media.peerconnection.ice.obfuscate_host_addresses": false,
-          },
-        }
-      : {},
-);
+const engine = process.argv[2] ?? "chromium";
+const browser = await launchBrowser(engine, {loopback:true});
 try {
   const echo = start(
     join(root, "rust/target/debug/examples/rendezvous_echo"),
@@ -64,6 +52,7 @@ try {
       });
     if (
       path === "/browser-test/rendezvous_turn_page.html" ||
+      path === "/browser-test/rtc-fixtures.generated.mjs" ||
       path.startsWith("/js/")
     )
       return route.fulfill({ path: join(root, path) });
@@ -76,16 +65,18 @@ try {
   assert.equal(direct.route.route, "direct");
   assert.equal(direct.unary, "echo: hello-turn");
   directPort = 9;
+  // Firefox 157 failed to connect with 4- and 10-second test leases.
+  // Keep a short, accepted lease so all three engines verify renewal.
+  const leaseSeconds = engine === "firefox" ? 20 : 4;
   for (const external of [false, true]) {
     const env = {
       ...process.env,
       GRPC_DC_RELAY_SECRET: randomBytes(32).toString("hex"),
-      // Firefox declines very short leases. Other engines exercise early renewal.
-      GRPC_DC_RELAY_LIFETIME: engine === firefox ? "600" : "4",
+      GRPC_DC_RELAY_LIFETIME: String(leaseSeconds),
     };
     const issue = (role) =>
       external
-        ? "dcuser\ndcpass\n"
+        ? USER + "\n" + PASS + "\n"
         : execFileSync(bin, ["issue", "test", role, "90"], {
             env,
             encoding: "utf8",
@@ -93,35 +84,14 @@ try {
     const file = join(dir, "listener");
     await writeFile(file, issue("listen"), { mode: 0o600 });
     const [username, credential] = issue("dial").trim().split("\n");
-    const sock = dgram.createSocket("udp4");
-    await new Promise((r) => sock.bind(0, "127.0.0.1", r));
-    const { port } = sock.address();
-    sock.close();
+    const fixture = external ? await startLoopbackTurn("udp") : null;
+    const port = fixture?.port ?? await freePort();
     const addr = "127.0.0.1:" + port;
     const serve = () => start(bin, ["serve", addr], env);
     let server;
     if (external) {
-      server = spawn(
-        "turnserver",
-        [
-          "-n",
-          "--listening-ip=127.0.0.1",
-          "--listening-port=" + port,
-          "--relay-ip=127.0.0.1",
-          "--realm=dc.test",
-          "--user=dcuser:dcpass",
-          "--lt-cred-mech",
-          "--allowed-peer-ip=127.0.0.1",
-          "--allow-loopback-peers",
-          "--no-cli",
-          "--no-tls",
-          "--no-dtls",
-        ],
-        { stdio: "ignore" },
-      );
+      server = fixture.turn;
       children.push(server);
-      await sleep(800);
-      assert.equal(server.exitCode, null);
     } else {
       server = serve();
       assert.equal(await server.line(), "LISTEN " + addr);
@@ -131,9 +101,12 @@ try {
       GRPC_DC_RELAY_ADDR: addr,
       GRPC_DC_RELAY_CREDENTIALS: file,
     });
-    async function check(mode = "auto") {
+    async function check({mode = "auto", verifyRenewal = false} = {}) {
       const line = await listener.line();
       assert.match(line, /^RELAY /);
+      // Start the clock after allocation and dial the original endpoint.
+      // Waiting from process spawn would include listener startup time.
+      if (verifyRenewal) await sleep(leaseSeconds * 1000 + 1100);
       const [host, p] = line.slice(6).split(":");
       const relay = {
         host,
@@ -155,10 +128,10 @@ try {
       assert.equal(result.route.route, "relay");
       assert.equal(result.route.reason, mode === "auto" ? "timeout" : "forced");
       assert.equal(result.unary, "echo: hello-turn");
+      if (verifyRenewal) console.log(engine, "listener survived its first lease", leaseSeconds);
       console.log(external ? "coturn" : "dc-relay", result);
     }
-    if (!external && engine !== firefox) await sleep(5100); // must survive the first lease
-    await check();
+    await check({verifyRenewal: !external});
     if (!external) {
       server.kill();
       assert.equal(await listener.line(), "WITHDRAW");
@@ -167,7 +140,7 @@ try {
       await check();
       await writeFile(file, issue("listen"));
       assert.equal(await listener.line(), "WITHDRAW");
-      await check("relay");
+      await check({mode:"relay"});
     }
     listener.kill();
     server.kill();

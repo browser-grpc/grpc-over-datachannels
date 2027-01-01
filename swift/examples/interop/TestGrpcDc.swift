@@ -110,107 +110,50 @@ public enum TestGrpcDc {
         #if canImport(Foundation)
 
         public func EmptyCallAsync(_ req: Empty, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> Empty {
-            try await Task.detached { try self.EmptyCall(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.EmptyCall(req, metadata, timeout) }
         }
 
         public func UnaryCallAsync(_ req: SimpleRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> SimpleResponse {
-            try await Task.detached { try self.UnaryCall(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.UnaryCall(req, metadata, timeout) }
         }
 
         public func CacheableUnaryCallAsync(_ req: SimpleRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> SimpleResponse {
-            try await Task.detached { try self.CacheableUnaryCall(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.CacheableUnaryCall(req, metadata, timeout) }
         }
 
         public func StreamingOutputCallAsync(_ reqs: StreamingOutputCallRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) -> AsyncThrowingStream<StreamingOutputCallResponse, Error> {
-            let stream: TestServiceStreamingOutputCallStream
             do {
-                stream = try StreamingOutputCall(reqs, metadata, timeout)
+                let stream = try StreamingOutputCall(reqs, metadata, timeout)
+                return GrpcResponseStream(stream.Recv, cancel: stream.Cancel)
             } catch {
-                return AsyncThrowingStream { continuation in
-                    continuation.finish(throwing: error)
-                }
-            }
-            return AsyncThrowingStream { continuation in
-                let task = Task.detached {
-                    do {
-                        while true {
-                            continuation.yield(try stream.Recv())
-                        }
-                    } catch is EndOfStreamError {
-                        continuation.finish()
-                    } catch {
-                        continuation.finish(throwing: error)
-                    }
-                }
-                continuation.onTermination = { _ in
-                    stream.Cancel()
-                    task.cancel()
-                }
+                return AsyncThrowingStream { $0.finish(throwing: error) }
             }
         }
 
         public func StreamingInputCallAsync(_ reqs: [StreamingInputCallRequest], _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> StreamingInputCallResponse {
-            try await Task.detached { try self.StreamingInputCall(reqs, metadata, timeout) }.value
+            try await GrpcBlocking { try self.StreamingInputCall(reqs, metadata, timeout) }
         }
 
         public func FullDuplexCallAsync(_ reqs: [StreamingOutputCallRequest], _ metadata: [String: String]? = nil, _ timeout: Double? = nil) -> AsyncThrowingStream<StreamingOutputCallResponse, Error> {
-            let stream: TestServiceFullDuplexCallStream
             do {
-                stream = try FullDuplexCall(reqs, metadata, timeout)
+                let stream = try FullDuplexCall(reqs, metadata, timeout)
+                return GrpcResponseStream(stream.Recv, cancel: stream.Cancel)
             } catch {
-                return AsyncThrowingStream { continuation in
-                    continuation.finish(throwing: error)
-                }
-            }
-            return AsyncThrowingStream { continuation in
-                let task = Task.detached {
-                    do {
-                        while true {
-                            continuation.yield(try stream.Recv())
-                        }
-                    } catch is EndOfStreamError {
-                        continuation.finish()
-                    } catch {
-                        continuation.finish(throwing: error)
-                    }
-                }
-                continuation.onTermination = { _ in
-                    stream.Cancel()
-                    task.cancel()
-                }
+                return AsyncThrowingStream { $0.finish(throwing: error) }
             }
         }
 
         public func HalfDuplexCallAsync(_ reqs: [StreamingOutputCallRequest], _ metadata: [String: String]? = nil, _ timeout: Double? = nil) -> AsyncThrowingStream<StreamingOutputCallResponse, Error> {
-            let stream: TestServiceHalfDuplexCallStream
             do {
-                stream = try HalfDuplexCall(reqs, metadata, timeout)
+                let stream = try HalfDuplexCall(reqs, metadata, timeout)
+                return GrpcResponseStream(stream.Recv, cancel: stream.Cancel)
             } catch {
-                return AsyncThrowingStream { continuation in
-                    continuation.finish(throwing: error)
-                }
-            }
-            return AsyncThrowingStream { continuation in
-                let task = Task.detached {
-                    do {
-                        while true {
-                            continuation.yield(try stream.Recv())
-                        }
-                    } catch is EndOfStreamError {
-                        continuation.finish()
-                    } catch {
-                        continuation.finish(throwing: error)
-                    }
-                }
-                continuation.onTermination = { _ in
-                    stream.Cancel()
-                    task.cancel()
-                }
+                return AsyncThrowingStream { $0.finish(throwing: error) }
             }
         }
 
         public func UnimplementedCallAsync(_ req: Empty, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> Empty {
-            try await Task.detached { try self.UnimplementedCall(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.UnimplementedCall(req, metadata, timeout) }
         }
 
         #endif
@@ -444,7 +387,7 @@ public enum TestGrpcDc {
         #if canImport(Foundation)
 
         public func UnimplementedCallAsync(_ req: Empty, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> Empty {
-            try await Task.detached { try self.UnimplementedCall(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.UnimplementedCall(req, metadata, timeout) }
         }
 
         #endif
@@ -521,11 +464,11 @@ public enum TestGrpcDc {
         #if canImport(Foundation)
 
         public func StartAsync(_ req: ReconnectParams, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> Empty {
-            try await Task.detached { try self.Start(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.Start(req, metadata, timeout) }
         }
 
         public func StopAsync(_ req: Empty, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> ReconnectInfo {
-            try await Task.detached { try self.Stop(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.Stop(req, metadata, timeout) }
         }
 
         #endif
@@ -613,11 +556,11 @@ public enum TestGrpcDc {
         #if canImport(Foundation)
 
         public func GetClientStatsAsync(_ req: LoadBalancerStatsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> LoadBalancerStatsResponse {
-            try await Task.detached { try self.GetClientStats(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.GetClientStats(req, metadata, timeout) }
         }
 
         public func GetClientAccumulatedStatsAsync(_ req: LoadBalancerAccumulatedStatsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> LoadBalancerAccumulatedStatsResponse {
-            try await Task.detached { try self.GetClientAccumulatedStats(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.GetClientAccumulatedStats(req, metadata, timeout) }
         }
 
         #endif
@@ -705,11 +648,11 @@ public enum TestGrpcDc {
         #if canImport(Foundation)
 
         public func SetServingAsync(_ req: Empty, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> Empty {
-            try await Task.detached { try self.SetServing(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.SetServing(req, metadata, timeout) }
         }
 
         public func SetNotServingAsync(_ req: Empty, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> Empty {
-            try await Task.detached { try self.SetNotServing(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.SetNotServing(req, metadata, timeout) }
         }
 
         #endif
@@ -791,7 +734,7 @@ public enum TestGrpcDc {
         #if canImport(Foundation)
 
         public func ConfigureAsync(_ req: ClientConfigureRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> ClientConfigureResponse {
-            try await Task.detached { try self.Configure(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.Configure(req, metadata, timeout) }
         }
 
         #endif

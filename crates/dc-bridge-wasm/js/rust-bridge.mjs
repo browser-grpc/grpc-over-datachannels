@@ -6,7 +6,7 @@
 // Generated Wasm facades bind to this object unchanged.
 //
 //   import init, { BridgeCore } from "./pkg/dc_bridge_wasm.js";
-//   await init(wasmBytes);
+//   await init({module_or_path: wasmBytes});
 //   const bridge = createRustGrpcDcBridge(dc, BridgeCore);
 //
 // dc is an RTCDataChannel-shaped message pipe (send +
@@ -14,40 +14,94 @@
 // DataChannel is used). options carry {metadata, timeout}
 // and, for streaming calls, {cancelAfter: n} — identical
 // semantics to the JS bridge.
-function transportOf(dc) {
-  const rawDc = dc && dc.endpoint ? dc.endpoint.dataChannel : dc;
-  return {
-    send(u8) {
-      rawDc.send(u8);
+function bind(dc, Core) {
+  const pipe = dc?.endpoint?.dataChannel ?? dc;
+  if (!pipe || ["closed","closing"].includes(pipe.readyState) || pipe.ordered === false ||
+      pipe.maxPacketLifeTime != null || pipe.maxRetransmits != null)
+    throw new TypeError("Rust bridge requires an ordered, reliable channel");
+  pipe.binaryType = "arraybuffer";
+  let core, receive, closed = false, pending = 0;
+  const remove = [];
+  function listen(type, handler) {
+    if (pipe.addEventListener) {
+      pipe.addEventListener(type, handler);
+      remove.push(() => pipe.removeEventListener?.(type, handler));
+    } else {
+      const key = "on" + type, previous = pipe[key];
+      pipe[key] = handler;
+      remove.push(() => { if (pipe[key] === handler) pipe[key] = previous; });
+    }
+  }
+  function release() {
+    if (closed && !pending && core) {
+      core.free?.();
+      core = undefined;
+    }
+  }
+  function detach() {
+    if (closed) return;
+    closed = true;
+    for (const off of remove.splice(0)) off();
+    receive?.(null);
+    receive = undefined;
+    // Avoid freeing a borrowed wasm-bindgen object from its own callback.
+    queueMicrotask(release);
+  }
+  function close() {
+    if (closed) return;
+    detach();
+    pipe.close?.();
+  }
+  core = new Core({
+    send(bytes) {
+      if (closed) throw Error("Rust bridge closed");
+      pipe.send(bytes);
     },
-    setOnMessage(cb) {
-      const handler = (e) => {
-        const d = e?.data ?? e;
-        cb(d instanceof Uint8Array ? d : new Uint8Array(d));
-      };
-      if (typeof rawDc.addEventListener === "function") {
-        rawDc.addEventListener("message", handler);
-      } else {
-        rawDc.onmessage = handler;
-      }
+    setOnMessage(callback) {
+      receive = callback;
+      listen("message", event => {
+        const data = event?.data ?? event;
+        if (closed) return;
+        if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) return close();
+        const bytes = data instanceof ArrayBuffer ? new Uint8Array(data)
+          : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        if (receive(bytes) === false) {
+          receive = undefined;
+          close();
+        }
+      });
+      listen("close", detach);
+      listen("error", close);
+    },
+  });
+  return {
+    close,
+    get core() {
+      if (closed) throw Object.assign(Error("Rust bridge closed"), {code: 14});
+      return core;
+    },
+    async run(invoke) {
+      const target = this.core;
+      pending++;
+      try { return await invoke(target); }
+      finally { pending--; release(); }
     },
   };
 }
 
 export function createRustGrpcDcBridge(dc, BridgeCore) {
-  const core = new BridgeCore(transportOf(dc));
-  const meta = (options) => options?.metadata;
-  const timeout = (options) => options?.timeout;
-  const cancelAfter = (options) => options?.cancelAfter ?? 0;
+  const wire = bind(dc, BridgeCore);
   return {
-    unary: (path, payload, options) =>
-      core.unary(path, payload, meta(options), timeout(options)),
-    serverStream: (path, payload, onMessage, options) =>
-      core.server_stream(path, payload, onMessage, meta(options), timeout(options), cancelAfter(options)),
-    clientStream: (path, payloads, options) =>
-      core.client_stream(path, payloads, meta(options), timeout(options)),
-    bidi: (path, payloads, onMessage, options) =>
-      core.bidi(path, payloads, onMessage, meta(options), timeout(options), cancelAfter(options)),
+    close: wire.close,
+    startCall: (...args) => wire.core.startCall(...args),
+    unary: (path, payload, options) => wire.run(core =>
+      core.unary(path, payload, options?.metadata, options?.timeout)),
+    serverStream: (path, payload, onMessage, options) => wire.run(core =>
+      core.server_stream(path, payload, onMessage, options?.metadata, options?.timeout, options?.cancelAfter ?? 0)),
+    clientStream: (path, payloads, options) => wire.run(core =>
+      core.client_stream(path, payloads, options?.metadata, options?.timeout)),
+    bidi: (path, payloads, onMessage, options) => wire.run(core =>
+      core.bidi(path, payloads, onMessage, options?.metadata, options?.timeout, options?.cancelAfter ?? 0)),
   };
 }
 
@@ -59,17 +113,19 @@ export function createRustGrpcDcBridge(dc, BridgeCore) {
 // bidi (payloads, metaPairs, onMessage). Failures thrown as
 // {code, message} cross back as that status.
 export function createRustGrpcDcServerBridge(dc, BridgeServer) {
-  const server = new BridgeServer(transportOf(dc));
+  const wire = bind(dc, BridgeServer);
   return {
-    registerUnary: (path, handler) => server.registerUnary(path, handler),
+    close: wire.close,
+    setStructCodec: enabled => wire.core.setStructCodec(enabled),
+    registerUnary: (path, handler) => wire.core.registerUnary(path, handler),
     registerServerStream: (path, handler) =>
-      server.registerServerStream(path, handler),
+      wire.core.registerServerStream(path, handler),
     registerClientStream: (path, handler) =>
-      server.registerClientStream(path, handler),
-    registerBidi: (path, handler) => server.registerBidi(path, handler),
+      wire.core.registerClientStream(path, handler),
+    registerBidi: (path, handler) => wire.core.registerBidi(path, handler),
     registerClientStreamInc: (path, handler) =>
-      server.registerClientStreamInc(path, handler),
-    registerBidiInc: (path, handler) => server.registerBidiInc(path, handler),
-    start: (serviceName) => server.start(serviceName),
+      wire.core.registerClientStreamInc(path, handler),
+    registerBidiInc: (path, handler) => wire.core.registerBidiInc(path, handler),
+    start: (serviceName) => wire.core.start(serviceName),
   };
 }

@@ -11,7 +11,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -177,26 +176,6 @@ func FormatTraceparent(traceID, spanID string, sampled bool) string {
 	return "00-" + traceID + "-" + spanID + "-" + flags
 }
 
-// ParseTraceparent parses a traceparent header value.
-func ParseTraceparent(value string) *traceContext {
-	parts := strings.SplitN(value, "-", 5)
-	if len(parts) < 4 || (parts[0] == "00" && len(parts) != 4) ||
-		len(parts[0]) != 2 || parts[0] == "ff" || len(parts[3]) != 2 ||
-		len(parts[1]) != 32 || len(parts[2]) != 16 ||
-		parts[1] == "00000000000000000000000000000000" || parts[2] == "0000000000000000" {
-		return nil
-	}
-	for _, part := range parts[:4] {
-		for _, c := range part {
-			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-				return nil
-			}
-		}
-	}
-	flags, _ := hex.DecodeString(parts[3])
-	return &traceContext{TraceID: parts[1], SpanID: parts[2], Sampled: flags[0]&1 == 1}
-}
-
 func traceStart(kind, method string, parent *traceContext) *traceContext {
 	t := getTracer()
 	if t == nil || !traceAllowed(method) {
@@ -345,159 +324,111 @@ func EncodeMessageForCall(ctx context.Context, msg Marshaler) ([]byte, error) {
 	return marshalForCodec(StructCodecFromContext(ctx), msg)
 }
 
+func dataLimitError() *StatusError {
+	return NewStatus(CodeResourceExhausted, "DATA payload exceeds 16 MiB")
+}
+
 // EncodeFrame builds one DataChannel message: header + payload.
 func EncodeFrame(frameType FrameType, streamID uint32, payload []byte) ([]byte, error) {
-	if !frameType.Valid() {
+	var head [HeaderLen]byte
+	switch writeFrameHeader(head[:], frameType, streamID, len(payload)) {
+	case HeaderLen:
+	case -3:
+		return nil, dataLimitError()
+	case -4:
 		return nil, NewStatus(CodeInvalidArgument, fmt.Sprintf("unknown frame type %d", frameType))
+	default:
+		return nil, NewStatus(CodeInvalidArgument, "payload length exceeds wire range")
 	}
-	if frameType == FrameData && len(payload) > MaxDataPayload {
-		return nil, NewStatus(CodeResourceExhausted, "DATA payload exceeds 16 MiB")
+	if len(payload) > int(^uint(0)>>1)-HeaderLen {
+		return nil, NewStatus(CodeInvalidArgument, "payload length exceeds host range")
 	}
 	out := make([]byte, HeaderLen+len(payload))
-	out[0] = byte(frameType)
-	binary.BigEndian.PutUint32(out[1:5], streamID)
-	binary.BigEndian.PutUint32(out[5:9], uint32(len(payload)))
+	copy(out, head[:])
 	copy(out[HeaderLen:], payload)
 	return out, nil
 }
 
-// DecodeFrame parses one DataChannel message.
-func DecodeFrame(data []byte) (FrameType, uint32, []byte, error) {
+// An IPC reader needs the stream ID even for a rejected oversized DATA
+// message. Only return a frame type for a structurally valid header.
+func checkedFrameHeader(data []byte, total int) (FrameType, uint32, error) {
 	if len(data) < HeaderLen {
-		return 0, 0, nil, NewStatus(CodeInvalidArgument,
+		return 0, 0, NewStatus(CodeInvalidArgument,
 			fmt.Sprintf("frame shorter than 9-byte header: %d bytes", len(data)))
 	}
-	length := binary.BigEndian.Uint32(data[5:9])
-	if int(length) != len(data)-HeaderLen {
-		return 0, 0, nil, NewStatus(CodeInvalidArgument,
-			fmt.Sprintf("payload length %d does not match message size %d", length, len(data)))
+	tag := readFrameHeader(data[:HeaderLen], total)
+	if tag == -3 {
+		return FrameData, binary.BigEndian.Uint32(data[1:5]), dataLimitError()
 	}
-	frameType, id := FrameType(data[0]), binary.BigEndian.Uint32(data[1:5])
-	if frameType == FrameData && length > MaxDataPayload {
-		return frameType, id, nil, NewStatus(CodeResourceExhausted, "DATA payload exceeds 16 MiB")
+	if tag < 0 {
+		return 0, 0, NewStatus(CodeInvalidArgument,
+			fmt.Sprintf("payload length %d does not match message size %d", binary.BigEndian.Uint32(data[5:9]), total))
+	}
+	return FrameType(tag >> 32), uint32(tag), nil
+}
+
+// DecodeFrame parses one DataChannel message.
+func DecodeFrame(data []byte) (FrameType, uint32, []byte, error) {
+	frameType, id, err := checkedFrameHeader(data, len(data))
+	if err != nil {
+		return frameType, id, nil, err
 	}
 	return frameType, id, data[HeaderLen:], nil
 }
 
-type headersBody struct {
-	Path     *string           `json:"path,omitempty"`
-	Metadata map[string]string `json:"metadata,omitempty"`
-}
-
-// Headers is a parsed HEADERS payload: a nil Path marks a server's
-// response headers.
+// Headers is a parsed HEADERS payload. A nil Path marks a response.
 type Headers struct {
 	Path     *string
 	Metadata map[string]string
 }
 
-// gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
-// units H/M/S/m/u/n (at most 8 digits). Encoding uses
-// milliseconds, seconds, minutes or hours, rounded up so a
-// deadline never shrinks in propagation.
-func EncodeTimeout(d time.Duration) string {
-	if d <= 0 {
-		return "0m"
+// HeadersFrame sends a path on requests and only metadata on responses.
+func HeadersFrame(streamID uint32, path *string, metadata map[string]string) ([]byte, error) {
+	var present Code
+	var text string
+	if path != nil {
+		present, text = 1, *path
 	}
-	for i, unit := range [...]time.Duration{time.Millisecond, time.Second, time.Minute, time.Hour} {
-		// Subtract before dividing so rounding cannot overflow.
-		n := (d-1)/unit + 1
-		if n <= 99999999 {
-			return fmt.Sprintf("%d%c", n, "mSMH"[i])
-		}
-	}
-	return "99999999H"
-}
-
-// ParseTimeout decodes a grpc-timeout value; ok is false when malformed.
-func ParseTimeout(text string) (time.Duration, bool) {
-	if len(text) < 2 || len(text) > 9 {
-		return 0, false
-	}
-	var unit time.Duration
-	switch text[len(text)-1] {
-	case 'H':
-		unit = time.Hour
-	case 'M':
-		unit = time.Minute
-	case 'S':
-		unit = time.Second
-	case 'm':
-		unit = time.Millisecond
-	case 'u':
-		unit = time.Microsecond
-	case 'n':
-		unit = time.Nanosecond
-	default:
-		return 0, false
-	}
-	n := 0
-	for _, c := range text[:len(text)-1] {
-		if c < '0' || c > '9' {
-			return 0, false
-		}
-		n = n*10 + int(c-'0')
-	}
-	const maxDuration = time.Duration(1<<63 - 1)
-	if time.Duration(n) > maxDuration/unit {
-		return maxDuration, true
-	}
-	return time.Duration(n) * unit, true
-}
-
-func headersFrame(streamID uint32, path *string, metadata map[string]string) ([]byte, error) {
-	body := headersBody{Path: path, Metadata: metadata}
-	if body.Metadata == nil {
-		body.Metadata = map[string]string{}
-	}
-	payload, err := json.Marshal(body)
+	payload, err := writeControl(FrameHeaders, present, text, metadata)
 	if err != nil {
 		return nil, err
 	}
 	return EncodeFrame(FrameHeaders, streamID, payload)
 }
 
-// Status frames (TRAILERS/RST) carry {code, message} and, when
-// the call produced trailing metadata, a metadata member with
-// the same JSON shape as HEADERS metadata (SPEC.md). Peers that
-// predate trailing metadata ignore the member.
-func statusFrame(frameType FrameType, streamID uint32, status *StatusError) ([]byte, error) {
-	payload, err := json.Marshal(struct {
-		Code     Code              `json:"code"`
-		Message  string            `json:"message"`
-		Metadata map[string]string `json:"metadata,omitempty"`
-	}{status.Code, status.Message, status.Trailers})
+// StatusFrame encodes the status and optional trailing metadata of TRAILERS or RST.
+func StatusFrame(frameType FrameType, streamID uint32, status *StatusError) ([]byte, error) {
+	if status == nil {
+		status = NewStatus(CodeOk, "")
+	}
+	payload, err := writeControl(FrameTrailers, status.Code, status.Message, status.Trailers)
 	if err != nil {
 		return nil, err
 	}
 	return EncodeFrame(frameType, streamID, payload)
 }
 
-func parseHeaders(payload []byte) (Headers, error) {
-	var body headersBody
-	if err := json.Unmarshal(payload, &body); err != nil {
+// ParseHeaders decodes the payload of a HEADERS frame.
+func ParseHeaders(payload []byte) (Headers, error) {
+	present, text, md, ok := readControl(FrameHeaders, payload)
+	if !ok {
 		return Headers{}, NewStatus(CodeInvalidArgument, "malformed HEADERS payload")
 	}
-	if body.Metadata == nil {
-		body.Metadata = map[string]string{}
+	if md == nil {
+		md = map[string]string{}
 	}
-	return Headers{Path: body.Path, Metadata: body.Metadata}, nil
+	h := Headers{Metadata: md}
+	if present != 0 {
+		h.Path = &text
+	}
+	return h, nil
 }
 
-func parseStatus(payload []byte) *StatusError {
-	var body struct {
-		Code     *Code             `json:"code"`
-		Message  string            `json:"message"`
-		Metadata map[string]string `json:"metadata"`
-	}
-	if err := json.Unmarshal(payload, &body); err != nil {
+// ParseStatus decodes TRAILERS or RST. Missing metadata leaves Trailers nil.
+func ParseStatus(payload []byte) *StatusError {
+	code, message, md, ok := readControl(FrameTrailers, payload)
+	if !ok {
 		return NewStatus(CodeInternal, "malformed status payload")
 	}
-	code := CodeUnknown
-	if body.Code != nil {
-		code = *body.Code
-	}
-	status := NewStatus(code, body.Message)
-	status.Trailers = body.Metadata
-	return status
+	return &StatusError{Code: code, Message: message, Trailers: md}
 }

@@ -5,52 +5,13 @@ import 'dart:typed_data';
 
 import '../grpcdc/transport.dart';
 
-class Orca_load_reportPbWriter {
-  final BytesBuilder _out = BytesBuilder();
-  void varint(int value) { var v = BigInt.from(value) & ((BigInt.one << 64) - BigInt.one); final continuation = BigInt.from(0x80); while (v >= continuation) { _out.addByte(((v & BigInt.from(0x7f)) | continuation).toInt()); v = v >> 7; } _out.addByte(v.toInt()); }
-  void tag(int field, int wire) { varint((field << 3) | wire); }
-  void bytesField(int field, List<int> payload) { tag(field, 2); varint(payload.length); _out.add(payload); }
-  void stringField(int field, String value) { if (value.isEmpty) return; bytesField(field, utf8.encode(value)); }
-  void fixedUint32(int value) { final b = ByteData(4); b.setUint32(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedInt32(int value) { final b = ByteData(4); b.setInt32(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedUint64(int value) { final b = ByteData(8); b.setUint64(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedInt64(int value) { final b = ByteData(8); b.setInt64(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void raw(List<int> payload) { _out.add(payload); }
-  void fixedFloat32(double value) { final b = ByteData(4); b.setFloat32(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedFloat64(double value) { final b = ByteData(8); b.setFloat64(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  Uint8List toBytes() => _out.toBytes();
-}
+import '../grpcdc/grpc_dc_protobuf.dart' as _wire;
 
-double Orca_load_reportPbBitsToFloat32(int bits) { final b = ByteData(4); b.setUint32(0, bits, Endian.little); return b.getFloat32(0, Endian.little); }
-double Orca_load_reportPbBitsToFloat64(int bits) { final b = ByteData(8); b.setUint64(0, bits, Endian.little); return b.getFloat64(0, Endian.little); }
-
-class Orca_load_reportPbField {
-  final int number; final int wire; final int varintValue; final Uint8List bytesValue; final int fixedValue; final Uint8List rawValue;
-  Orca_load_reportPbField(this.number, this.wire, this.varintValue, this.bytesValue, this.fixedValue, this.rawValue);
-}
-
-class Orca_load_reportPbReader {
-  final Uint8List _buf; int _pos = 0;
-  Orca_load_reportPbReader(this._buf);
-  int _signed64(BigInt value) { final masked = value & ((BigInt.one << 64) - BigInt.one); return (masked >= (BigInt.one << 63) ? masked - (BigInt.one << 64) : masked).toInt(); }
-  bool done() => _pos >= _buf.length;
-  int varint() { var result = BigInt.zero; var shift = 0; while (true) { if (_pos >= _buf.length) throw StateError('truncated varint'); final b = _buf[_pos++]; result |= BigInt.from(b & 0x7f) << shift; if ((b & 0x80) == 0) return _signed64(result); shift += 7; if (shift >= 70) throw StateError('varint too long'); } }
-  Uint8List take(int n) { if (_pos + n > _buf.length) throw StateError('truncated field'); final v = Uint8List.fromList(_buf.sublist(_pos, _pos + n)); _pos += n; return v; }
-  int fixed32() { final b = take(4); return b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24); }
-  int fixed64() { final b = take(8); var v = BigInt.zero; for (var i = 0; i < 8; i++) { v |= BigInt.from(b[i]) << (8 * i); } return _signed64(v); }
-  Orca_load_reportPbField? next() {
-    if (_pos >= _buf.length) return null;
-    final start = _pos;
-    final tag = varint(); final number = tag >> 3; final wire = tag & 7;
-    switch (wire) {
-      case 0: return Orca_load_reportPbField(number, wire, varint(), Uint8List(0), 0, Uint8List.fromList(_buf.sublist(start, _pos)));
-      case 2: final n = varint(); return Orca_load_reportPbField(number, wire, 0, take(n), 0, Uint8List.fromList(_buf.sublist(start, _pos)));
-      case 1: final b = take(8); var v = BigInt.zero; for (var i = 0; i < 8; i++) { v |= BigInt.from(b[i]) << (8 * i); } return Orca_load_reportPbField(number, wire, 0, b, _signed64(v), Uint8List.fromList(_buf.sublist(start, _pos)));
-      case 5: final b = take(4); final v = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24); return Orca_load_reportPbField(number, wire, 0, b, v, Uint8List.fromList(_buf.sublist(start, _pos)));
-      default: throw StateError('bad wire type');
-    }
-  }
-}
+typedef Orca_load_reportPbWriter = _wire.GrpcDcPbWriter;
+typedef Orca_load_reportPbField = _wire.GrpcDcPbField;
+typedef Orca_load_reportPbReader = _wire.GrpcDcPbReader;
+double Orca_load_reportPbBitsToFloat32(int bits) => _wire.GrpcDcPbBitsToFloat32(bits);
+double Orca_load_reportPbBitsToFloat64(int bits) => _wire.GrpcDcPbBitsToFloat64(bits);
 
 Uint8List Orca_load_reportPbOrcaLoadReport_RequestCostEntryEncode(String key, double value) {
   final pbW = Orca_load_reportPbWriter();
@@ -66,11 +27,11 @@ MapEntry<String, double> Orca_load_reportPbOrcaLoadReport_RequestCostEntryDecode
   while (true) {
     final pbField = pbR.next();
     if (pbField == null) break;
-    switch (pbField.number) {
-      case 1:
+    switch (pbField.number * 8 + pbField.wire) {
+      case 10:
         key = utf8.decode(pbField.bytesValue);
         break;
-      case 2:
+      case 17:
         value = Orca_load_reportPbBitsToFloat64(pbField.fixedValue);
         break;
       default:
@@ -94,11 +55,11 @@ MapEntry<String, double> Orca_load_reportPbOrcaLoadReport_UtilizationEntryDecode
   while (true) {
     final pbField = pbR.next();
     if (pbField == null) break;
-    switch (pbField.number) {
-      case 1:
+    switch (pbField.number * 8 + pbField.wire) {
+      case 10:
         key = utf8.decode(pbField.bytesValue);
         break;
-      case 2:
+      case 17:
         value = Orca_load_reportPbBitsToFloat64(pbField.fixedValue);
         break;
       default:
@@ -129,7 +90,7 @@ class OrcaLoadReport implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Orca_load_reportPbWriter();
     cpuUtilization = 0;
     memUtilization = 0;
     rpsFractional = 0;
@@ -139,29 +100,30 @@ class OrcaLoadReport implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 9:
           cpuUtilization = Orca_load_reportPbBitsToFloat64(pbField.fixedValue);
           break;
-        case 2:
+        case 17:
           memUtilization = Orca_load_reportPbBitsToFloat64(pbField.fixedValue);
           break;
-        case 3:
+        case 25:
           rpsFractional = Orca_load_reportPbBitsToFloat64(pbField.fixedValue);
           break;
-        case 4:
+        case 34:
           final pbKv = Orca_load_reportPbOrcaLoadReport_RequestCostEntryDecode(pbField.bytesValue);
           requestCost[pbKv.key] = pbKv.value;
           break;
-        case 5:
+        case 42:
           final pbKv = Orca_load_reportPbOrcaLoadReport_UtilizationEntryDecode(pbField.bytesValue);
           utilization[pbKv.key] = pbKv.value;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class OrcaLoadReport_RequestCostEntry implements Marshaler, Unmarshaler {
@@ -179,25 +141,26 @@ class OrcaLoadReport_RequestCostEntry implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Orca_load_reportPbWriter();
     key = '';
     value = 0;
     final pbR = Orca_load_reportPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 17:
           value = Orca_load_reportPbBitsToFloat64(pbField.fixedValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class OrcaLoadReport_UtilizationEntry implements Marshaler, Unmarshaler {
@@ -215,24 +178,25 @@ class OrcaLoadReport_UtilizationEntry implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Orca_load_reportPbWriter();
     key = '';
     value = 0;
     final pbR = Orca_load_reportPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 17:
           value = Orca_load_reportPbBitsToFloat64(pbField.fixedValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }

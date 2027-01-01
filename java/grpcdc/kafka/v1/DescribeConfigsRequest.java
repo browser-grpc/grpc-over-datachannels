@@ -23,8 +23,7 @@ public final class DescribeConfigsRequest implements grpcdc.Marshaler, grpcdc.Un
         pbW.stringField(2, resourceName);
         if (configKeys != null) for (String pbX : configKeys) pbW.bytesField(3, pbX.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         if (includeSynonyms) { pbW.tag(4, 0); pbW.varint((includeSynonyms ? 1 : 0)); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -34,24 +33,23 @@ public final class DescribeConfigsRequest implements grpcdc.Marshaler, grpcdc.Un
         resourceName = "";
         configKeys = new java.util.ArrayList<>();
         includeSynonyms = false;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     resourceType = ConfigResourceType.fromNumber((int) pbField.varintValue);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     resourceName = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     configKeys.add(new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8));
                 }
-                case 4 -> {
+                case (4 << 3) | 0 -> {
                     includeSynonyms = pbField.varintValue != 0;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

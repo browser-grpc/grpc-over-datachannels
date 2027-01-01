@@ -14,7 +14,7 @@
 pub mod pb;
 
 use crate::{
-    server_stream_method, unary_method, CallCtx, Channel, Message, ResponseStream, ServiceDef,
+    server_stream_method, unary_method, CallCtx, Channel, ResponseStream, ServiceDef,
     Status,
 };
 use pb::{Event, PublishReply, PublishRequest, SubscribeRequest, Tag, TagValue};
@@ -26,24 +26,6 @@ use std::task::{Context, Poll, Waker};
 /// Per-subscriber queue bound: a slower subscriber drops its
 /// oldest queued events instead of blocking publishers.
 pub const SUBSCRIBER_QUEUE_CAPACITY: usize = 128;
-
-macro_rules! impl_message {
-    ($t:ty) => {
-        impl Message for $t {
-            fn encode(&self) -> Vec<u8> {
-                <$t>::encode(self)
-            }
-            fn decode(bytes: &[u8]) -> Result<Self, Status> {
-                <$t>::decode(bytes).map_err(Status::invalid_argument)
-            }
-        }
-    };
-}
-impl_message!(TagValue);
-impl_message!(PublishRequest);
-impl_message!(PublishReply);
-impl_message!(SubscribeRequest);
-impl_message!(Event);
 
 /// Build a string-valued tag.
 pub fn tag_string(tag: Tag, value: &str) -> TagValue {

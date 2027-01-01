@@ -6,19 +6,11 @@
 // harness touches SDP here: the POST is the only signaling.
 
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
-import { fileURLToPath } from "node:url";
-import { chromium, firefox, webkit } from "playwright";
-
+import { launchBrowser, newPage, runEngines, startStaticServer } from "./harness.mjs";
 import { Server } from "../js/index.js";
 import { EchoResponse } from "../js/examples/echo_pb.js";
 import { createEchoService } from "../js/examples/echo_grpc_dc.js";
 import { signalingHandler } from "../js/src/signaling_server.js";
-
-const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript" };
 
 const handlers = {
   async unary(req) {
@@ -46,35 +38,22 @@ const grpcServer = new Server();
 grpcServer.addService(createEchoService(handlers));
 const signal = signalingHandler(grpcServer);
 
-const server = createServer(async (req, res) => {
-  if (await signal(req, res)) return;
-  try {
-    const path = normalize(join(ROOT, decodeURIComponent(new URL(req.url, "http://x").pathname)));
-    if (!path.startsWith(ROOT)) throw new Error("outside root");
-    const body = await readFile(path);
-    res.writeHead(200, { "content-type": MIME[extname(path)] ?? "application/octet-stream" });
-    res.end(body);
-  } catch {
-    res.writeHead(404);
-    res.end("not found");
-  }
+let stalledPosts = 0;
+const {server,pageUrl} = await startStaticServer("browser-test/signaling_page.html", {
+  handle(req,res) {
+    if (req.url !== "/stall") return signal(req,res);
+    req.resume();
+    stalledPosts++;
+    const timer = setTimeout(() => res.writeHead(503).end(),5000);
+    res.once("close",() => clearTimeout(timer));
+    return true;
+  },
 });
-await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-const pageUrl = `http://127.0.0.1:${server.address().port}/browser-test/signaling_page.html`;
 
-async function runBrowser(name, engine) {
-  const launchOptions = { args: ["--no-sandbox", "--disable-dev-shm-usage"] };
-  if (name === "firefox") {
-    launchOptions.firefoxUserPrefs = {
-      "media.peerconnection.ice.obfuscate_host_addresses": false,
-    };
-  }
-  if (name === "webkit") delete launchOptions.args;
-  const browser = await engine.launch(launchOptions);
+async function runBrowser(name) {
+  const browser = await launchBrowser(name);
   try {
-    const page = await browser.newPage();
-    page.on("console", (msg) => console.log(`[${name} console] ${msg.text()}`));
-    page.on("pageerror", (err) => console.log(`[${name} pageerror] ${err.message}`));
+    const page = await newPage(browser,name);
     await page.goto(pageUrl);
     const result = await page.evaluate(() => window.__runSignaling());
     assert.equal(result.unary, "echo: hello");
@@ -87,16 +66,37 @@ async function runBrowser(name, engine) {
     assert.equal(trickle.before, "echo: before");
     assert.equal(trickle.after, "echo: after");
     console.log(`${name}: browser trickle + restart via signaling OK`, trickle);
+
+    const before = stalledPosts;
+    const stalled = await page.evaluate(async () => {
+      const {openHttpTransport} = await import("/js/src/signaling.js");
+      let peer, signal;
+      function Peer(config) { return peer = new RTCPeerConnection(config); }
+      const started = performance.now();
+      try {
+        await openHttpTransport("/stall",{
+          RTCPeerConnectionImpl:Peer, trickle:true, connectTimeoutMs:700,
+          fetchImpl:(url,options) => { signal = options.signal; return fetch(url,options); },
+        });
+      } catch (error) {
+        return {error:error.name, closed:peer.signalingState==="closed", aborted:signal?.aborted,
+          ms:Math.round(performance.now()-started)};
+      }
+    });
+    assert.equal(stalledPosts,before+1,"a real POST reached the server");
+    assert.equal(stalled.error,"TimeoutError");
+    assert.ok(stalled.closed && stalled.aborted && stalled.ms < 4000,JSON.stringify(stalled));
+    console.log(name,"stalled signaling deadline OK",stalled);
   } finally {
     await browser.close();
   }
 }
 
-const which = process.argv[2] ?? "chromium";
-if (which === "chromium" || which === "all") await runBrowser("chromium", chromium);
-if (which === "firefox" || which === "all") await runBrowser("firefox", firefox);
-if (which === "webkit" || which === "all") await runBrowser("webkit", webkit);
-
-await signal.closePeers();
-server.close();
+try {
+  await runEngines(process.argv[2],runBrowser);
+} finally {
+  await signal.closePeers();
+  server.close();
+  server.closeAllConnections();
+}
 console.log("signaling browser test passed");

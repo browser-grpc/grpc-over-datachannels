@@ -54,10 +54,18 @@ impl Envelope {
     pub fn is_compressed(&self) -> bool {
         self.flags & FLAG_COMPRESSED != 0
     }
+    /// Header for callers writing an envelope into an existing buffer.
+    pub fn header(flags: u8, len: u32) -> [u8; 5] {
+        let mut head = [0; 5];
+        head[0] = flags;
+        head[1..].copy_from_slice(&len.to_be_bytes());
+        head
+    }
+
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(5 + self.payload.len());
-        out.push(self.flags);
-        out.extend_from_slice(&(self.payload.len() as u32).to_be_bytes());
+        let head = Self::header(self.flags, self.payload.len() as u32);
+        let mut out = Vec::with_capacity(head.len() + self.payload.len());
+        out.extend_from_slice(&head);
         out.extend_from_slice(&self.payload);
         out
     }

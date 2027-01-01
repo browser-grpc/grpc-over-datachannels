@@ -40,20 +40,25 @@ kind, _, payload = client:on_message(server:end_stream(stream2, end_json))
 check(kind == "end", "end kind")
 check(payload:find("example.v1.Detail", 1, true) ~= nil, "details preserved")
 
-local big_parts = {}
-for i = 0, 199999 do
-    big_parts[#big_parts + 1] = string.char(i % 251)
-end
-local big = table.concat(big_parts)
+local big = ("ab"):rep(16 * 512 * 1024)
 local stream3, frame3 = client:open_stream("/svc/Method", "streaming")
 server:on_message(frame3)
 kind, _, payload = server:on_message(client:data(stream3, big))
 check(payload == big, "large payload")
 
 local client2 = ConnectMux.new(true)
-local stream4 = client2:open_stream("/svc/Method", "streaming")
+local large = ("m"):rep(65537)
+local server2 = ConnectMux.new(false)
+local stream4, frame4 = client2:open_stream("/svc/Method", "streaming", {large = {large}})
+check(stream4 == 1, "retry consumed a stream id")
+kind, _, payload = server2:on_message(frame4)
+check(kind == "headers" and #payload > #large, "large headers")
+kind, _, payload = client2:on_message(server2:reset(stream4, 8, large))
+check(kind == "reset" and #payload > #large, "large reset")
+server2:close()
+for i = 1, 4096 do client2:open_stream("/svc/Method", "streaming") end
 local live = client2:on_close()
-check(#live == 1 and live[1] == stream4, "on_close ids")
+check(#live == 4096 and live[1] == 3 and live[#live] == 2 * #live + 1, "on_close ids")
 client2:close()
 
 check(ConnectMux.code_string(3) == "invalid_argument", "code_string")

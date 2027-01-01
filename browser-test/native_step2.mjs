@@ -20,7 +20,7 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, firefox, webkit } from "playwright";
+import { ENGINES, launchBrowser } from "./harness.mjs";
 
 import { Peer } from "../webrtc/js/peer.js";
 import { Server } from "../js/index.js";
@@ -52,11 +52,9 @@ const handlers = {
   },
 };
 
-const engines = { chromium, firefox, webkit };
 const name = process.argv[2] ?? "chromium";
-const engine = engines[name];
-if (!engine) {
-  console.error(`usage: node browser-test/native_step2.mjs [${Object.keys(engines).join("|")}]`);
+if (!Object.hasOwn(ENGINES, name)) {
+  console.error(`usage: node browser-test/native_step2.mjs [${Object.keys(ENGINES).join("|")}]`);
   process.exit(2);
 }
 
@@ -78,14 +76,7 @@ const answerer = await Peer.create();
 const grpcServer = new Server();
 grpcServer.addService(createEchoService(handlers));
 
-const launchOptions = { args: ["--no-sandbox", "--disable-dev-shm-usage"] };
-if (name === "firefox") {
-  launchOptions.firefoxUserPrefs = {
-    "media.peerconnection.ice.obfuscate_host_addresses": false,
-  };
-}
-if (name === "webkit") delete launchOptions.args;
-const browser = await engine.launch(launchOptions);
+const browser = await launchBrowser(name);
 try {
   const page = await browser.newPage();
   page.on("pageerror", (err) => console.log(`[${name} pageerror] ${err.message}`));

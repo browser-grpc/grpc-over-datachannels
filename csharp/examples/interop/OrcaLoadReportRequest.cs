@@ -10,17 +10,12 @@ public sealed class OrcaLoadReportRequest : IMarshaler, IUnmarshaler {
     public OrcaLoadReportRequest() {}
     public byte[] MarshalDc() {
         var w = new OrcaPb.Writer();
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
-        var r = new OrcaPb.Reader(data);
-        OrcaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                default: UnknownFields = OrcaPb.ConcatBytes(UnknownFields, field.RawValue); break;
-            }
-        }
+        UnknownFields = OrcaPb.ReadFields(data, field => {
+            return false;
+        });
     }
 }

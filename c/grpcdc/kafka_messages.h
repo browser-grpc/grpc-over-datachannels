@@ -3,61 +3,38 @@
 #ifndef GRPCDC_KAFKA_MESSAGES_H
 #define GRPCDC_KAFKA_MESSAGES_H
 
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+#include "grpc_dc_protobuf.h"
 
-typedef struct { uint8_t *data; size_t len; } KafkaPbBytes;
-
-static inline KafkaPbBytes KafkaPb_bytes_empty(void) { KafkaPbBytes b; b.data = NULL; b.len = 0; return b; }
-static inline KafkaPbBytes KafkaPb_bytes_copy(const uint8_t *data, size_t len) { KafkaPbBytes b; b.data = (uint8_t *)malloc(len ? len : 1); if (len) memcpy(b.data, data, len); b.len = len; return b; }
-static inline char *KafkaPb_strdup_bytes(const uint8_t *data, size_t len) { char *s = (char *)malloc(len + 1); if (len) memcpy(s, data, len); s[len] = 0; return s; }
-
-typedef struct { uint8_t *data; size_t len; size_t cap; } KafkaPbWriter;
-
-static inline void KafkaPb_writer_init(KafkaPbWriter *w) { w->data = NULL; w->len = 0; w->cap = 0; }
-static inline void KafkaPb_writer_free(KafkaPbWriter *w) { free(w->data); w->data = NULL; w->len = w->cap = 0; }
-static inline void KafkaPb_writer_reserve(KafkaPbWriter *w, size_t n) { if (w->len + n > w->cap) { size_t cap = w->cap ? w->cap * 2 : 64; while (cap < w->len + n) cap *= 2; w->data = (uint8_t *)realloc(w->data, cap); w->cap = cap; } }
-static inline void KafkaPb_writer_varint(KafkaPbWriter *w, uint64_t v) { KafkaPb_writer_reserve(w, 10); while (v > 0x7f) { w->data[w->len++] = (uint8_t)((v & 0x7f) | 0x80); v >>= 7; } w->data[w->len++] = (uint8_t)v; }
-static inline void KafkaPb_writer_tag(KafkaPbWriter *w, int field, int wire) { KafkaPb_writer_varint(w, (uint64_t)((field << 3) | wire)); }
-static inline void KafkaPb_writer_bytes_field(KafkaPbWriter *w, int field, const uint8_t *payload, size_t len) { KafkaPb_writer_tag(w, field, 2); KafkaPb_writer_varint(w, (uint64_t)len); KafkaPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void KafkaPb_writer_string_field(KafkaPbWriter *w, int field, const char *value) { if (!value || !value[0]) return; KafkaPb_writer_bytes_field(w, field, (const uint8_t *)value, strlen(value)); }
-static inline void KafkaPb_writer_raw(KafkaPbWriter *w, const uint8_t *payload, size_t len) { KafkaPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void KafkaPb_writer_fixed_u32(KafkaPbWriter *w, uint32_t v) { KafkaPb_writer_reserve(w, 4); for (int i = 0; i < 4; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void KafkaPb_writer_fixed_u64(KafkaPbWriter *w, uint64_t v) { KafkaPb_writer_reserve(w, 8); for (int i = 0; i < 8; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void KafkaPb_writer_fixed_i32(KafkaPbWriter *w, int32_t v) { KafkaPb_writer_fixed_u32(w, (uint32_t)v); }
-static inline void KafkaPb_writer_fixed_i64(KafkaPbWriter *w, int64_t v) { KafkaPb_writer_fixed_u64(w, (uint64_t)v); }
-static inline void KafkaPb_writer_fixed_f32(KafkaPbWriter *w, float v) { uint32_t u; memcpy(&u, &v, 4); KafkaPb_writer_fixed_u32(w, u); }
-static inline void KafkaPb_writer_fixed_f64(KafkaPbWriter *w, double v) { uint64_t u; memcpy(&u, &v, 8); KafkaPb_writer_fixed_u64(w, u); }
-static inline float KafkaPb_fixed_to_f32(uint32_t u) { float v; memcpy(&v, &u, 4); return v; }
-static inline double KafkaPb_fixed_to_f64(uint64_t u) { double v; memcpy(&v, &u, 8); return v; }
-static inline KafkaPbBytes KafkaPb_writer_to_bytes(KafkaPbWriter *w) { KafkaPbBytes b; b.data = w->data; b.len = w->len; w->data = NULL; w->len = w->cap = 0; return b; }
-
-typedef struct { int number; int wire; uint64_t varint_value; KafkaPbBytes bytes_value; uint64_t fixed_value; KafkaPbBytes raw_value; } KafkaPbField;
-
-typedef struct { const uint8_t *buf; size_t len; size_t pos; } KafkaPbReader;
-
-static inline void KafkaPb_reader_init(KafkaPbReader *r, const uint8_t *buf, size_t len) { r->buf = buf; r->len = len; r->pos = 0; }
-static inline bool KafkaPb_reader_done(const KafkaPbReader *r) { return r->pos >= r->len; }
-static inline uint64_t KafkaPb_reader_varint(KafkaPbReader *r) { uint64_t result = 0; int shift = 0; while (1) { if (r->pos >= r->len) return result; uint8_t b = r->buf[r->pos++]; result |= (uint64_t)(b & 0x7f) << shift; if ((b & 0x80) == 0) return result; shift += 7; if (shift >= 64) return result; } }
-static inline uint32_t KafkaPb_reader_fixed_u32(KafkaPbReader *r) { uint32_t v = 0; for (int i = 0; i < 4; i++) { if (r->pos < r->len) v |= (uint32_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline uint64_t KafkaPb_reader_fixed_u64(KafkaPbReader *r) { uint64_t v = 0; for (int i = 0; i < 8; i++) { if (r->pos < r->len) v |= (uint64_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline bool KafkaPb_reader_next(KafkaPbReader *r, KafkaPbField *field) {
-    if (r->pos >= r->len) return false;
-    size_t start = r->pos;
-    uint64_t tag = KafkaPb_reader_varint(r); field->number = (int)(tag >> 3); field->wire = (int)(tag & 7);
-    field->varint_value = 0; field->fixed_value = 0; field->bytes_value.data = NULL; field->bytes_value.len = 0;
-    switch (field->wire) {
-        case 0: field->varint_value = KafkaPb_reader_varint(r); break;
-        case 2: { uint64_t n = KafkaPb_reader_varint(r); if (r->pos + (size_t)n > r->len) n = r->len - r->pos; field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = (size_t)n; r->pos += (size_t)n; break; }
-        case 1: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 8 <= r->len - r->pos ? 8 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        case 5: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 4 <= r->len - r->pos ? 4 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        default: return false;
-    }
-    field->raw_value.data = (uint8_t *)(r->buf + start); field->raw_value.len = r->pos - start;
-    return true;
-}
+typedef GrpcDcSharedPbBytes KafkaPbBytes;
+#define KafkaPb_bytes_empty GrpcDcSharedPb_bytes_empty
+#define KafkaPb_bytes_copy GrpcDcSharedPb_bytes_copy
+#define KafkaPb_strdup_bytes GrpcDcSharedPb_strdup_bytes
+typedef GrpcDcSharedPbWriter KafkaPbWriter;
+#define KafkaPb_writer_init GrpcDcSharedPb_writer_init
+#define KafkaPb_writer_free GrpcDcSharedPb_writer_free
+#define KafkaPb_writer_reserve GrpcDcSharedPb_writer_reserve
+#define KafkaPb_writer_varint GrpcDcSharedPb_writer_varint
+#define KafkaPb_writer_tag GrpcDcSharedPb_writer_tag
+#define KafkaPb_writer_bytes_field GrpcDcSharedPb_writer_bytes_field
+#define KafkaPb_writer_string_field GrpcDcSharedPb_writer_string_field
+#define KafkaPb_writer_raw GrpcDcSharedPb_writer_raw
+#define KafkaPb_writer_fixed_u32 GrpcDcSharedPb_writer_fixed_u32
+#define KafkaPb_writer_fixed_u64 GrpcDcSharedPb_writer_fixed_u64
+#define KafkaPb_writer_fixed_i32 GrpcDcSharedPb_writer_fixed_i32
+#define KafkaPb_writer_fixed_i64 GrpcDcSharedPb_writer_fixed_i64
+#define KafkaPb_writer_fixed_f32 GrpcDcSharedPb_writer_fixed_f32
+#define KafkaPb_writer_fixed_f64 GrpcDcSharedPb_writer_fixed_f64
+#define KafkaPb_fixed_to_f32 GrpcDcSharedPb_fixed_to_f32
+#define KafkaPb_fixed_to_f64 GrpcDcSharedPb_fixed_to_f64
+#define KafkaPb_writer_to_bytes GrpcDcSharedPb_writer_to_bytes
+typedef GrpcDcSharedPbField KafkaPbField;
+typedef GrpcDcSharedPbReader KafkaPbReader;
+#define KafkaPb_reader_init GrpcDcSharedPb_reader_init
+#define KafkaPb_reader_done GrpcDcSharedPb_reader_done
+#define KafkaPb_reader_varint GrpcDcSharedPb_reader_varint
+#define KafkaPb_reader_fixed_u32 GrpcDcSharedPb_reader_fixed_u32
+#define KafkaPb_reader_fixed_u64 GrpcDcSharedPb_reader_fixed_u64
+#define KafkaPb_reader_next GrpcDcSharedPb_reader_next
 
 typedef enum Compression {
     Compression_COMPRESSION_NONE = 0,
@@ -817,262 +794,434 @@ struct DescribeShareGroupsResponse {
 
 static inline void Header_init(Header *m);
 static inline KafkaPbBytes Header_marshal(const Header *m);
+static inline bool Header_unmarshal_checked(Header *m, const uint8_t *data, size_t len);
 static inline void Header_unmarshal(Header *m, const uint8_t *data, size_t len);
+static inline void Header_clear_decoded(Header *m);
 static inline void Record_init(Record *m);
 static inline KafkaPbBytes Record_marshal(const Record *m);
+static inline bool Record_unmarshal_checked(Record *m, const uint8_t *data, size_t len);
 static inline void Record_unmarshal(Record *m, const uint8_t *data, size_t len);
+static inline void Record_clear_decoded(Record *m);
 static inline void FetchedRecord_init(FetchedRecord *m);
 static inline KafkaPbBytes FetchedRecord_marshal(const FetchedRecord *m);
+static inline bool FetchedRecord_unmarshal_checked(FetchedRecord *m, const uint8_t *data, size_t len);
 static inline void FetchedRecord_unmarshal(FetchedRecord *m, const uint8_t *data, size_t len);
+static inline void FetchedRecord_clear_decoded(FetchedRecord *m);
 static inline void TopicPartition_init(TopicPartition *m);
 static inline KafkaPbBytes TopicPartition_marshal(const TopicPartition *m);
+static inline bool TopicPartition_unmarshal_checked(TopicPartition *m, const uint8_t *data, size_t len);
 static inline void TopicPartition_unmarshal(TopicPartition *m, const uint8_t *data, size_t len);
+static inline void TopicPartition_clear_decoded(TopicPartition *m);
 static inline void MetadataRequest_init(MetadataRequest *m);
 static inline KafkaPbBytes MetadataRequest_marshal(const MetadataRequest *m);
+static inline bool MetadataRequest_unmarshal_checked(MetadataRequest *m, const uint8_t *data, size_t len);
 static inline void MetadataRequest_unmarshal(MetadataRequest *m, const uint8_t *data, size_t len);
+static inline void MetadataRequest_clear_decoded(MetadataRequest *m);
 static inline void BrokerMetadata_init(BrokerMetadata *m);
 static inline KafkaPbBytes BrokerMetadata_marshal(const BrokerMetadata *m);
+static inline bool BrokerMetadata_unmarshal_checked(BrokerMetadata *m, const uint8_t *data, size_t len);
 static inline void BrokerMetadata_unmarshal(BrokerMetadata *m, const uint8_t *data, size_t len);
+static inline void BrokerMetadata_clear_decoded(BrokerMetadata *m);
 static inline void PartitionMetadata_init(PartitionMetadata *m);
 static inline KafkaPbBytes PartitionMetadata_marshal(const PartitionMetadata *m);
+static inline bool PartitionMetadata_unmarshal_checked(PartitionMetadata *m, const uint8_t *data, size_t len);
 static inline void PartitionMetadata_unmarshal(PartitionMetadata *m, const uint8_t *data, size_t len);
+static inline void PartitionMetadata_clear_decoded(PartitionMetadata *m);
 static inline void TopicMetadata_init(TopicMetadata *m);
 static inline KafkaPbBytes TopicMetadata_marshal(const TopicMetadata *m);
+static inline bool TopicMetadata_unmarshal_checked(TopicMetadata *m, const uint8_t *data, size_t len);
 static inline void TopicMetadata_unmarshal(TopicMetadata *m, const uint8_t *data, size_t len);
+static inline void TopicMetadata_clear_decoded(TopicMetadata *m);
 static inline void MetadataResponse_init(MetadataResponse *m);
 static inline KafkaPbBytes MetadataResponse_marshal(const MetadataResponse *m);
+static inline bool MetadataResponse_unmarshal_checked(MetadataResponse *m, const uint8_t *data, size_t len);
 static inline void MetadataResponse_unmarshal(MetadataResponse *m, const uint8_t *data, size_t len);
+static inline void MetadataResponse_clear_decoded(MetadataResponse *m);
 static inline void OpenProducerRequest_init(OpenProducerRequest *m);
 static inline KafkaPbBytes OpenProducerRequest_marshal(const OpenProducerRequest *m);
+static inline bool OpenProducerRequest_unmarshal_checked(OpenProducerRequest *m, const uint8_t *data, size_t len);
 static inline void OpenProducerRequest_unmarshal(OpenProducerRequest *m, const uint8_t *data, size_t len);
+static inline void OpenProducerRequest_clear_decoded(OpenProducerRequest *m);
 static inline void OpenProducerResponse_init(OpenProducerResponse *m);
 static inline KafkaPbBytes OpenProducerResponse_marshal(const OpenProducerResponse *m);
+static inline bool OpenProducerResponse_unmarshal_checked(OpenProducerResponse *m, const uint8_t *data, size_t len);
 static inline void OpenProducerResponse_unmarshal(OpenProducerResponse *m, const uint8_t *data, size_t len);
+static inline void OpenProducerResponse_clear_decoded(OpenProducerResponse *m);
 static inline void CloseProducerRequest_init(CloseProducerRequest *m);
 static inline KafkaPbBytes CloseProducerRequest_marshal(const CloseProducerRequest *m);
+static inline bool CloseProducerRequest_unmarshal_checked(CloseProducerRequest *m, const uint8_t *data, size_t len);
 static inline void CloseProducerRequest_unmarshal(CloseProducerRequest *m, const uint8_t *data, size_t len);
+static inline void CloseProducerRequest_clear_decoded(CloseProducerRequest *m);
 static inline void CloseProducerResponse_init(CloseProducerResponse *m);
 static inline KafkaPbBytes CloseProducerResponse_marshal(const CloseProducerResponse *m);
+static inline bool CloseProducerResponse_unmarshal_checked(CloseProducerResponse *m, const uint8_t *data, size_t len);
 static inline void CloseProducerResponse_unmarshal(CloseProducerResponse *m, const uint8_t *data, size_t len);
+static inline void CloseProducerResponse_clear_decoded(CloseProducerResponse *m);
 static inline void EndTransactionRequest_init(EndTransactionRequest *m);
 static inline KafkaPbBytes EndTransactionRequest_marshal(const EndTransactionRequest *m);
+static inline bool EndTransactionRequest_unmarshal_checked(EndTransactionRequest *m, const uint8_t *data, size_t len);
 static inline void EndTransactionRequest_unmarshal(EndTransactionRequest *m, const uint8_t *data, size_t len);
+static inline void EndTransactionRequest_clear_decoded(EndTransactionRequest *m);
 static inline void EndTransactionResponse_init(EndTransactionResponse *m);
 static inline KafkaPbBytes EndTransactionResponse_marshal(const EndTransactionResponse *m);
+static inline bool EndTransactionResponse_unmarshal_checked(EndTransactionResponse *m, const uint8_t *data, size_t len);
 static inline void EndTransactionResponse_unmarshal(EndTransactionResponse *m, const uint8_t *data, size_t len);
+static inline void EndTransactionResponse_clear_decoded(EndTransactionResponse *m);
 static inline void ProduceRequest_init(ProduceRequest *m);
 static inline KafkaPbBytes ProduceRequest_marshal(const ProduceRequest *m);
+static inline bool ProduceRequest_unmarshal_checked(ProduceRequest *m, const uint8_t *data, size_t len);
 static inline void ProduceRequest_unmarshal(ProduceRequest *m, const uint8_t *data, size_t len);
+static inline void ProduceRequest_clear_decoded(ProduceRequest *m);
 static inline void ProduceResponse_init(ProduceResponse *m);
 static inline KafkaPbBytes ProduceResponse_marshal(const ProduceResponse *m);
+static inline bool ProduceResponse_unmarshal_checked(ProduceResponse *m, const uint8_t *data, size_t len);
 static inline void ProduceResponse_unmarshal(ProduceResponse *m, const uint8_t *data, size_t len);
+static inline void ProduceResponse_clear_decoded(ProduceResponse *m);
 static inline void ConsumeRequest_init(ConsumeRequest *m);
 static inline KafkaPbBytes ConsumeRequest_marshal(const ConsumeRequest *m);
+static inline bool ConsumeRequest_unmarshal_checked(ConsumeRequest *m, const uint8_t *data, size_t len);
 static inline void ConsumeRequest_unmarshal(ConsumeRequest *m, const uint8_t *data, size_t len);
+static inline void ConsumeRequest_clear_decoded(ConsumeRequest *m);
 static inline void ConsumeResponse_init(ConsumeResponse *m);
 static inline KafkaPbBytes ConsumeResponse_marshal(const ConsumeResponse *m);
+static inline bool ConsumeResponse_unmarshal_checked(ConsumeResponse *m, const uint8_t *data, size_t len);
 static inline void ConsumeResponse_unmarshal(ConsumeResponse *m, const uint8_t *data, size_t len);
+static inline void ConsumeResponse_clear_decoded(ConsumeResponse *m);
 static inline void GroupSubscribeRequest_init(GroupSubscribeRequest *m);
 static inline KafkaPbBytes GroupSubscribeRequest_marshal(const GroupSubscribeRequest *m);
+static inline bool GroupSubscribeRequest_unmarshal_checked(GroupSubscribeRequest *m, const uint8_t *data, size_t len);
 static inline void GroupSubscribeRequest_unmarshal(GroupSubscribeRequest *m, const uint8_t *data, size_t len);
+static inline void GroupSubscribeRequest_clear_decoded(GroupSubscribeRequest *m);
 static inline void GroupSubscribeResponse_init(GroupSubscribeResponse *m);
 static inline KafkaPbBytes GroupSubscribeResponse_marshal(const GroupSubscribeResponse *m);
+static inline bool GroupSubscribeResponse_unmarshal_checked(GroupSubscribeResponse *m, const uint8_t *data, size_t len);
 static inline void GroupSubscribeResponse_unmarshal(GroupSubscribeResponse *m, const uint8_t *data, size_t len);
+static inline void GroupSubscribeResponse_clear_decoded(GroupSubscribeResponse *m);
 static inline void Assignment_init(Assignment *m);
 static inline KafkaPbBytes Assignment_marshal(const Assignment *m);
+static inline bool Assignment_unmarshal_checked(Assignment *m, const uint8_t *data, size_t len);
 static inline void Assignment_unmarshal(Assignment *m, const uint8_t *data, size_t len);
+static inline void Assignment_clear_decoded(Assignment *m);
 static inline void RecordBatch_init(RecordBatch *m);
 static inline KafkaPbBytes RecordBatch_marshal(const RecordBatch *m);
+static inline bool RecordBatch_unmarshal_checked(RecordBatch *m, const uint8_t *data, size_t len);
 static inline void RecordBatch_unmarshal(RecordBatch *m, const uint8_t *data, size_t len);
+static inline void RecordBatch_clear_decoded(RecordBatch *m);
 static inline void GroupError_init(GroupError *m);
 static inline KafkaPbBytes GroupError_marshal(const GroupError *m);
+static inline bool GroupError_unmarshal_checked(GroupError *m, const uint8_t *data, size_t len);
 static inline void GroupError_unmarshal(GroupError *m, const uint8_t *data, size_t len);
+static inline void GroupError_clear_decoded(GroupError *m);
 static inline void ListOffsetsRequest_init(ListOffsetsRequest *m);
 static inline KafkaPbBytes ListOffsetsRequest_marshal(const ListOffsetsRequest *m);
+static inline bool ListOffsetsRequest_unmarshal_checked(ListOffsetsRequest *m, const uint8_t *data, size_t len);
 static inline void ListOffsetsRequest_unmarshal(ListOffsetsRequest *m, const uint8_t *data, size_t len);
+static inline void ListOffsetsRequest_clear_decoded(ListOffsetsRequest *m);
 static inline void ListOffsetsResponse_init(ListOffsetsResponse *m);
 static inline KafkaPbBytes ListOffsetsResponse_marshal(const ListOffsetsResponse *m);
+static inline bool ListOffsetsResponse_unmarshal_checked(ListOffsetsResponse *m, const uint8_t *data, size_t len);
 static inline void ListOffsetsResponse_unmarshal(ListOffsetsResponse *m, const uint8_t *data, size_t len);
+static inline void ListOffsetsResponse_clear_decoded(ListOffsetsResponse *m);
 static inline void CommitOffsetRequest_init(CommitOffsetRequest *m);
 static inline KafkaPbBytes CommitOffsetRequest_marshal(const CommitOffsetRequest *m);
+static inline bool CommitOffsetRequest_unmarshal_checked(CommitOffsetRequest *m, const uint8_t *data, size_t len);
 static inline void CommitOffsetRequest_unmarshal(CommitOffsetRequest *m, const uint8_t *data, size_t len);
+static inline void CommitOffsetRequest_clear_decoded(CommitOffsetRequest *m);
 static inline void CommitOffsetResponse_init(CommitOffsetResponse *m);
 static inline KafkaPbBytes CommitOffsetResponse_marshal(const CommitOffsetResponse *m);
+static inline bool CommitOffsetResponse_unmarshal_checked(CommitOffsetResponse *m, const uint8_t *data, size_t len);
 static inline void CommitOffsetResponse_unmarshal(CommitOffsetResponse *m, const uint8_t *data, size_t len);
+static inline void CommitOffsetResponse_clear_decoded(CommitOffsetResponse *m);
 static inline void FetchOffsetRequest_init(FetchOffsetRequest *m);
 static inline KafkaPbBytes FetchOffsetRequest_marshal(const FetchOffsetRequest *m);
+static inline bool FetchOffsetRequest_unmarshal_checked(FetchOffsetRequest *m, const uint8_t *data, size_t len);
 static inline void FetchOffsetRequest_unmarshal(FetchOffsetRequest *m, const uint8_t *data, size_t len);
+static inline void FetchOffsetRequest_clear_decoded(FetchOffsetRequest *m);
 static inline void FetchOffsetResponse_init(FetchOffsetResponse *m);
 static inline KafkaPbBytes FetchOffsetResponse_marshal(const FetchOffsetResponse *m);
+static inline bool FetchOffsetResponse_unmarshal_checked(FetchOffsetResponse *m, const uint8_t *data, size_t len);
 static inline void FetchOffsetResponse_unmarshal(FetchOffsetResponse *m, const uint8_t *data, size_t len);
+static inline void FetchOffsetResponse_clear_decoded(FetchOffsetResponse *m);
 static inline void NewTopic_init(NewTopic *m);
 static inline KafkaPbBytes NewTopic_marshal(const NewTopic *m);
+static inline bool NewTopic_unmarshal_checked(NewTopic *m, const uint8_t *data, size_t len);
 static inline void NewTopic_unmarshal(NewTopic *m, const uint8_t *data, size_t len);
+static inline void NewTopic_clear_decoded(NewTopic *m);
 static inline void CreateTopicsRequest_init(CreateTopicsRequest *m);
 static inline KafkaPbBytes CreateTopicsRequest_marshal(const CreateTopicsRequest *m);
+static inline bool CreateTopicsRequest_unmarshal_checked(CreateTopicsRequest *m, const uint8_t *data, size_t len);
 static inline void CreateTopicsRequest_unmarshal(CreateTopicsRequest *m, const uint8_t *data, size_t len);
+static inline void CreateTopicsRequest_clear_decoded(CreateTopicsRequest *m);
 static inline void TopicError_init(TopicError *m);
 static inline KafkaPbBytes TopicError_marshal(const TopicError *m);
+static inline bool TopicError_unmarshal_checked(TopicError *m, const uint8_t *data, size_t len);
 static inline void TopicError_unmarshal(TopicError *m, const uint8_t *data, size_t len);
+static inline void TopicError_clear_decoded(TopicError *m);
 static inline void CreateTopicsResponse_init(CreateTopicsResponse *m);
 static inline KafkaPbBytes CreateTopicsResponse_marshal(const CreateTopicsResponse *m);
+static inline bool CreateTopicsResponse_unmarshal_checked(CreateTopicsResponse *m, const uint8_t *data, size_t len);
 static inline void CreateTopicsResponse_unmarshal(CreateTopicsResponse *m, const uint8_t *data, size_t len);
+static inline void CreateTopicsResponse_clear_decoded(CreateTopicsResponse *m);
 static inline void DeleteTopicsRequest_init(DeleteTopicsRequest *m);
 static inline KafkaPbBytes DeleteTopicsRequest_marshal(const DeleteTopicsRequest *m);
+static inline bool DeleteTopicsRequest_unmarshal_checked(DeleteTopicsRequest *m, const uint8_t *data, size_t len);
 static inline void DeleteTopicsRequest_unmarshal(DeleteTopicsRequest *m, const uint8_t *data, size_t len);
+static inline void DeleteTopicsRequest_clear_decoded(DeleteTopicsRequest *m);
 static inline void DeleteTopicsResponse_init(DeleteTopicsResponse *m);
 static inline KafkaPbBytes DeleteTopicsResponse_marshal(const DeleteTopicsResponse *m);
+static inline bool DeleteTopicsResponse_unmarshal_checked(DeleteTopicsResponse *m, const uint8_t *data, size_t len);
 static inline void DeleteTopicsResponse_unmarshal(DeleteTopicsResponse *m, const uint8_t *data, size_t len);
+static inline void DeleteTopicsResponse_clear_decoded(DeleteTopicsResponse *m);
 static inline void ConfigEntry_init(ConfigEntry *m);
 static inline KafkaPbBytes ConfigEntry_marshal(const ConfigEntry *m);
+static inline bool ConfigEntry_unmarshal_checked(ConfigEntry *m, const uint8_t *data, size_t len);
 static inline void ConfigEntry_unmarshal(ConfigEntry *m, const uint8_t *data, size_t len);
+static inline void ConfigEntry_clear_decoded(ConfigEntry *m);
 static inline void AlterConfigEntry_init(AlterConfigEntry *m);
 static inline KafkaPbBytes AlterConfigEntry_marshal(const AlterConfigEntry *m);
+static inline bool AlterConfigEntry_unmarshal_checked(AlterConfigEntry *m, const uint8_t *data, size_t len);
 static inline void AlterConfigEntry_unmarshal(AlterConfigEntry *m, const uint8_t *data, size_t len);
+static inline void AlterConfigEntry_clear_decoded(AlterConfigEntry *m);
 static inline void DescribeConfigsRequest_init(DescribeConfigsRequest *m);
 static inline KafkaPbBytes DescribeConfigsRequest_marshal(const DescribeConfigsRequest *m);
+static inline bool DescribeConfigsRequest_unmarshal_checked(DescribeConfigsRequest *m, const uint8_t *data, size_t len);
 static inline void DescribeConfigsRequest_unmarshal(DescribeConfigsRequest *m, const uint8_t *data, size_t len);
+static inline void DescribeConfigsRequest_clear_decoded(DescribeConfigsRequest *m);
 static inline void ConfigValue_init(ConfigValue *m);
 static inline KafkaPbBytes ConfigValue_marshal(const ConfigValue *m);
+static inline bool ConfigValue_unmarshal_checked(ConfigValue *m, const uint8_t *data, size_t len);
 static inline void ConfigValue_unmarshal(ConfigValue *m, const uint8_t *data, size_t len);
+static inline void ConfigValue_clear_decoded(ConfigValue *m);
 static inline void DescribeConfigsResponse_init(DescribeConfigsResponse *m);
 static inline KafkaPbBytes DescribeConfigsResponse_marshal(const DescribeConfigsResponse *m);
+static inline bool DescribeConfigsResponse_unmarshal_checked(DescribeConfigsResponse *m, const uint8_t *data, size_t len);
 static inline void DescribeConfigsResponse_unmarshal(DescribeConfigsResponse *m, const uint8_t *data, size_t len);
+static inline void DescribeConfigsResponse_clear_decoded(DescribeConfigsResponse *m);
 static inline void AlterConfigsRequest_init(AlterConfigsRequest *m);
 static inline KafkaPbBytes AlterConfigsRequest_marshal(const AlterConfigsRequest *m);
+static inline bool AlterConfigsRequest_unmarshal_checked(AlterConfigsRequest *m, const uint8_t *data, size_t len);
 static inline void AlterConfigsRequest_unmarshal(AlterConfigsRequest *m, const uint8_t *data, size_t len);
+static inline void AlterConfigsRequest_clear_decoded(AlterConfigsRequest *m);
 static inline void AlterConfigsResponse_init(AlterConfigsResponse *m);
 static inline KafkaPbBytes AlterConfigsResponse_marshal(const AlterConfigsResponse *m);
+static inline bool AlterConfigsResponse_unmarshal_checked(AlterConfigsResponse *m, const uint8_t *data, size_t len);
 static inline void AlterConfigsResponse_unmarshal(AlterConfigsResponse *m, const uint8_t *data, size_t len);
+static inline void AlterConfigsResponse_clear_decoded(AlterConfigsResponse *m);
 static inline void CreatePartitionsRequest_init(CreatePartitionsRequest *m);
 static inline KafkaPbBytes CreatePartitionsRequest_marshal(const CreatePartitionsRequest *m);
+static inline bool CreatePartitionsRequest_unmarshal_checked(CreatePartitionsRequest *m, const uint8_t *data, size_t len);
 static inline void CreatePartitionsRequest_unmarshal(CreatePartitionsRequest *m, const uint8_t *data, size_t len);
+static inline void CreatePartitionsRequest_clear_decoded(CreatePartitionsRequest *m);
 static inline void CreatePartitionsResponse_init(CreatePartitionsResponse *m);
 static inline KafkaPbBytes CreatePartitionsResponse_marshal(const CreatePartitionsResponse *m);
+static inline bool CreatePartitionsResponse_unmarshal_checked(CreatePartitionsResponse *m, const uint8_t *data, size_t len);
 static inline void CreatePartitionsResponse_unmarshal(CreatePartitionsResponse *m, const uint8_t *data, size_t len);
+static inline void CreatePartitionsResponse_clear_decoded(CreatePartitionsResponse *m);
 static inline void DeleteRecordsRequest_init(DeleteRecordsRequest *m);
 static inline KafkaPbBytes DeleteRecordsRequest_marshal(const DeleteRecordsRequest *m);
+static inline bool DeleteRecordsRequest_unmarshal_checked(DeleteRecordsRequest *m, const uint8_t *data, size_t len);
 static inline void DeleteRecordsRequest_unmarshal(DeleteRecordsRequest *m, const uint8_t *data, size_t len);
+static inline void DeleteRecordsRequest_clear_decoded(DeleteRecordsRequest *m);
 static inline void DeleteRecordsResponse_init(DeleteRecordsResponse *m);
 static inline KafkaPbBytes DeleteRecordsResponse_marshal(const DeleteRecordsResponse *m);
+static inline bool DeleteRecordsResponse_unmarshal_checked(DeleteRecordsResponse *m, const uint8_t *data, size_t len);
 static inline void DeleteRecordsResponse_unmarshal(DeleteRecordsResponse *m, const uint8_t *data, size_t len);
+static inline void DeleteRecordsResponse_clear_decoded(DeleteRecordsResponse *m);
 static inline void ListGroupsRequest_init(ListGroupsRequest *m);
 static inline KafkaPbBytes ListGroupsRequest_marshal(const ListGroupsRequest *m);
+static inline bool ListGroupsRequest_unmarshal_checked(ListGroupsRequest *m, const uint8_t *data, size_t len);
 static inline void ListGroupsRequest_unmarshal(ListGroupsRequest *m, const uint8_t *data, size_t len);
+static inline void ListGroupsRequest_clear_decoded(ListGroupsRequest *m);
 static inline void GroupListing_init(GroupListing *m);
 static inline KafkaPbBytes GroupListing_marshal(const GroupListing *m);
+static inline bool GroupListing_unmarshal_checked(GroupListing *m, const uint8_t *data, size_t len);
 static inline void GroupListing_unmarshal(GroupListing *m, const uint8_t *data, size_t len);
+static inline void GroupListing_clear_decoded(GroupListing *m);
 static inline void ListGroupsResponse_init(ListGroupsResponse *m);
 static inline KafkaPbBytes ListGroupsResponse_marshal(const ListGroupsResponse *m);
+static inline bool ListGroupsResponse_unmarshal_checked(ListGroupsResponse *m, const uint8_t *data, size_t len);
 static inline void ListGroupsResponse_unmarshal(ListGroupsResponse *m, const uint8_t *data, size_t len);
+static inline void ListGroupsResponse_clear_decoded(ListGroupsResponse *m);
 static inline void DescribeGroupsRequest_init(DescribeGroupsRequest *m);
 static inline KafkaPbBytes DescribeGroupsRequest_marshal(const DescribeGroupsRequest *m);
+static inline bool DescribeGroupsRequest_unmarshal_checked(DescribeGroupsRequest *m, const uint8_t *data, size_t len);
 static inline void DescribeGroupsRequest_unmarshal(DescribeGroupsRequest *m, const uint8_t *data, size_t len);
+static inline void DescribeGroupsRequest_clear_decoded(DescribeGroupsRequest *m);
 static inline void GroupMember_init(GroupMember *m);
 static inline KafkaPbBytes GroupMember_marshal(const GroupMember *m);
+static inline bool GroupMember_unmarshal_checked(GroupMember *m, const uint8_t *data, size_t len);
 static inline void GroupMember_unmarshal(GroupMember *m, const uint8_t *data, size_t len);
+static inline void GroupMember_clear_decoded(GroupMember *m);
 static inline void DescribedGroup_init(DescribedGroup *m);
 static inline KafkaPbBytes DescribedGroup_marshal(const DescribedGroup *m);
+static inline bool DescribedGroup_unmarshal_checked(DescribedGroup *m, const uint8_t *data, size_t len);
 static inline void DescribedGroup_unmarshal(DescribedGroup *m, const uint8_t *data, size_t len);
+static inline void DescribedGroup_clear_decoded(DescribedGroup *m);
 static inline void DescribeGroupsResponse_init(DescribeGroupsResponse *m);
 static inline KafkaPbBytes DescribeGroupsResponse_marshal(const DescribeGroupsResponse *m);
+static inline bool DescribeGroupsResponse_unmarshal_checked(DescribeGroupsResponse *m, const uint8_t *data, size_t len);
 static inline void DescribeGroupsResponse_unmarshal(DescribeGroupsResponse *m, const uint8_t *data, size_t len);
+static inline void DescribeGroupsResponse_clear_decoded(DescribeGroupsResponse *m);
 static inline void DeleteGroupsRequest_init(DeleteGroupsRequest *m);
 static inline KafkaPbBytes DeleteGroupsRequest_marshal(const DeleteGroupsRequest *m);
+static inline bool DeleteGroupsRequest_unmarshal_checked(DeleteGroupsRequest *m, const uint8_t *data, size_t len);
 static inline void DeleteGroupsRequest_unmarshal(DeleteGroupsRequest *m, const uint8_t *data, size_t len);
+static inline void DeleteGroupsRequest_clear_decoded(DeleteGroupsRequest *m);
 static inline void GroupErrorResult_init(GroupErrorResult *m);
 static inline KafkaPbBytes GroupErrorResult_marshal(const GroupErrorResult *m);
+static inline bool GroupErrorResult_unmarshal_checked(GroupErrorResult *m, const uint8_t *data, size_t len);
 static inline void GroupErrorResult_unmarshal(GroupErrorResult *m, const uint8_t *data, size_t len);
+static inline void GroupErrorResult_clear_decoded(GroupErrorResult *m);
 static inline void DeleteGroupsResponse_init(DeleteGroupsResponse *m);
 static inline KafkaPbBytes DeleteGroupsResponse_marshal(const DeleteGroupsResponse *m);
+static inline bool DeleteGroupsResponse_unmarshal_checked(DeleteGroupsResponse *m, const uint8_t *data, size_t len);
 static inline void DeleteGroupsResponse_unmarshal(DeleteGroupsResponse *m, const uint8_t *data, size_t len);
+static inline void DeleteGroupsResponse_clear_decoded(DeleteGroupsResponse *m);
 static inline void DeleteGroupOffsetsRequest_init(DeleteGroupOffsetsRequest *m);
 static inline KafkaPbBytes DeleteGroupOffsetsRequest_marshal(const DeleteGroupOffsetsRequest *m);
+static inline bool DeleteGroupOffsetsRequest_unmarshal_checked(DeleteGroupOffsetsRequest *m, const uint8_t *data, size_t len);
 static inline void DeleteGroupOffsetsRequest_unmarshal(DeleteGroupOffsetsRequest *m, const uint8_t *data, size_t len);
+static inline void DeleteGroupOffsetsRequest_clear_decoded(DeleteGroupOffsetsRequest *m);
 static inline void DeleteGroupOffsetsResponse_init(DeleteGroupOffsetsResponse *m);
 static inline KafkaPbBytes DeleteGroupOffsetsResponse_marshal(const DeleteGroupOffsetsResponse *m);
+static inline bool DeleteGroupOffsetsResponse_unmarshal_checked(DeleteGroupOffsetsResponse *m, const uint8_t *data, size_t len);
 static inline void DeleteGroupOffsetsResponse_unmarshal(DeleteGroupOffsetsResponse *m, const uint8_t *data, size_t len);
+static inline void DeleteGroupOffsetsResponse_clear_decoded(DeleteGroupOffsetsResponse *m);
 static inline void Acl_init(Acl *m);
 static inline KafkaPbBytes Acl_marshal(const Acl *m);
+static inline bool Acl_unmarshal_checked(Acl *m, const uint8_t *data, size_t len);
 static inline void Acl_unmarshal(Acl *m, const uint8_t *data, size_t len);
+static inline void Acl_clear_decoded(Acl *m);
 static inline void DescribeAclsRequest_init(DescribeAclsRequest *m);
 static inline KafkaPbBytes DescribeAclsRequest_marshal(const DescribeAclsRequest *m);
+static inline bool DescribeAclsRequest_unmarshal_checked(DescribeAclsRequest *m, const uint8_t *data, size_t len);
 static inline void DescribeAclsRequest_unmarshal(DescribeAclsRequest *m, const uint8_t *data, size_t len);
+static inline void DescribeAclsRequest_clear_decoded(DescribeAclsRequest *m);
 static inline void DescribeAclsResponse_init(DescribeAclsResponse *m);
 static inline KafkaPbBytes DescribeAclsResponse_marshal(const DescribeAclsResponse *m);
+static inline bool DescribeAclsResponse_unmarshal_checked(DescribeAclsResponse *m, const uint8_t *data, size_t len);
 static inline void DescribeAclsResponse_unmarshal(DescribeAclsResponse *m, const uint8_t *data, size_t len);
+static inline void DescribeAclsResponse_clear_decoded(DescribeAclsResponse *m);
 static inline void CreateAclsRequest_init(CreateAclsRequest *m);
 static inline KafkaPbBytes CreateAclsRequest_marshal(const CreateAclsRequest *m);
+static inline bool CreateAclsRequest_unmarshal_checked(CreateAclsRequest *m, const uint8_t *data, size_t len);
 static inline void CreateAclsRequest_unmarshal(CreateAclsRequest *m, const uint8_t *data, size_t len);
+static inline void CreateAclsRequest_clear_decoded(CreateAclsRequest *m);
 static inline void CreateAclsResponse_init(CreateAclsResponse *m);
 static inline KafkaPbBytes CreateAclsResponse_marshal(const CreateAclsResponse *m);
+static inline bool CreateAclsResponse_unmarshal_checked(CreateAclsResponse *m, const uint8_t *data, size_t len);
 static inline void CreateAclsResponse_unmarshal(CreateAclsResponse *m, const uint8_t *data, size_t len);
+static inline void CreateAclsResponse_clear_decoded(CreateAclsResponse *m);
 static inline void DeleteAclsRequest_init(DeleteAclsRequest *m);
 static inline KafkaPbBytes DeleteAclsRequest_marshal(const DeleteAclsRequest *m);
+static inline bool DeleteAclsRequest_unmarshal_checked(DeleteAclsRequest *m, const uint8_t *data, size_t len);
 static inline void DeleteAclsRequest_unmarshal(DeleteAclsRequest *m, const uint8_t *data, size_t len);
+static inline void DeleteAclsRequest_clear_decoded(DeleteAclsRequest *m);
 static inline void DeleteAclsResponse_init(DeleteAclsResponse *m);
 static inline KafkaPbBytes DeleteAclsResponse_marshal(const DeleteAclsResponse *m);
+static inline bool DeleteAclsResponse_unmarshal_checked(DeleteAclsResponse *m, const uint8_t *data, size_t len);
 static inline void DeleteAclsResponse_unmarshal(DeleteAclsResponse *m, const uint8_t *data, size_t len);
+static inline void DeleteAclsResponse_clear_decoded(DeleteAclsResponse *m);
 static inline void ListTransactionsRequest_init(ListTransactionsRequest *m);
 static inline KafkaPbBytes ListTransactionsRequest_marshal(const ListTransactionsRequest *m);
+static inline bool ListTransactionsRequest_unmarshal_checked(ListTransactionsRequest *m, const uint8_t *data, size_t len);
 static inline void ListTransactionsRequest_unmarshal(ListTransactionsRequest *m, const uint8_t *data, size_t len);
+static inline void ListTransactionsRequest_clear_decoded(ListTransactionsRequest *m);
 static inline void TransactionListing_init(TransactionListing *m);
 static inline KafkaPbBytes TransactionListing_marshal(const TransactionListing *m);
+static inline bool TransactionListing_unmarshal_checked(TransactionListing *m, const uint8_t *data, size_t len);
 static inline void TransactionListing_unmarshal(TransactionListing *m, const uint8_t *data, size_t len);
+static inline void TransactionListing_clear_decoded(TransactionListing *m);
 static inline void ListTransactionsResponse_init(ListTransactionsResponse *m);
 static inline KafkaPbBytes ListTransactionsResponse_marshal(const ListTransactionsResponse *m);
+static inline bool ListTransactionsResponse_unmarshal_checked(ListTransactionsResponse *m, const uint8_t *data, size_t len);
 static inline void ListTransactionsResponse_unmarshal(ListTransactionsResponse *m, const uint8_t *data, size_t len);
+static inline void ListTransactionsResponse_clear_decoded(ListTransactionsResponse *m);
 static inline void DescribeTransactionsRequest_init(DescribeTransactionsRequest *m);
 static inline KafkaPbBytes DescribeTransactionsRequest_marshal(const DescribeTransactionsRequest *m);
+static inline bool DescribeTransactionsRequest_unmarshal_checked(DescribeTransactionsRequest *m, const uint8_t *data, size_t len);
 static inline void DescribeTransactionsRequest_unmarshal(DescribeTransactionsRequest *m, const uint8_t *data, size_t len);
+static inline void DescribeTransactionsRequest_clear_decoded(DescribeTransactionsRequest *m);
 static inline void DescribedTransaction_init(DescribedTransaction *m);
 static inline KafkaPbBytes DescribedTransaction_marshal(const DescribedTransaction *m);
+static inline bool DescribedTransaction_unmarshal_checked(DescribedTransaction *m, const uint8_t *data, size_t len);
 static inline void DescribedTransaction_unmarshal(DescribedTransaction *m, const uint8_t *data, size_t len);
+static inline void DescribedTransaction_clear_decoded(DescribedTransaction *m);
 static inline void DescribeTransactionsResponse_init(DescribeTransactionsResponse *m);
 static inline KafkaPbBytes DescribeTransactionsResponse_marshal(const DescribeTransactionsResponse *m);
+static inline bool DescribeTransactionsResponse_unmarshal_checked(DescribeTransactionsResponse *m, const uint8_t *data, size_t len);
 static inline void DescribeTransactionsResponse_unmarshal(DescribeTransactionsResponse *m, const uint8_t *data, size_t len);
+static inline void DescribeTransactionsResponse_clear_decoded(DescribeTransactionsResponse *m);
 static inline void OpenShareGroupRequest_init(OpenShareGroupRequest *m);
 static inline KafkaPbBytes OpenShareGroupRequest_marshal(const OpenShareGroupRequest *m);
+static inline bool OpenShareGroupRequest_unmarshal_checked(OpenShareGroupRequest *m, const uint8_t *data, size_t len);
 static inline void OpenShareGroupRequest_unmarshal(OpenShareGroupRequest *m, const uint8_t *data, size_t len);
+static inline void OpenShareGroupRequest_clear_decoded(OpenShareGroupRequest *m);
 static inline void OpenShareGroupResponse_init(OpenShareGroupResponse *m);
 static inline KafkaPbBytes OpenShareGroupResponse_marshal(const OpenShareGroupResponse *m);
+static inline bool OpenShareGroupResponse_unmarshal_checked(OpenShareGroupResponse *m, const uint8_t *data, size_t len);
 static inline void OpenShareGroupResponse_unmarshal(OpenShareGroupResponse *m, const uint8_t *data, size_t len);
+static inline void OpenShareGroupResponse_clear_decoded(OpenShareGroupResponse *m);
 static inline void SharePollRequest_init(SharePollRequest *m);
 static inline KafkaPbBytes SharePollRequest_marshal(const SharePollRequest *m);
+static inline bool SharePollRequest_unmarshal_checked(SharePollRequest *m, const uint8_t *data, size_t len);
 static inline void SharePollRequest_unmarshal(SharePollRequest *m, const uint8_t *data, size_t len);
+static inline void SharePollRequest_clear_decoded(SharePollRequest *m);
 static inline void SharePollRecord_init(SharePollRecord *m);
 static inline KafkaPbBytes SharePollRecord_marshal(const SharePollRecord *m);
+static inline bool SharePollRecord_unmarshal_checked(SharePollRecord *m, const uint8_t *data, size_t len);
 static inline void SharePollRecord_unmarshal(SharePollRecord *m, const uint8_t *data, size_t len);
+static inline void SharePollRecord_clear_decoded(SharePollRecord *m);
 static inline void SharePollResponse_init(SharePollResponse *m);
 static inline KafkaPbBytes SharePollResponse_marshal(const SharePollResponse *m);
+static inline bool SharePollResponse_unmarshal_checked(SharePollResponse *m, const uint8_t *data, size_t len);
 static inline void SharePollResponse_unmarshal(SharePollResponse *m, const uint8_t *data, size_t len);
+static inline void SharePollResponse_clear_decoded(SharePollResponse *m);
 static inline void ShareAckEntry_init(ShareAckEntry *m);
 static inline KafkaPbBytes ShareAckEntry_marshal(const ShareAckEntry *m);
+static inline bool ShareAckEntry_unmarshal_checked(ShareAckEntry *m, const uint8_t *data, size_t len);
 static inline void ShareAckEntry_unmarshal(ShareAckEntry *m, const uint8_t *data, size_t len);
+static inline void ShareAckEntry_clear_decoded(ShareAckEntry *m);
 static inline void ShareAckRequest_init(ShareAckRequest *m);
 static inline KafkaPbBytes ShareAckRequest_marshal(const ShareAckRequest *m);
+static inline bool ShareAckRequest_unmarshal_checked(ShareAckRequest *m, const uint8_t *data, size_t len);
 static inline void ShareAckRequest_unmarshal(ShareAckRequest *m, const uint8_t *data, size_t len);
+static inline void ShareAckRequest_clear_decoded(ShareAckRequest *m);
 static inline void ShareAckResponse_init(ShareAckResponse *m);
 static inline KafkaPbBytes ShareAckResponse_marshal(const ShareAckResponse *m);
+static inline bool ShareAckResponse_unmarshal_checked(ShareAckResponse *m, const uint8_t *data, size_t len);
 static inline void ShareAckResponse_unmarshal(ShareAckResponse *m, const uint8_t *data, size_t len);
+static inline void ShareAckResponse_clear_decoded(ShareAckResponse *m);
 static inline void CloseShareGroupRequest_init(CloseShareGroupRequest *m);
 static inline KafkaPbBytes CloseShareGroupRequest_marshal(const CloseShareGroupRequest *m);
+static inline bool CloseShareGroupRequest_unmarshal_checked(CloseShareGroupRequest *m, const uint8_t *data, size_t len);
 static inline void CloseShareGroupRequest_unmarshal(CloseShareGroupRequest *m, const uint8_t *data, size_t len);
+static inline void CloseShareGroupRequest_clear_decoded(CloseShareGroupRequest *m);
 static inline void CloseShareGroupResponse_init(CloseShareGroupResponse *m);
 static inline KafkaPbBytes CloseShareGroupResponse_marshal(const CloseShareGroupResponse *m);
+static inline bool CloseShareGroupResponse_unmarshal_checked(CloseShareGroupResponse *m, const uint8_t *data, size_t len);
 static inline void CloseShareGroupResponse_unmarshal(CloseShareGroupResponse *m, const uint8_t *data, size_t len);
+static inline void CloseShareGroupResponse_clear_decoded(CloseShareGroupResponse *m);
 static inline void ShareGroupMember_init(ShareGroupMember *m);
 static inline KafkaPbBytes ShareGroupMember_marshal(const ShareGroupMember *m);
+static inline bool ShareGroupMember_unmarshal_checked(ShareGroupMember *m, const uint8_t *data, size_t len);
 static inline void ShareGroupMember_unmarshal(ShareGroupMember *m, const uint8_t *data, size_t len);
+static inline void ShareGroupMember_clear_decoded(ShareGroupMember *m);
 static inline void ShareGroupDescription_init(ShareGroupDescription *m);
 static inline KafkaPbBytes ShareGroupDescription_marshal(const ShareGroupDescription *m);
+static inline bool ShareGroupDescription_unmarshal_checked(ShareGroupDescription *m, const uint8_t *data, size_t len);
 static inline void ShareGroupDescription_unmarshal(ShareGroupDescription *m, const uint8_t *data, size_t len);
+static inline void ShareGroupDescription_clear_decoded(ShareGroupDescription *m);
 static inline void DescribeShareGroupsRequest_init(DescribeShareGroupsRequest *m);
 static inline KafkaPbBytes DescribeShareGroupsRequest_marshal(const DescribeShareGroupsRequest *m);
+static inline bool DescribeShareGroupsRequest_unmarshal_checked(DescribeShareGroupsRequest *m, const uint8_t *data, size_t len);
 static inline void DescribeShareGroupsRequest_unmarshal(DescribeShareGroupsRequest *m, const uint8_t *data, size_t len);
+static inline void DescribeShareGroupsRequest_clear_decoded(DescribeShareGroupsRequest *m);
 static inline void DescribeShareGroupsResponse_init(DescribeShareGroupsResponse *m);
 static inline KafkaPbBytes DescribeShareGroupsResponse_marshal(const DescribeShareGroupsResponse *m);
+static inline bool DescribeShareGroupsResponse_unmarshal_checked(DescribeShareGroupsResponse *m, const uint8_t *data, size_t len);
 static inline void DescribeShareGroupsResponse_unmarshal(DescribeShareGroupsResponse *m, const uint8_t *data, size_t len);
+static inline void DescribeShareGroupsResponse_clear_decoded(DescribeShareGroupsResponse *m);
 
 static inline void Header_init(Header *m) {
     memset(m, 0, sizeof(*m));
@@ -1087,31 +1236,45 @@ static inline KafkaPbBytes Header_marshal(const Header *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void Header_unmarshal(Header *m, const uint8_t *data, size_t len) {
+static inline bool Header_unmarshal_checked(Header *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->key = "";
+    m->key = NULL;
     m->value = KafkaPb_bytes_empty();
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->key);
                     m->key = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->value.data);
                     m->value = KafkaPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { Header_clear_decoded(m); return false; }
+    if (!m->key) m->key = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void Header_unmarshal(Header *m, const uint8_t *data, size_t len) {
+    (void)Header_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Header_clear_decoded(Header *m) {
+    if (!m) return;
+    free(m->key);
+    free(m->value.data);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void Record_init(Record *m) {
@@ -1129,46 +1292,63 @@ static inline KafkaPbBytes Record_marshal(const Record *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void Record_unmarshal(Record *m, const uint8_t *data, size_t len) {
+static inline bool Record_unmarshal_checked(Record *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->key = KafkaPb_bytes_empty();
     m->value = KafkaPb_bytes_empty();
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->key.data);
                     m->key = KafkaPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->value.data);
                     m->value = KafkaPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 26: {
                     Header item; memset(&item, 0, sizeof(item));
-                    Header_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!Header_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->headers = (Header *)realloc(m->headers, sizeof(Header) * (m->headers_count + 1));
                     m->headers[m->headers_count++] = item;
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->timestamp_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 5: {
+                case 40: {
                     m->null_key = (field.varint_value != 0);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { Record_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void Record_unmarshal(Record *m, const uint8_t *data, size_t len) {
+    (void)Record_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Record_clear_decoded(Record *m) {
+    if (!m) return;
+    free(m->key.data);
+    free(m->value.data);
+    for (size_t i = 0; i < m->headers_count; i++) {
+        Header_clear_decoded(&m->headers[i]);
+    }
+    free(m->headers);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void FetchedRecord_init(FetchedRecord *m) {
@@ -1187,50 +1367,67 @@ static inline KafkaPbBytes FetchedRecord_marshal(const FetchedRecord *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void FetchedRecord_unmarshal(FetchedRecord *m, const uint8_t *data, size_t len) {
+static inline bool FetchedRecord_unmarshal_checked(FetchedRecord *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->key = KafkaPb_bytes_empty();
     m->value = KafkaPb_bytes_empty();
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->offset = ((int64_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->timestamp_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->key.data);
                     m->key = KafkaPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 4: {
+                case 34: {
+                    free(m->value.data);
                     m->value = KafkaPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 5: {
+                case 42: {
                     Header item; memset(&item, 0, sizeof(item));
-                    Header_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!Header_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->headers = (Header *)realloc(m->headers, sizeof(Header) * (m->headers_count + 1));
                     m->headers[m->headers_count++] = item;
                     break;
                 }
-                case 6: {
+                case 48: {
                     m->key_null = (field.varint_value != 0);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { FetchedRecord_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void FetchedRecord_unmarshal(FetchedRecord *m, const uint8_t *data, size_t len) {
+    (void)FetchedRecord_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void FetchedRecord_clear_decoded(FetchedRecord *m) {
+    if (!m) return;
+    free(m->key.data);
+    free(m->value.data);
+    for (size_t i = 0; i < m->headers_count; i++) {
+        Header_clear_decoded(&m->headers[i]);
+    }
+    free(m->headers);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void TopicPartition_init(TopicPartition *m) {
@@ -1246,30 +1443,42 @@ static inline KafkaPbBytes TopicPartition_marshal(const TopicPartition *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void TopicPartition_unmarshal(TopicPartition *m, const uint8_t *data, size_t len) {
+static inline bool TopicPartition_unmarshal_checked(TopicPartition *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topic = "";
+    m->topic = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topic);
                     m->topic = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->partition = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { TopicPartition_clear_decoded(m); return false; }
+    if (!m->topic) m->topic = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void TopicPartition_unmarshal(TopicPartition *m, const uint8_t *data, size_t len) {
+    (void)TopicPartition_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void TopicPartition_clear_decoded(TopicPartition *m) {
+    if (!m) return;
+    free(m->topic);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void MetadataRequest_init(MetadataRequest *m) {
@@ -1285,31 +1494,44 @@ static inline KafkaPbBytes MetadataRequest_marshal(const MetadataRequest *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void MetadataRequest_unmarshal(MetadataRequest *m, const uint8_t *data, size_t len) {
+static inline bool MetadataRequest_unmarshal_checked(MetadataRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->topics = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     m->topics = (char * *)realloc(m->topics, sizeof(char *) * (m->topics_count + 1));
                     m->topics[m->topics_count++] = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->allow_auto_topic_creation = (field.varint_value != 0);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { MetadataRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void MetadataRequest_unmarshal(MetadataRequest *m, const uint8_t *data, size_t len) {
+    (void)MetadataRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void MetadataRequest_clear_decoded(MetadataRequest *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->topics_count; i++) {
+        free(m->topics[i]);
+    }
+    free(m->topics);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void BrokerMetadata_init(BrokerMetadata *m) {
@@ -1328,39 +1550,54 @@ static inline KafkaPbBytes BrokerMetadata_marshal(const BrokerMetadata *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void BrokerMetadata_unmarshal(BrokerMetadata *m, const uint8_t *data, size_t len) {
+static inline bool BrokerMetadata_unmarshal_checked(BrokerMetadata *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->host = "";
-    m->rack = "";
+    m->host = NULL;
+    m->rack = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->node_id = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->host);
                     m->host = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->port = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 34: {
+                    free(m->rack);
                     m->rack = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { BrokerMetadata_clear_decoded(m); return false; }
+    if (!m->host) m->host = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->rack) m->rack = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void BrokerMetadata_unmarshal(BrokerMetadata *m, const uint8_t *data, size_t len) {
+    (void)BrokerMetadata_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void BrokerMetadata_clear_decoded(BrokerMetadata *m) {
+    if (!m) return;
+    free(m->host);
+    free(m->rack);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void PartitionMetadata_init(PartitionMetadata *m) {
@@ -1387,25 +1624,26 @@ static inline KafkaPbBytes PartitionMetadata_marshal(const PartitionMetadata *m)
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void PartitionMetadata_unmarshal(PartitionMetadata *m, const uint8_t *data, size_t len) {
+static inline bool PartitionMetadata_unmarshal_checked(PartitionMetadata *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->id = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->leader_id = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->leader_epoch = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: case 34: {
                     if (field.wire == 2) {
                         KafkaPbReader sub; KafkaPb_reader_init(&sub, field.bytes_value.data, field.bytes_value.len);
                         while (!KafkaPb_reader_done(&sub)) {
@@ -1413,13 +1651,14 @@ static inline void PartitionMetadata_unmarshal(PartitionMetadata *m, const uint8
                             m->replicas = (int32_t *)realloc(m->replicas, sizeof(int32_t) * (m->replicas_count + 1));
                             m->replicas[m->replicas_count++] = ((int32_t)(uint32_t)raw);
                         }
+                        if (sub.failed) r.failed = true;
                     } else {
                         m->replicas = (int32_t *)realloc(m->replicas, sizeof(int32_t) * (m->replicas_count + 1));
                         m->replicas[m->replicas_count++] = ((int32_t)(uint32_t)field.varint_value);
                     }
                     break;
                 }
-                case 5: {
+                case 40: case 42: {
                     if (field.wire == 2) {
                         KafkaPbReader sub; KafkaPb_reader_init(&sub, field.bytes_value.data, field.bytes_value.len);
                         while (!KafkaPb_reader_done(&sub)) {
@@ -1427,25 +1666,36 @@ static inline void PartitionMetadata_unmarshal(PartitionMetadata *m, const uint8
                             m->isr = (int32_t *)realloc(m->isr, sizeof(int32_t) * (m->isr_count + 1));
                             m->isr[m->isr_count++] = ((int32_t)(uint32_t)raw);
                         }
+                        if (sub.failed) r.failed = true;
                     } else {
                         m->isr = (int32_t *)realloc(m->isr, sizeof(int32_t) * (m->isr_count + 1));
                         m->isr[m->isr_count++] = ((int32_t)(uint32_t)field.varint_value);
                     }
                     break;
                 }
-                case 6: {
+                case 48: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { PartitionMetadata_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void PartitionMetadata_unmarshal(PartitionMetadata *m, const uint8_t *data, size_t len) {
+    (void)PartitionMetadata_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void PartitionMetadata_clear_decoded(PartitionMetadata *m) {
+    if (!m) return;
+    free(m->replicas);
+    free(m->isr);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void TopicMetadata_init(TopicMetadata *m) {
@@ -1463,41 +1713,57 @@ static inline KafkaPbBytes TopicMetadata_marshal(const TopicMetadata *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void TopicMetadata_unmarshal(TopicMetadata *m, const uint8_t *data, size_t len) {
+static inline bool TopicMetadata_unmarshal_checked(TopicMetadata *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->name = "";
+    m->name = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->name);
                     m->name = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->is_internal = (field.varint_value != 0);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 34: {
                     PartitionMetadata item; memset(&item, 0, sizeof(item));
-                    PartitionMetadata_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!PartitionMetadata_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->partitions = (PartitionMetadata *)realloc(m->partitions, sizeof(PartitionMetadata) * (m->partitions_count + 1));
                     m->partitions[m->partitions_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { TopicMetadata_clear_decoded(m); return false; }
+    if (!m->name) m->name = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void TopicMetadata_unmarshal(TopicMetadata *m, const uint8_t *data, size_t len) {
+    (void)TopicMetadata_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void TopicMetadata_clear_decoded(TopicMetadata *m) {
+    if (!m) return;
+    free(m->name);
+    for (size_t i = 0; i < m->partitions_count; i++) {
+        PartitionMetadata_clear_decoded(&m->partitions[i]);
+    }
+    free(m->partitions);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void MetadataResponse_init(MetadataResponse *m) {
@@ -1516,48 +1782,68 @@ static inline KafkaPbBytes MetadataResponse_marshal(const MetadataResponse *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void MetadataResponse_unmarshal(MetadataResponse *m, const uint8_t *data, size_t len) {
+static inline bool MetadataResponse_unmarshal_checked(MetadataResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->cluster_id = "";
+    m->cluster_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->throttle_time_ms = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 18: {
                     BrokerMetadata item; memset(&item, 0, sizeof(item));
-                    BrokerMetadata_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!BrokerMetadata_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->brokers = (BrokerMetadata *)realloc(m->brokers, sizeof(BrokerMetadata) * (m->brokers_count + 1));
                     m->brokers[m->brokers_count++] = item;
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->cluster_id);
                     m->cluster_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->controller_id = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 5: {
+                case 42: {
                     TopicMetadata item; memset(&item, 0, sizeof(item));
-                    TopicMetadata_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!TopicMetadata_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->topics = (TopicMetadata *)realloc(m->topics, sizeof(TopicMetadata) * (m->topics_count + 1));
                     m->topics[m->topics_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { MetadataResponse_clear_decoded(m); return false; }
+    if (!m->cluster_id) m->cluster_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void MetadataResponse_unmarshal(MetadataResponse *m, const uint8_t *data, size_t len) {
+    (void)MetadataResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void MetadataResponse_clear_decoded(MetadataResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->brokers_count; i++) {
+        BrokerMetadata_clear_decoded(&m->brokers[i]);
+    }
+    free(m->brokers);
+    free(m->cluster_id);
+    for (size_t i = 0; i < m->topics_count; i++) {
+        TopicMetadata_clear_decoded(&m->topics[i]);
+    }
+    free(m->topics);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void OpenProducerRequest_init(OpenProducerRequest *m) {
@@ -1573,30 +1859,42 @@ static inline KafkaPbBytes OpenProducerRequest_marshal(const OpenProducerRequest
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void OpenProducerRequest_unmarshal(OpenProducerRequest *m, const uint8_t *data, size_t len) {
+static inline bool OpenProducerRequest_unmarshal_checked(OpenProducerRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->transactional_id = "";
+    m->transactional_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->transactional_id);
                     m->transactional_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->transaction_timeout_ms = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { OpenProducerRequest_clear_decoded(m); return false; }
+    if (!m->transactional_id) m->transactional_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void OpenProducerRequest_unmarshal(OpenProducerRequest *m, const uint8_t *data, size_t len) {
+    (void)OpenProducerRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void OpenProducerRequest_clear_decoded(OpenProducerRequest *m) {
+    if (!m) return;
+    free(m->transactional_id);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void OpenProducerResponse_init(OpenProducerResponse *m) {
@@ -1614,38 +1912,50 @@ static inline KafkaPbBytes OpenProducerResponse_marshal(const OpenProducerRespon
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void OpenProducerResponse_unmarshal(OpenProducerResponse *m, const uint8_t *data, size_t len) {
+static inline bool OpenProducerResponse_unmarshal_checked(OpenProducerResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->session_id = "";
+    m->session_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->session_id);
                     m->session_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->producer_id = ((int64_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->producer_epoch = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { OpenProducerResponse_clear_decoded(m); return false; }
+    if (!m->session_id) m->session_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void OpenProducerResponse_unmarshal(OpenProducerResponse *m, const uint8_t *data, size_t len) {
+    (void)OpenProducerResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void OpenProducerResponse_clear_decoded(OpenProducerResponse *m) {
+    if (!m) return;
+    free(m->session_id);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void CloseProducerRequest_init(CloseProducerRequest *m) {
@@ -1660,26 +1970,38 @@ static inline KafkaPbBytes CloseProducerRequest_marshal(const CloseProducerReque
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void CloseProducerRequest_unmarshal(CloseProducerRequest *m, const uint8_t *data, size_t len) {
+static inline bool CloseProducerRequest_unmarshal_checked(CloseProducerRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->session_id = "";
+    m->session_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->session_id);
                     m->session_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { CloseProducerRequest_clear_decoded(m); return false; }
+    if (!m->session_id) m->session_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void CloseProducerRequest_unmarshal(CloseProducerRequest *m, const uint8_t *data, size_t len) {
+    (void)CloseProducerRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void CloseProducerRequest_clear_decoded(CloseProducerRequest *m) {
+    if (!m) return;
+    free(m->session_id);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void CloseProducerResponse_init(CloseProducerResponse *m) {
@@ -1693,25 +2015,34 @@ static inline KafkaPbBytes CloseProducerResponse_marshal(const CloseProducerResp
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void CloseProducerResponse_unmarshal(CloseProducerResponse *m, const uint8_t *data, size_t len) {
+static inline bool CloseProducerResponse_unmarshal_checked(CloseProducerResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { CloseProducerResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void CloseProducerResponse_unmarshal(CloseProducerResponse *m, const uint8_t *data, size_t len) {
+    (void)CloseProducerResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void CloseProducerResponse_clear_decoded(CloseProducerResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void EndTransactionRequest_init(EndTransactionRequest *m) {
@@ -1727,30 +2058,42 @@ static inline KafkaPbBytes EndTransactionRequest_marshal(const EndTransactionReq
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void EndTransactionRequest_unmarshal(EndTransactionRequest *m, const uint8_t *data, size_t len) {
+static inline bool EndTransactionRequest_unmarshal_checked(EndTransactionRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->session_id = "";
+    m->session_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->session_id);
                     m->session_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->commit = (field.varint_value != 0);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { EndTransactionRequest_clear_decoded(m); return false; }
+    if (!m->session_id) m->session_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void EndTransactionRequest_unmarshal(EndTransactionRequest *m, const uint8_t *data, size_t len) {
+    (void)EndTransactionRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void EndTransactionRequest_clear_decoded(EndTransactionRequest *m) {
+    if (!m) return;
+    free(m->session_id);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void EndTransactionResponse_init(EndTransactionResponse *m) {
@@ -1764,25 +2107,34 @@ static inline KafkaPbBytes EndTransactionResponse_marshal(const EndTransactionRe
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void EndTransactionResponse_unmarshal(EndTransactionResponse *m, const uint8_t *data, size_t len) {
+static inline bool EndTransactionResponse_unmarshal_checked(EndTransactionResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { EndTransactionResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void EndTransactionResponse_unmarshal(EndTransactionResponse *m, const uint8_t *data, size_t len) {
+    (void)EndTransactionResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void EndTransactionResponse_clear_decoded(EndTransactionResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ProduceRequest_init(ProduceRequest *m) {
@@ -1808,61 +2160,83 @@ static inline KafkaPbBytes ProduceRequest_marshal(const ProduceRequest *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ProduceRequest_unmarshal(ProduceRequest *m, const uint8_t *data, size_t len) {
+static inline bool ProduceRequest_unmarshal_checked(ProduceRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topic = "";
+    m->topic = NULL;
     m->acks = Acks_ACKS_UNSPECIFIED;
     m->compression = Compression_COMPRESSION_NONE;
-    m->session_id = "";
-    m->transactional_id = "";
+    m->session_id = NULL;
+    m->transactional_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topic);
                     m->topic = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->partition = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 26: {
                     Record item; memset(&item, 0, sizeof(item));
-                    Record_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!Record_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->records = (Record *)realloc(m->records, sizeof(Record) * (m->records_count + 1));
                     m->records[m->records_count++] = item;
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->acks = ((Acks)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 5: {
+                case 40: {
                     m->timeout_ms = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 6: {
+                case 48: {
                     m->compression = ((Compression)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 7: {
+                case 58: {
+                    free(m->session_id);
                     m->session_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 8: {
+                case 66: {
+                    free(m->transactional_id);
                     m->transactional_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ProduceRequest_clear_decoded(m); return false; }
+    if (!m->topic) m->topic = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->session_id) m->session_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->transactional_id) m->transactional_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void ProduceRequest_unmarshal(ProduceRequest *m, const uint8_t *data, size_t len) {
+    (void)ProduceRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ProduceRequest_clear_decoded(ProduceRequest *m) {
+    if (!m) return;
+    free(m->topic);
+    for (size_t i = 0; i < m->records_count; i++) {
+        Record_clear_decoded(&m->records[i]);
+    }
+    free(m->records);
+    free(m->session_id);
+    free(m->transactional_id);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ProduceResponse_init(ProduceResponse *m) {
@@ -1879,37 +2253,46 @@ static inline KafkaPbBytes ProduceResponse_marshal(const ProduceResponse *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ProduceResponse_unmarshal(ProduceResponse *m, const uint8_t *data, size_t len) {
+static inline bool ProduceResponse_unmarshal_checked(ProduceResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->partition = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->base_offset = ((int64_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->log_append_time_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ProduceResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ProduceResponse_unmarshal(ProduceResponse *m, const uint8_t *data, size_t len) {
+    (void)ProduceResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ProduceResponse_clear_decoded(ProduceResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ConsumeRequest_init(ConsumeRequest *m) {
@@ -1930,50 +2313,62 @@ static inline KafkaPbBytes ConsumeRequest_marshal(const ConsumeRequest *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ConsumeRequest_unmarshal(ConsumeRequest *m, const uint8_t *data, size_t len) {
+static inline bool ConsumeRequest_unmarshal_checked(ConsumeRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topic = "";
+    m->topic = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topic);
                     m->topic = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->partition = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->offset = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->max_records = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 5: {
+                case 40: {
                     m->max_wait_ms = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 6: {
+                case 48: {
                     m->min_bytes = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 7: {
+                case 56: {
                     m->read_committed = (field.varint_value != 0);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ConsumeRequest_clear_decoded(m); return false; }
+    if (!m->topic) m->topic = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void ConsumeRequest_unmarshal(ConsumeRequest *m, const uint8_t *data, size_t len) {
+    (void)ConsumeRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ConsumeRequest_clear_decoded(ConsumeRequest *m) {
+    if (!m) return;
+    free(m->topic);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ConsumeResponse_init(ConsumeResponse *m) {
@@ -1992,45 +2387,61 @@ static inline KafkaPbBytes ConsumeResponse_marshal(const ConsumeResponse *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ConsumeResponse_unmarshal(ConsumeResponse *m, const uint8_t *data, size_t len) {
+static inline bool ConsumeResponse_unmarshal_checked(ConsumeResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topic = "";
+    m->topic = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topic);
                     m->topic = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->partition = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->high_watermark = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 5: {
+                case 42: {
                     FetchedRecord item; memset(&item, 0, sizeof(item));
-                    FetchedRecord_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!FetchedRecord_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->records = (FetchedRecord *)realloc(m->records, sizeof(FetchedRecord) * (m->records_count + 1));
                     m->records[m->records_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ConsumeResponse_clear_decoded(m); return false; }
+    if (!m->topic) m->topic = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void ConsumeResponse_unmarshal(ConsumeResponse *m, const uint8_t *data, size_t len) {
+    (void)ConsumeResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ConsumeResponse_clear_decoded(ConsumeResponse *m) {
+    if (!m) return;
+    free(m->topic);
+    for (size_t i = 0; i < m->records_count; i++) {
+        FetchedRecord_clear_decoded(&m->records[i]);
+    }
+    free(m->records);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void GroupSubscribeRequest_init(GroupSubscribeRequest *m) {
@@ -2056,59 +2467,84 @@ static inline KafkaPbBytes GroupSubscribeRequest_marshal(const GroupSubscribeReq
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void GroupSubscribeRequest_unmarshal(GroupSubscribeRequest *m, const uint8_t *data, size_t len) {
+static inline bool GroupSubscribeRequest_unmarshal_checked(GroupSubscribeRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->group_id = "";
+    m->group_id = NULL;
     m->topics = NULL;
-    m->group_instance_id = "";
-    m->auto_offset_reset = "";
-    m->group_protocol = "";
+    m->group_instance_id = NULL;
+    m->auto_offset_reset = NULL;
+    m->group_protocol = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->group_id);
                     m->group_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
                     m->topics = (char * *)realloc(m->topics, sizeof(char *) * (m->topics_count + 1));
                     m->topics[m->topics_count++] = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->group_instance_id);
                     m->group_instance_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->session_timeout_ms = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 5: {
+                case 40: {
                     m->max_poll_records = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 6: {
+                case 50: {
+                    free(m->auto_offset_reset);
                     m->auto_offset_reset = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 7: {
+                case 56: {
                     m->read_committed = (field.varint_value != 0);
                     break;
                 }
-                case 8: {
+                case 66: {
+                    free(m->group_protocol);
                     m->group_protocol = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { GroupSubscribeRequest_clear_decoded(m); return false; }
+    if (!m->group_id) m->group_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->group_instance_id) m->group_instance_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->auto_offset_reset) m->auto_offset_reset = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->group_protocol) m->group_protocol = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void GroupSubscribeRequest_unmarshal(GroupSubscribeRequest *m, const uint8_t *data, size_t len) {
+    (void)GroupSubscribeRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void GroupSubscribeRequest_clear_decoded(GroupSubscribeRequest *m) {
+    if (!m) return;
+    free(m->group_id);
+    for (size_t i = 0; i < m->topics_count; i++) {
+        free(m->topics[i]);
+    }
+    free(m->topics);
+    free(m->group_instance_id);
+    free(m->auto_offset_reset);
+    free(m->group_protocol);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void GroupSubscribeResponse_init(GroupSubscribeResponse *m) {
@@ -2128,42 +2564,63 @@ static inline KafkaPbBytes GroupSubscribeResponse_marshal(const GroupSubscribeRe
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void GroupSubscribeResponse_unmarshal(GroupSubscribeResponse *m, const uint8_t *data, size_t len) {
+static inline bool GroupSubscribeResponse_unmarshal_checked(GroupSubscribeResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    if (m->batch) { RecordBatch_clear_decoded(m->batch); free(m->batch); }
                     m->batch = NULL;
+                    if (m->group_error) { GroupError_clear_decoded(m->group_error); free(m->group_error); }
                     m->group_error = NULL;
+                    if (m->assignment) { Assignment_clear_decoded(m->assignment); free(m->assignment); }
                     m->assignment = (Assignment *)calloc(1, sizeof(Assignment));
-                    Assignment_unmarshal(m->assignment, field.bytes_value.data, field.bytes_value.len);
+                    if (!Assignment_unmarshal_checked(m->assignment, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 2: {
+                case 18: {
+                    if (m->assignment) { Assignment_clear_decoded(m->assignment); free(m->assignment); }
                     m->assignment = NULL;
+                    if (m->group_error) { GroupError_clear_decoded(m->group_error); free(m->group_error); }
                     m->group_error = NULL;
+                    if (m->batch) { RecordBatch_clear_decoded(m->batch); free(m->batch); }
                     m->batch = (RecordBatch *)calloc(1, sizeof(RecordBatch));
-                    RecordBatch_unmarshal(m->batch, field.bytes_value.data, field.bytes_value.len);
+                    if (!RecordBatch_unmarshal_checked(m->batch, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 3: {
+                case 26: {
+                    if (m->assignment) { Assignment_clear_decoded(m->assignment); free(m->assignment); }
                     m->assignment = NULL;
+                    if (m->batch) { RecordBatch_clear_decoded(m->batch); free(m->batch); }
                     m->batch = NULL;
+                    if (m->group_error) { GroupError_clear_decoded(m->group_error); free(m->group_error); }
                     m->group_error = (GroupError *)calloc(1, sizeof(GroupError));
-                    GroupError_unmarshal(m->group_error, field.bytes_value.data, field.bytes_value.len);
+                    if (!GroupError_unmarshal_checked(m->group_error, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { GroupSubscribeResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void GroupSubscribeResponse_unmarshal(GroupSubscribeResponse *m, const uint8_t *data, size_t len) {
+    (void)GroupSubscribeResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void GroupSubscribeResponse_clear_decoded(GroupSubscribeResponse *m) {
+    if (!m) return;
+    if (m->assignment) { Assignment_clear_decoded(m->assignment); free(m->assignment); }
+    if (m->batch) { RecordBatch_clear_decoded(m->batch); free(m->batch); }
+    if (m->group_error) { GroupError_clear_decoded(m->group_error); free(m->group_error); }
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void Assignment_init(Assignment *m) {
@@ -2180,37 +2637,53 @@ static inline KafkaPbBytes Assignment_marshal(const Assignment *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void Assignment_unmarshal(Assignment *m, const uint8_t *data, size_t len) {
+static inline bool Assignment_unmarshal_checked(Assignment *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->member_id = "";
+    m->member_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->generation_id = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->member_id);
                     m->member_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 26: {
                     TopicPartition item; memset(&item, 0, sizeof(item));
-                    TopicPartition_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!TopicPartition_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->partitions = (TopicPartition *)realloc(m->partitions, sizeof(TopicPartition) * (m->partitions_count + 1));
                     m->partitions[m->partitions_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { Assignment_clear_decoded(m); return false; }
+    if (!m->member_id) m->member_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void Assignment_unmarshal(Assignment *m, const uint8_t *data, size_t len) {
+    (void)Assignment_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Assignment_clear_decoded(Assignment *m) {
+    if (!m) return;
+    free(m->member_id);
+    for (size_t i = 0; i < m->partitions_count; i++) {
+        TopicPartition_clear_decoded(&m->partitions[i]);
+    }
+    free(m->partitions);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void RecordBatch_init(RecordBatch *m) {
@@ -2228,41 +2701,57 @@ static inline KafkaPbBytes RecordBatch_marshal(const RecordBatch *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void RecordBatch_unmarshal(RecordBatch *m, const uint8_t *data, size_t len) {
+static inline bool RecordBatch_unmarshal_checked(RecordBatch *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topic = "";
+    m->topic = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topic);
                     m->topic = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->partition = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->high_watermark = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 34: {
                     FetchedRecord item; memset(&item, 0, sizeof(item));
-                    FetchedRecord_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!FetchedRecord_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->records = (FetchedRecord *)realloc(m->records, sizeof(FetchedRecord) * (m->records_count + 1));
                     m->records[m->records_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { RecordBatch_clear_decoded(m); return false; }
+    if (!m->topic) m->topic = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void RecordBatch_unmarshal(RecordBatch *m, const uint8_t *data, size_t len) {
+    (void)RecordBatch_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void RecordBatch_clear_decoded(RecordBatch *m) {
+    if (!m) return;
+    free(m->topic);
+    for (size_t i = 0; i < m->records_count; i++) {
+        FetchedRecord_clear_decoded(&m->records[i]);
+    }
+    free(m->records);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void GroupError_init(GroupError *m) {
@@ -2278,30 +2767,42 @@ static inline KafkaPbBytes GroupError_marshal(const GroupError *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void GroupError_unmarshal(GroupError *m, const uint8_t *data, size_t len) {
+static inline bool GroupError_unmarshal_checked(GroupError *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->message = "";
+    m->message = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->message);
                     m->message = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { GroupError_clear_decoded(m); return false; }
+    if (!m->message) m->message = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void GroupError_unmarshal(GroupError *m, const uint8_t *data, size_t len) {
+    (void)GroupError_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void GroupError_clear_decoded(GroupError *m) {
+    if (!m) return;
+    free(m->message);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ListOffsetsRequest_init(ListOffsetsRequest *m) {
@@ -2319,38 +2820,50 @@ static inline KafkaPbBytes ListOffsetsRequest_marshal(const ListOffsetsRequest *
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ListOffsetsRequest_unmarshal(ListOffsetsRequest *m, const uint8_t *data, size_t len) {
+static inline bool ListOffsetsRequest_unmarshal_checked(ListOffsetsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topic = "";
+    m->topic = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topic);
                     m->topic = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->partition = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->timestamp = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->read_committed = (field.varint_value != 0);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ListOffsetsRequest_clear_decoded(m); return false; }
+    if (!m->topic) m->topic = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void ListOffsetsRequest_unmarshal(ListOffsetsRequest *m, const uint8_t *data, size_t len) {
+    (void)ListOffsetsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ListOffsetsRequest_clear_decoded(ListOffsetsRequest *m) {
+    if (!m) return;
+    free(m->topic);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ListOffsetsResponse_init(ListOffsetsResponse *m) {
@@ -2366,33 +2879,42 @@ static inline KafkaPbBytes ListOffsetsResponse_marshal(const ListOffsetsResponse
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ListOffsetsResponse_unmarshal(ListOffsetsResponse *m, const uint8_t *data, size_t len) {
+static inline bool ListOffsetsResponse_unmarshal_checked(ListOffsetsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->offset = ((int64_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->timestamp_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ListOffsetsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ListOffsetsResponse_unmarshal(ListOffsetsResponse *m, const uint8_t *data, size_t len) {
+    (void)ListOffsetsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ListOffsetsResponse_clear_decoded(ListOffsetsResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void CommitOffsetRequest_init(CommitOffsetRequest *m) {
@@ -2415,49 +2937,70 @@ static inline KafkaPbBytes CommitOffsetRequest_marshal(const CommitOffsetRequest
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void CommitOffsetRequest_unmarshal(CommitOffsetRequest *m, const uint8_t *data, size_t len) {
+static inline bool CommitOffsetRequest_unmarshal_checked(CommitOffsetRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->group_id = "";
-    m->topic = "";
-    m->metadata = "";
-    m->session_id = "";
+    m->group_id = NULL;
+    m->topic = NULL;
+    m->metadata = NULL;
+    m->session_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->group_id);
                     m->group_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->topic);
                     m->topic = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->partition = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->committed_offset = ((int64_t)field.varint_value);
                     break;
                 }
-                case 5: {
+                case 42: {
+                    free(m->metadata);
                     m->metadata = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 6: {
+                case 50: {
+                    free(m->session_id);
                     m->session_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { CommitOffsetRequest_clear_decoded(m); return false; }
+    if (!m->group_id) m->group_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->topic) m->topic = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->metadata) m->metadata = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->session_id) m->session_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void CommitOffsetRequest_unmarshal(CommitOffsetRequest *m, const uint8_t *data, size_t len) {
+    (void)CommitOffsetRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void CommitOffsetRequest_clear_decoded(CommitOffsetRequest *m) {
+    if (!m) return;
+    free(m->group_id);
+    free(m->topic);
+    free(m->metadata);
+    free(m->session_id);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void CommitOffsetResponse_init(CommitOffsetResponse *m) {
@@ -2471,25 +3014,34 @@ static inline KafkaPbBytes CommitOffsetResponse_marshal(const CommitOffsetRespon
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void CommitOffsetResponse_unmarshal(CommitOffsetResponse *m, const uint8_t *data, size_t len) {
+static inline bool CommitOffsetResponse_unmarshal_checked(CommitOffsetResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { CommitOffsetResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void CommitOffsetResponse_unmarshal(CommitOffsetResponse *m, const uint8_t *data, size_t len) {
+    (void)CommitOffsetResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void CommitOffsetResponse_clear_decoded(CommitOffsetResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void FetchOffsetRequest_init(FetchOffsetRequest *m) {
@@ -2507,35 +3059,50 @@ static inline KafkaPbBytes FetchOffsetRequest_marshal(const FetchOffsetRequest *
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void FetchOffsetRequest_unmarshal(FetchOffsetRequest *m, const uint8_t *data, size_t len) {
+static inline bool FetchOffsetRequest_unmarshal_checked(FetchOffsetRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->group_id = "";
-    m->topic = "";
+    m->group_id = NULL;
+    m->topic = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->group_id);
                     m->group_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->topic);
                     m->topic = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->partition = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { FetchOffsetRequest_clear_decoded(m); return false; }
+    if (!m->group_id) m->group_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->topic) m->topic = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void FetchOffsetRequest_unmarshal(FetchOffsetRequest *m, const uint8_t *data, size_t len) {
+    (void)FetchOffsetRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void FetchOffsetRequest_clear_decoded(FetchOffsetRequest *m) {
+    if (!m) return;
+    free(m->group_id);
+    free(m->topic);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void FetchOffsetResponse_init(FetchOffsetResponse *m) {
@@ -2552,34 +3119,46 @@ static inline KafkaPbBytes FetchOffsetResponse_marshal(const FetchOffsetResponse
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void FetchOffsetResponse_unmarshal(FetchOffsetResponse *m, const uint8_t *data, size_t len) {
+static inline bool FetchOffsetResponse_unmarshal_checked(FetchOffsetResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->metadata = "";
+    m->metadata = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->committed_offset = ((int64_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->metadata);
                     m->metadata = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { FetchOffsetResponse_clear_decoded(m); return false; }
+    if (!m->metadata) m->metadata = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void FetchOffsetResponse_unmarshal(FetchOffsetResponse *m, const uint8_t *data, size_t len) {
+    (void)FetchOffsetResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void FetchOffsetResponse_clear_decoded(FetchOffsetResponse *m) {
+    if (!m) return;
+    free(m->metadata);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void NewTopic_init(NewTopic *m) {
@@ -2596,34 +3175,46 @@ static inline KafkaPbBytes NewTopic_marshal(const NewTopic *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void NewTopic_unmarshal(NewTopic *m, const uint8_t *data, size_t len) {
+static inline bool NewTopic_unmarshal_checked(NewTopic *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->name = "";
+    m->name = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->name);
                     m->name = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->num_partitions = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->replication_factor = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { NewTopic_clear_decoded(m); return false; }
+    if (!m->name) m->name = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void NewTopic_unmarshal(NewTopic *m, const uint8_t *data, size_t len) {
+    (void)NewTopic_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void NewTopic_clear_decoded(NewTopic *m) {
+    if (!m) return;
+    free(m->name);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void CreateTopicsRequest_init(CreateTopicsRequest *m) {
@@ -2639,36 +3230,49 @@ static inline KafkaPbBytes CreateTopicsRequest_marshal(const CreateTopicsRequest
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void CreateTopicsRequest_unmarshal(CreateTopicsRequest *m, const uint8_t *data, size_t len) {
+static inline bool CreateTopicsRequest_unmarshal_checked(CreateTopicsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     NewTopic item; memset(&item, 0, sizeof(item));
-                    NewTopic_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!NewTopic_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->topics = (NewTopic *)realloc(m->topics, sizeof(NewTopic) * (m->topics_count + 1));
                     m->topics[m->topics_count++] = item;
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->timeout_ms = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->validate_only = (field.varint_value != 0);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { CreateTopicsRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void CreateTopicsRequest_unmarshal(CreateTopicsRequest *m, const uint8_t *data, size_t len) {
+    (void)CreateTopicsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void CreateTopicsRequest_clear_decoded(CreateTopicsRequest *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->topics_count; i++) {
+        NewTopic_clear_decoded(&m->topics[i]);
+    }
+    free(m->topics);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void TopicError_init(TopicError *m) {
@@ -2684,30 +3288,42 @@ static inline KafkaPbBytes TopicError_marshal(const TopicError *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void TopicError_unmarshal(TopicError *m, const uint8_t *data, size_t len) {
+static inline bool TopicError_unmarshal_checked(TopicError *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->name = "";
+    m->name = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->name);
                     m->name = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { TopicError_clear_decoded(m); return false; }
+    if (!m->name) m->name = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void TopicError_unmarshal(TopicError *m, const uint8_t *data, size_t len) {
+    (void)TopicError_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void TopicError_clear_decoded(TopicError *m) {
+    if (!m) return;
+    free(m->name);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void CreateTopicsResponse_init(CreateTopicsResponse *m) {
@@ -2721,28 +3337,41 @@ static inline KafkaPbBytes CreateTopicsResponse_marshal(const CreateTopicsRespon
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void CreateTopicsResponse_unmarshal(CreateTopicsResponse *m, const uint8_t *data, size_t len) {
+static inline bool CreateTopicsResponse_unmarshal_checked(CreateTopicsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     TopicError item; memset(&item, 0, sizeof(item));
-                    TopicError_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!TopicError_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->results = (TopicError *)realloc(m->results, sizeof(TopicError) * (m->results_count + 1));
                     m->results[m->results_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { CreateTopicsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void CreateTopicsResponse_unmarshal(CreateTopicsResponse *m, const uint8_t *data, size_t len) {
+    (void)CreateTopicsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void CreateTopicsResponse_clear_decoded(CreateTopicsResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->results_count; i++) {
+        TopicError_clear_decoded(&m->results[i]);
+    }
+    free(m->results);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DeleteTopicsRequest_init(DeleteTopicsRequest *m) {
@@ -2758,31 +3387,44 @@ static inline KafkaPbBytes DeleteTopicsRequest_marshal(const DeleteTopicsRequest
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DeleteTopicsRequest_unmarshal(DeleteTopicsRequest *m, const uint8_t *data, size_t len) {
+static inline bool DeleteTopicsRequest_unmarshal_checked(DeleteTopicsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->topics = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     m->topics = (char * *)realloc(m->topics, sizeof(char *) * (m->topics_count + 1));
                     m->topics[m->topics_count++] = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->timeout_ms = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DeleteTopicsRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DeleteTopicsRequest_unmarshal(DeleteTopicsRequest *m, const uint8_t *data, size_t len) {
+    (void)DeleteTopicsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DeleteTopicsRequest_clear_decoded(DeleteTopicsRequest *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->topics_count; i++) {
+        free(m->topics[i]);
+    }
+    free(m->topics);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DeleteTopicsResponse_init(DeleteTopicsResponse *m) {
@@ -2796,28 +3438,41 @@ static inline KafkaPbBytes DeleteTopicsResponse_marshal(const DeleteTopicsRespon
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DeleteTopicsResponse_unmarshal(DeleteTopicsResponse *m, const uint8_t *data, size_t len) {
+static inline bool DeleteTopicsResponse_unmarshal_checked(DeleteTopicsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     TopicError item; memset(&item, 0, sizeof(item));
-                    TopicError_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!TopicError_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->results = (TopicError *)realloc(m->results, sizeof(TopicError) * (m->results_count + 1));
                     m->results[m->results_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DeleteTopicsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DeleteTopicsResponse_unmarshal(DeleteTopicsResponse *m, const uint8_t *data, size_t len) {
+    (void)DeleteTopicsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DeleteTopicsResponse_clear_decoded(DeleteTopicsResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->results_count; i++) {
+        TopicError_clear_decoded(&m->results[i]);
+    }
+    free(m->results);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ConfigEntry_init(ConfigEntry *m) {
@@ -2834,31 +3489,46 @@ static inline KafkaPbBytes ConfigEntry_marshal(const ConfigEntry *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ConfigEntry_unmarshal(ConfigEntry *m, const uint8_t *data, size_t len) {
+static inline bool ConfigEntry_unmarshal_checked(ConfigEntry *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->name = "";
-    m->value = "";
+    m->name = NULL;
+    m->value = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->name);
                     m->name = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->value);
                     m->value = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ConfigEntry_clear_decoded(m); return false; }
+    if (!m->name) m->name = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->value) m->value = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void ConfigEntry_unmarshal(ConfigEntry *m, const uint8_t *data, size_t len) {
+    (void)ConfigEntry_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ConfigEntry_clear_decoded(ConfigEntry *m) {
+    if (!m) return;
+    free(m->name);
+    free(m->value);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void AlterConfigEntry_init(AlterConfigEntry *m) {
@@ -2877,36 +3547,51 @@ static inline KafkaPbBytes AlterConfigEntry_marshal(const AlterConfigEntry *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void AlterConfigEntry_unmarshal(AlterConfigEntry *m, const uint8_t *data, size_t len) {
+static inline bool AlterConfigEntry_unmarshal_checked(AlterConfigEntry *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->name = "";
-    m->value = "";
+    m->name = NULL;
+    m->value = NULL;
     m->op = ConfigOp_CONFIG_OP_SET;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->name);
                     m->name = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->value);
                     m->value = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->op = ((ConfigOp)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { AlterConfigEntry_clear_decoded(m); return false; }
+    if (!m->name) m->name = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->value) m->value = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void AlterConfigEntry_unmarshal(AlterConfigEntry *m, const uint8_t *data, size_t len) {
+    (void)AlterConfigEntry_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void AlterConfigEntry_clear_decoded(AlterConfigEntry *m) {
+    if (!m) return;
+    free(m->name);
+    free(m->value);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DescribeConfigsRequest_init(DescribeConfigsRequest *m) {
@@ -2926,41 +3611,57 @@ static inline KafkaPbBytes DescribeConfigsRequest_marshal(const DescribeConfigsR
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DescribeConfigsRequest_unmarshal(DescribeConfigsRequest *m, const uint8_t *data, size_t len) {
+static inline bool DescribeConfigsRequest_unmarshal_checked(DescribeConfigsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->resource_type = ConfigResourceType_CONFIG_RESOURCE_UNKNOWN;
-    m->resource_name = "";
+    m->resource_name = NULL;
     m->config_keys = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->resource_type = ((ConfigResourceType)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->resource_name);
                     m->resource_name = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 26: {
                     m->config_keys = (char * *)realloc(m->config_keys, sizeof(char *) * (m->config_keys_count + 1));
                     m->config_keys[m->config_keys_count++] = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->include_synonyms = (field.varint_value != 0);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DescribeConfigsRequest_clear_decoded(m); return false; }
+    if (!m->resource_name) m->resource_name = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void DescribeConfigsRequest_unmarshal(DescribeConfigsRequest *m, const uint8_t *data, size_t len) {
+    (void)DescribeConfigsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DescribeConfigsRequest_clear_decoded(DescribeConfigsRequest *m) {
+    if (!m) return;
+    free(m->resource_name);
+    for (size_t i = 0; i < m->config_keys_count; i++) {
+        free(m->config_keys[i]);
+    }
+    free(m->config_keys);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ConfigValue_init(ConfigValue *m) {
@@ -2980,43 +3681,58 @@ static inline KafkaPbBytes ConfigValue_marshal(const ConfigValue *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ConfigValue_unmarshal(ConfigValue *m, const uint8_t *data, size_t len) {
+static inline bool ConfigValue_unmarshal_checked(ConfigValue *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->name = "";
-    m->value = "";
+    m->name = NULL;
+    m->value = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->name);
                     m->name = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->value);
                     m->value = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->read_only = (field.varint_value != 0);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->source = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 5: {
+                case 40: {
                     m->is_sensitive = (field.varint_value != 0);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ConfigValue_clear_decoded(m); return false; }
+    if (!m->name) m->name = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->value) m->value = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void ConfigValue_unmarshal(ConfigValue *m, const uint8_t *data, size_t len) {
+    (void)ConfigValue_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ConfigValue_clear_decoded(ConfigValue *m) {
+    if (!m) return;
+    free(m->name);
+    free(m->value);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DescribeConfigsResponse_init(DescribeConfigsResponse *m) {
@@ -3031,32 +3747,45 @@ static inline KafkaPbBytes DescribeConfigsResponse_marshal(const DescribeConfigs
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DescribeConfigsResponse_unmarshal(DescribeConfigsResponse *m, const uint8_t *data, size_t len) {
+static inline bool DescribeConfigsResponse_unmarshal_checked(DescribeConfigsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 18: {
                     ConfigValue item; memset(&item, 0, sizeof(item));
-                    ConfigValue_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!ConfigValue_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->values = (ConfigValue *)realloc(m->values, sizeof(ConfigValue) * (m->values_count + 1));
                     m->values[m->values_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DescribeConfigsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DescribeConfigsResponse_unmarshal(DescribeConfigsResponse *m, const uint8_t *data, size_t len) {
+    (void)DescribeConfigsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DescribeConfigsResponse_clear_decoded(DescribeConfigsResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->values_count; i++) {
+        ConfigValue_clear_decoded(&m->values[i]);
+    }
+    free(m->values);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void AlterConfigsRequest_init(AlterConfigsRequest *m) {
@@ -3075,42 +3804,58 @@ static inline KafkaPbBytes AlterConfigsRequest_marshal(const AlterConfigsRequest
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void AlterConfigsRequest_unmarshal(AlterConfigsRequest *m, const uint8_t *data, size_t len) {
+static inline bool AlterConfigsRequest_unmarshal_checked(AlterConfigsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->resource_type = ConfigResourceType_CONFIG_RESOURCE_UNKNOWN;
-    m->resource_name = "";
+    m->resource_name = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->resource_type = ((ConfigResourceType)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->resource_name);
                     m->resource_name = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 26: {
                     AlterConfigEntry item; memset(&item, 0, sizeof(item));
-                    AlterConfigEntry_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!AlterConfigEntry_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->entries = (AlterConfigEntry *)realloc(m->entries, sizeof(AlterConfigEntry) * (m->entries_count + 1));
                     m->entries[m->entries_count++] = item;
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->validate_only = (field.varint_value != 0);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { AlterConfigsRequest_clear_decoded(m); return false; }
+    if (!m->resource_name) m->resource_name = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void AlterConfigsRequest_unmarshal(AlterConfigsRequest *m, const uint8_t *data, size_t len) {
+    (void)AlterConfigsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void AlterConfigsRequest_clear_decoded(AlterConfigsRequest *m) {
+    if (!m) return;
+    free(m->resource_name);
+    for (size_t i = 0; i < m->entries_count; i++) {
+        AlterConfigEntry_clear_decoded(&m->entries[i]);
+    }
+    free(m->entries);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void AlterConfigsResponse_init(AlterConfigsResponse *m) {
@@ -3124,25 +3869,34 @@ static inline KafkaPbBytes AlterConfigsResponse_marshal(const AlterConfigsRespon
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void AlterConfigsResponse_unmarshal(AlterConfigsResponse *m, const uint8_t *data, size_t len) {
+static inline bool AlterConfigsResponse_unmarshal_checked(AlterConfigsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { AlterConfigsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void AlterConfigsResponse_unmarshal(AlterConfigsResponse *m, const uint8_t *data, size_t len) {
+    (void)AlterConfigsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void AlterConfigsResponse_clear_decoded(AlterConfigsResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void CreatePartitionsRequest_init(CreatePartitionsRequest *m) {
@@ -3160,38 +3914,50 @@ static inline KafkaPbBytes CreatePartitionsRequest_marshal(const CreatePartition
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void CreatePartitionsRequest_unmarshal(CreatePartitionsRequest *m, const uint8_t *data, size_t len) {
+static inline bool CreatePartitionsRequest_unmarshal_checked(CreatePartitionsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topic = "";
+    m->topic = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topic);
                     m->topic = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->total_count = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->validate_only = (field.varint_value != 0);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->timeout_ms = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { CreatePartitionsRequest_clear_decoded(m); return false; }
+    if (!m->topic) m->topic = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void CreatePartitionsRequest_unmarshal(CreatePartitionsRequest *m, const uint8_t *data, size_t len) {
+    (void)CreatePartitionsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void CreatePartitionsRequest_clear_decoded(CreatePartitionsRequest *m) {
+    if (!m) return;
+    free(m->topic);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void CreatePartitionsResponse_init(CreatePartitionsResponse *m) {
@@ -3205,25 +3971,34 @@ static inline KafkaPbBytes CreatePartitionsResponse_marshal(const CreatePartitio
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void CreatePartitionsResponse_unmarshal(CreatePartitionsResponse *m, const uint8_t *data, size_t len) {
+static inline bool CreatePartitionsResponse_unmarshal_checked(CreatePartitionsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { CreatePartitionsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void CreatePartitionsResponse_unmarshal(CreatePartitionsResponse *m, const uint8_t *data, size_t len) {
+    (void)CreatePartitionsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void CreatePartitionsResponse_clear_decoded(CreatePartitionsResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DeleteRecordsRequest_init(DeleteRecordsRequest *m) {
@@ -3240,34 +4015,46 @@ static inline KafkaPbBytes DeleteRecordsRequest_marshal(const DeleteRecordsReque
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DeleteRecordsRequest_unmarshal(DeleteRecordsRequest *m, const uint8_t *data, size_t len) {
+static inline bool DeleteRecordsRequest_unmarshal_checked(DeleteRecordsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topic = "";
+    m->topic = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topic);
                     m->topic = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->partition = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->before_offset = ((int64_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DeleteRecordsRequest_clear_decoded(m); return false; }
+    if (!m->topic) m->topic = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void DeleteRecordsRequest_unmarshal(DeleteRecordsRequest *m, const uint8_t *data, size_t len) {
+    (void)DeleteRecordsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DeleteRecordsRequest_clear_decoded(DeleteRecordsRequest *m) {
+    if (!m) return;
+    free(m->topic);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DeleteRecordsResponse_init(DeleteRecordsResponse *m) {
@@ -3282,29 +4069,38 @@ static inline KafkaPbBytes DeleteRecordsResponse_marshal(const DeleteRecordsResp
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DeleteRecordsResponse_unmarshal(DeleteRecordsResponse *m, const uint8_t *data, size_t len) {
+static inline bool DeleteRecordsResponse_unmarshal_checked(DeleteRecordsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->low_watermark = ((int64_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DeleteRecordsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DeleteRecordsResponse_unmarshal(DeleteRecordsResponse *m, const uint8_t *data, size_t len) {
+    (void)DeleteRecordsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DeleteRecordsResponse_clear_decoded(DeleteRecordsResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ListGroupsRequest_init(ListGroupsRequest *m) {
@@ -3317,21 +4113,30 @@ static inline KafkaPbBytes ListGroupsRequest_marshal(const ListGroupsRequest *m)
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ListGroupsRequest_unmarshal(ListGroupsRequest *m, const uint8_t *data, size_t len) {
+static inline bool ListGroupsRequest_unmarshal_checked(ListGroupsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ListGroupsRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ListGroupsRequest_unmarshal(ListGroupsRequest *m, const uint8_t *data, size_t len) {
+    (void)ListGroupsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ListGroupsRequest_clear_decoded(ListGroupsRequest *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void GroupListing_init(GroupListing *m) {
@@ -3350,36 +4155,54 @@ static inline KafkaPbBytes GroupListing_marshal(const GroupListing *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void GroupListing_unmarshal(GroupListing *m, const uint8_t *data, size_t len) {
+static inline bool GroupListing_unmarshal_checked(GroupListing *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->group_id = "";
-    m->protocol_type = "";
-    m->group_state = "";
+    m->group_id = NULL;
+    m->protocol_type = NULL;
+    m->group_state = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->group_id);
                     m->group_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->protocol_type);
                     m->protocol_type = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->group_state);
                     m->group_state = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { GroupListing_clear_decoded(m); return false; }
+    if (!m->group_id) m->group_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->protocol_type) m->protocol_type = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->group_state) m->group_state = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void GroupListing_unmarshal(GroupListing *m, const uint8_t *data, size_t len) {
+    (void)GroupListing_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void GroupListing_clear_decoded(GroupListing *m) {
+    if (!m) return;
+    free(m->group_id);
+    free(m->protocol_type);
+    free(m->group_state);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ListGroupsResponse_init(ListGroupsResponse *m) {
@@ -3394,32 +4217,45 @@ static inline KafkaPbBytes ListGroupsResponse_marshal(const ListGroupsResponse *
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ListGroupsResponse_unmarshal(ListGroupsResponse *m, const uint8_t *data, size_t len) {
+static inline bool ListGroupsResponse_unmarshal_checked(ListGroupsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 18: {
                     GroupListing item; memset(&item, 0, sizeof(item));
-                    GroupListing_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!GroupListing_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->groups = (GroupListing *)realloc(m->groups, sizeof(GroupListing) * (m->groups_count + 1));
                     m->groups[m->groups_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ListGroupsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ListGroupsResponse_unmarshal(ListGroupsResponse *m, const uint8_t *data, size_t len) {
+    (void)ListGroupsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ListGroupsResponse_clear_decoded(ListGroupsResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->groups_count; i++) {
+        GroupListing_clear_decoded(&m->groups[i]);
+    }
+    free(m->groups);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DescribeGroupsRequest_init(DescribeGroupsRequest *m) {
@@ -3434,27 +4270,40 @@ static inline KafkaPbBytes DescribeGroupsRequest_marshal(const DescribeGroupsReq
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DescribeGroupsRequest_unmarshal(DescribeGroupsRequest *m, const uint8_t *data, size_t len) {
+static inline bool DescribeGroupsRequest_unmarshal_checked(DescribeGroupsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->group_ids = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     m->group_ids = (char * *)realloc(m->group_ids, sizeof(char *) * (m->group_ids_count + 1));
                     m->group_ids[m->group_ids_count++] = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DescribeGroupsRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DescribeGroupsRequest_unmarshal(DescribeGroupsRequest *m, const uint8_t *data, size_t len) {
+    (void)DescribeGroupsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DescribeGroupsRequest_clear_decoded(DescribeGroupsRequest *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->group_ids_count; i++) {
+        free(m->group_ids[i]);
+    }
+    free(m->group_ids);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void GroupMember_init(GroupMember *m) {
@@ -3474,43 +4323,65 @@ static inline KafkaPbBytes GroupMember_marshal(const GroupMember *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void GroupMember_unmarshal(GroupMember *m, const uint8_t *data, size_t len) {
+static inline bool GroupMember_unmarshal_checked(GroupMember *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->member_id = "";
-    m->client_id = "";
-    m->client_host = "";
+    m->member_id = NULL;
+    m->client_id = NULL;
+    m->client_host = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->member_id);
                     m->member_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->client_id);
                     m->client_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->client_host);
                     m->client_host = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 4: {
+                case 34: {
                     TopicPartition item; memset(&item, 0, sizeof(item));
-                    TopicPartition_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!TopicPartition_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->assignment = (TopicPartition *)realloc(m->assignment, sizeof(TopicPartition) * (m->assignment_count + 1));
                     m->assignment[m->assignment_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { GroupMember_clear_decoded(m); return false; }
+    if (!m->member_id) m->member_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->client_id) m->client_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->client_host) m->client_host = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void GroupMember_unmarshal(GroupMember *m, const uint8_t *data, size_t len) {
+    (void)GroupMember_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void GroupMember_clear_decoded(GroupMember *m) {
+    if (!m) return;
+    free(m->member_id);
+    free(m->client_id);
+    free(m->client_host);
+    for (size_t i = 0; i < m->assignment_count; i++) {
+        TopicPartition_clear_decoded(&m->assignment[i]);
+    }
+    free(m->assignment);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DescribedGroup_init(DescribedGroup *m) {
@@ -3533,52 +4404,77 @@ static inline KafkaPbBytes DescribedGroup_marshal(const DescribedGroup *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DescribedGroup_unmarshal(DescribedGroup *m, const uint8_t *data, size_t len) {
+static inline bool DescribedGroup_unmarshal_checked(DescribedGroup *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->group_id = "";
-    m->group_state = "";
-    m->protocol_type = "";
-    m->protocol = "";
+    m->group_id = NULL;
+    m->group_state = NULL;
+    m->protocol_type = NULL;
+    m->protocol = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->group_id);
                     m->group_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->group_state);
                     m->group_state = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 4: {
+                case 34: {
+                    free(m->protocol_type);
                     m->protocol_type = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 5: {
+                case 42: {
+                    free(m->protocol);
                     m->protocol = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 6: {
+                case 50: {
                     GroupMember item; memset(&item, 0, sizeof(item));
-                    GroupMember_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!GroupMember_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->members = (GroupMember *)realloc(m->members, sizeof(GroupMember) * (m->members_count + 1));
                     m->members[m->members_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DescribedGroup_clear_decoded(m); return false; }
+    if (!m->group_id) m->group_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->group_state) m->group_state = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->protocol_type) m->protocol_type = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->protocol) m->protocol = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void DescribedGroup_unmarshal(DescribedGroup *m, const uint8_t *data, size_t len) {
+    (void)DescribedGroup_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DescribedGroup_clear_decoded(DescribedGroup *m) {
+    if (!m) return;
+    free(m->group_id);
+    free(m->group_state);
+    free(m->protocol_type);
+    free(m->protocol);
+    for (size_t i = 0; i < m->members_count; i++) {
+        GroupMember_clear_decoded(&m->members[i]);
+    }
+    free(m->members);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DescribeGroupsResponse_init(DescribeGroupsResponse *m) {
@@ -3592,28 +4488,41 @@ static inline KafkaPbBytes DescribeGroupsResponse_marshal(const DescribeGroupsRe
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DescribeGroupsResponse_unmarshal(DescribeGroupsResponse *m, const uint8_t *data, size_t len) {
+static inline bool DescribeGroupsResponse_unmarshal_checked(DescribeGroupsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     DescribedGroup item; memset(&item, 0, sizeof(item));
-                    DescribedGroup_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!DescribedGroup_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->groups = (DescribedGroup *)realloc(m->groups, sizeof(DescribedGroup) * (m->groups_count + 1));
                     m->groups[m->groups_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DescribeGroupsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DescribeGroupsResponse_unmarshal(DescribeGroupsResponse *m, const uint8_t *data, size_t len) {
+    (void)DescribeGroupsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DescribeGroupsResponse_clear_decoded(DescribeGroupsResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->groups_count; i++) {
+        DescribedGroup_clear_decoded(&m->groups[i]);
+    }
+    free(m->groups);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DeleteGroupsRequest_init(DeleteGroupsRequest *m) {
@@ -3628,27 +4537,40 @@ static inline KafkaPbBytes DeleteGroupsRequest_marshal(const DeleteGroupsRequest
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DeleteGroupsRequest_unmarshal(DeleteGroupsRequest *m, const uint8_t *data, size_t len) {
+static inline bool DeleteGroupsRequest_unmarshal_checked(DeleteGroupsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->group_ids = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     m->group_ids = (char * *)realloc(m->group_ids, sizeof(char *) * (m->group_ids_count + 1));
                     m->group_ids[m->group_ids_count++] = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DeleteGroupsRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DeleteGroupsRequest_unmarshal(DeleteGroupsRequest *m, const uint8_t *data, size_t len) {
+    (void)DeleteGroupsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DeleteGroupsRequest_clear_decoded(DeleteGroupsRequest *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->group_ids_count; i++) {
+        free(m->group_ids[i]);
+    }
+    free(m->group_ids);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void GroupErrorResult_init(GroupErrorResult *m) {
@@ -3664,30 +4586,42 @@ static inline KafkaPbBytes GroupErrorResult_marshal(const GroupErrorResult *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void GroupErrorResult_unmarshal(GroupErrorResult *m, const uint8_t *data, size_t len) {
+static inline bool GroupErrorResult_unmarshal_checked(GroupErrorResult *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->group_id = "";
+    m->group_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->group_id);
                     m->group_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { GroupErrorResult_clear_decoded(m); return false; }
+    if (!m->group_id) m->group_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void GroupErrorResult_unmarshal(GroupErrorResult *m, const uint8_t *data, size_t len) {
+    (void)GroupErrorResult_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void GroupErrorResult_clear_decoded(GroupErrorResult *m) {
+    if (!m) return;
+    free(m->group_id);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DeleteGroupsResponse_init(DeleteGroupsResponse *m) {
@@ -3701,28 +4635,41 @@ static inline KafkaPbBytes DeleteGroupsResponse_marshal(const DeleteGroupsRespon
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DeleteGroupsResponse_unmarshal(DeleteGroupsResponse *m, const uint8_t *data, size_t len) {
+static inline bool DeleteGroupsResponse_unmarshal_checked(DeleteGroupsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     GroupErrorResult item; memset(&item, 0, sizeof(item));
-                    GroupErrorResult_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!GroupErrorResult_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->results = (GroupErrorResult *)realloc(m->results, sizeof(GroupErrorResult) * (m->results_count + 1));
                     m->results[m->results_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DeleteGroupsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DeleteGroupsResponse_unmarshal(DeleteGroupsResponse *m, const uint8_t *data, size_t len) {
+    (void)DeleteGroupsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DeleteGroupsResponse_clear_decoded(DeleteGroupsResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->results_count; i++) {
+        GroupErrorResult_clear_decoded(&m->results[i]);
+    }
+    free(m->results);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DeleteGroupOffsetsRequest_init(DeleteGroupOffsetsRequest *m) {
@@ -3744,23 +4691,26 @@ static inline KafkaPbBytes DeleteGroupOffsetsRequest_marshal(const DeleteGroupOf
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DeleteGroupOffsetsRequest_unmarshal(DeleteGroupOffsetsRequest *m, const uint8_t *data, size_t len) {
+static inline bool DeleteGroupOffsetsRequest_unmarshal_checked(DeleteGroupOffsetsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->group_id = "";
-    m->topic = "";
+    m->group_id = NULL;
+    m->topic = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->group_id);
                     m->group_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->topic);
                     m->topic = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: case 26: {
                     if (field.wire == 2) {
                         KafkaPbReader sub; KafkaPb_reader_init(&sub, field.bytes_value.data, field.bytes_value.len);
                         while (!KafkaPb_reader_done(&sub)) {
@@ -3768,21 +4718,35 @@ static inline void DeleteGroupOffsetsRequest_unmarshal(DeleteGroupOffsetsRequest
                             m->partitions = (int32_t *)realloc(m->partitions, sizeof(int32_t) * (m->partitions_count + 1));
                             m->partitions[m->partitions_count++] = ((int32_t)(uint32_t)raw);
                         }
+                        if (sub.failed) r.failed = true;
                     } else {
                         m->partitions = (int32_t *)realloc(m->partitions, sizeof(int32_t) * (m->partitions_count + 1));
                         m->partitions[m->partitions_count++] = ((int32_t)(uint32_t)field.varint_value);
                     }
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DeleteGroupOffsetsRequest_clear_decoded(m); return false; }
+    if (!m->group_id) m->group_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->topic) m->topic = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void DeleteGroupOffsetsRequest_unmarshal(DeleteGroupOffsetsRequest *m, const uint8_t *data, size_t len) {
+    (void)DeleteGroupOffsetsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DeleteGroupOffsetsRequest_clear_decoded(DeleteGroupOffsetsRequest *m) {
+    if (!m) return;
+    free(m->group_id);
+    free(m->topic);
+    free(m->partitions);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DeleteGroupOffsetsResponse_init(DeleteGroupOffsetsResponse *m) {
@@ -3796,25 +4760,34 @@ static inline KafkaPbBytes DeleteGroupOffsetsResponse_marshal(const DeleteGroupO
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DeleteGroupOffsetsResponse_unmarshal(DeleteGroupOffsetsResponse *m, const uint8_t *data, size_t len) {
+static inline bool DeleteGroupOffsetsResponse_unmarshal_checked(DeleteGroupOffsetsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DeleteGroupOffsetsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DeleteGroupOffsetsResponse_unmarshal(DeleteGroupOffsetsResponse *m, const uint8_t *data, size_t len) {
+    (void)DeleteGroupOffsetsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DeleteGroupOffsetsResponse_clear_decoded(DeleteGroupOffsetsResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void Acl_init(Acl *m) {
@@ -3837,52 +4810,70 @@ static inline KafkaPbBytes Acl_marshal(const Acl *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void Acl_unmarshal(Acl *m, const uint8_t *data, size_t len) {
+static inline bool Acl_unmarshal_checked(Acl *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->resource_name = "";
-    m->principal = "";
-    m->host = "";
+    m->resource_name = NULL;
+    m->principal = NULL;
+    m->host = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->resource_type = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->resource_name);
                     m->resource_name = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->pattern_type = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 34: {
+                    free(m->principal);
                     m->principal = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 5: {
+                case 42: {
+                    free(m->host);
                     m->host = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 6: {
+                case 48: {
                     m->operation = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 7: {
+                case 56: {
                     m->permission_type = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { Acl_clear_decoded(m); return false; }
+    if (!m->resource_name) m->resource_name = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->principal) m->principal = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->host) m->host = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void Acl_unmarshal(Acl *m, const uint8_t *data, size_t len) {
+    (void)Acl_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Acl_clear_decoded(Acl *m) {
+    if (!m) return;
+    free(m->resource_name);
+    free(m->principal);
+    free(m->host);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DescribeAclsRequest_init(DescribeAclsRequest *m) {
@@ -3896,26 +4887,37 @@ static inline KafkaPbBytes DescribeAclsRequest_marshal(const DescribeAclsRequest
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DescribeAclsRequest_unmarshal(DescribeAclsRequest *m, const uint8_t *data, size_t len) {
+static inline bool DescribeAclsRequest_unmarshal_checked(DescribeAclsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    if (m->filter) { Acl_clear_decoded(m->filter); free(m->filter); }
                     m->filter = (Acl *)calloc(1, sizeof(Acl));
-                    Acl_unmarshal(m->filter, field.bytes_value.data, field.bytes_value.len);
+                    if (!Acl_unmarshal_checked(m->filter, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DescribeAclsRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DescribeAclsRequest_unmarshal(DescribeAclsRequest *m, const uint8_t *data, size_t len) {
+    (void)DescribeAclsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DescribeAclsRequest_clear_decoded(DescribeAclsRequest *m) {
+    if (!m) return;
+    if (m->filter) { Acl_clear_decoded(m->filter); free(m->filter); }
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DescribeAclsResponse_init(DescribeAclsResponse *m) {
@@ -3930,32 +4932,45 @@ static inline KafkaPbBytes DescribeAclsResponse_marshal(const DescribeAclsRespon
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DescribeAclsResponse_unmarshal(DescribeAclsResponse *m, const uint8_t *data, size_t len) {
+static inline bool DescribeAclsResponse_unmarshal_checked(DescribeAclsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 18: {
                     Acl item; memset(&item, 0, sizeof(item));
-                    Acl_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!Acl_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->acls = (Acl *)realloc(m->acls, sizeof(Acl) * (m->acls_count + 1));
                     m->acls[m->acls_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DescribeAclsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DescribeAclsResponse_unmarshal(DescribeAclsResponse *m, const uint8_t *data, size_t len) {
+    (void)DescribeAclsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DescribeAclsResponse_clear_decoded(DescribeAclsResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->acls_count; i++) {
+        Acl_clear_decoded(&m->acls[i]);
+    }
+    free(m->acls);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void CreateAclsRequest_init(CreateAclsRequest *m) {
@@ -3969,28 +4984,41 @@ static inline KafkaPbBytes CreateAclsRequest_marshal(const CreateAclsRequest *m)
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void CreateAclsRequest_unmarshal(CreateAclsRequest *m, const uint8_t *data, size_t len) {
+static inline bool CreateAclsRequest_unmarshal_checked(CreateAclsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     Acl item; memset(&item, 0, sizeof(item));
-                    Acl_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!Acl_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->acls = (Acl *)realloc(m->acls, sizeof(Acl) * (m->acls_count + 1));
                     m->acls[m->acls_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { CreateAclsRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void CreateAclsRequest_unmarshal(CreateAclsRequest *m, const uint8_t *data, size_t len) {
+    (void)CreateAclsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void CreateAclsRequest_clear_decoded(CreateAclsRequest *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->acls_count; i++) {
+        Acl_clear_decoded(&m->acls[i]);
+    }
+    free(m->acls);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void CreateAclsResponse_init(CreateAclsResponse *m) {
@@ -4008,13 +5036,14 @@ static inline KafkaPbBytes CreateAclsResponse_marshal(const CreateAclsResponse *
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void CreateAclsResponse_unmarshal(CreateAclsResponse *m, const uint8_t *data, size_t len) {
+static inline bool CreateAclsResponse_unmarshal_checked(CreateAclsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: case 10: {
                     if (field.wire == 2) {
                         KafkaPbReader sub; KafkaPb_reader_init(&sub, field.bytes_value.data, field.bytes_value.len);
                         while (!KafkaPb_reader_done(&sub)) {
@@ -4022,21 +5051,31 @@ static inline void CreateAclsResponse_unmarshal(CreateAclsResponse *m, const uin
                             m->error_codes = (int32_t *)realloc(m->error_codes, sizeof(int32_t) * (m->error_codes_count + 1));
                             m->error_codes[m->error_codes_count++] = ((int32_t)(uint32_t)raw);
                         }
+                        if (sub.failed) r.failed = true;
                     } else {
                         m->error_codes = (int32_t *)realloc(m->error_codes, sizeof(int32_t) * (m->error_codes_count + 1));
                         m->error_codes[m->error_codes_count++] = ((int32_t)(uint32_t)field.varint_value);
                     }
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { CreateAclsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void CreateAclsResponse_unmarshal(CreateAclsResponse *m, const uint8_t *data, size_t len) {
+    (void)CreateAclsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void CreateAclsResponse_clear_decoded(CreateAclsResponse *m) {
+    if (!m) return;
+    free(m->error_codes);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DeleteAclsRequest_init(DeleteAclsRequest *m) {
@@ -4050,28 +5089,41 @@ static inline KafkaPbBytes DeleteAclsRequest_marshal(const DeleteAclsRequest *m)
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DeleteAclsRequest_unmarshal(DeleteAclsRequest *m, const uint8_t *data, size_t len) {
+static inline bool DeleteAclsRequest_unmarshal_checked(DeleteAclsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     Acl item; memset(&item, 0, sizeof(item));
-                    Acl_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!Acl_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->filters = (Acl *)realloc(m->filters, sizeof(Acl) * (m->filters_count + 1));
                     m->filters[m->filters_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DeleteAclsRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DeleteAclsRequest_unmarshal(DeleteAclsRequest *m, const uint8_t *data, size_t len) {
+    (void)DeleteAclsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DeleteAclsRequest_clear_decoded(DeleteAclsRequest *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->filters_count; i++) {
+        Acl_clear_decoded(&m->filters[i]);
+    }
+    free(m->filters);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DeleteAclsResponse_init(DeleteAclsResponse *m) {
@@ -4089,13 +5141,14 @@ static inline KafkaPbBytes DeleteAclsResponse_marshal(const DeleteAclsResponse *
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DeleteAclsResponse_unmarshal(DeleteAclsResponse *m, const uint8_t *data, size_t len) {
+static inline bool DeleteAclsResponse_unmarshal_checked(DeleteAclsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: case 10: {
                     if (field.wire == 2) {
                         KafkaPbReader sub; KafkaPb_reader_init(&sub, field.bytes_value.data, field.bytes_value.len);
                         while (!KafkaPb_reader_done(&sub)) {
@@ -4103,21 +5156,31 @@ static inline void DeleteAclsResponse_unmarshal(DeleteAclsResponse *m, const uin
                             m->error_codes = (int32_t *)realloc(m->error_codes, sizeof(int32_t) * (m->error_codes_count + 1));
                             m->error_codes[m->error_codes_count++] = ((int32_t)(uint32_t)raw);
                         }
+                        if (sub.failed) r.failed = true;
                     } else {
                         m->error_codes = (int32_t *)realloc(m->error_codes, sizeof(int32_t) * (m->error_codes_count + 1));
                         m->error_codes[m->error_codes_count++] = ((int32_t)(uint32_t)field.varint_value);
                     }
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DeleteAclsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DeleteAclsResponse_unmarshal(DeleteAclsResponse *m, const uint8_t *data, size_t len) {
+    (void)DeleteAclsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DeleteAclsResponse_clear_decoded(DeleteAclsResponse *m) {
+    if (!m) return;
+    free(m->error_codes);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ListTransactionsRequest_init(ListTransactionsRequest *m) {
@@ -4130,21 +5193,30 @@ static inline KafkaPbBytes ListTransactionsRequest_marshal(const ListTransaction
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ListTransactionsRequest_unmarshal(ListTransactionsRequest *m, const uint8_t *data, size_t len) {
+static inline bool ListTransactionsRequest_unmarshal_checked(ListTransactionsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ListTransactionsRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ListTransactionsRequest_unmarshal(ListTransactionsRequest *m, const uint8_t *data, size_t len) {
+    (void)ListTransactionsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ListTransactionsRequest_clear_decoded(ListTransactionsRequest *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void TransactionListing_init(TransactionListing *m) {
@@ -4162,35 +5234,50 @@ static inline KafkaPbBytes TransactionListing_marshal(const TransactionListing *
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void TransactionListing_unmarshal(TransactionListing *m, const uint8_t *data, size_t len) {
+static inline bool TransactionListing_unmarshal_checked(TransactionListing *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->transactional_id = "";
-    m->transaction_state = "";
+    m->transactional_id = NULL;
+    m->transaction_state = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->transactional_id);
                     m->transactional_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->producer_id = ((int64_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->transaction_state);
                     m->transaction_state = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { TransactionListing_clear_decoded(m); return false; }
+    if (!m->transactional_id) m->transactional_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->transaction_state) m->transaction_state = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void TransactionListing_unmarshal(TransactionListing *m, const uint8_t *data, size_t len) {
+    (void)TransactionListing_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void TransactionListing_clear_decoded(TransactionListing *m) {
+    if (!m) return;
+    free(m->transactional_id);
+    free(m->transaction_state);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ListTransactionsResponse_init(ListTransactionsResponse *m) {
@@ -4205,32 +5292,45 @@ static inline KafkaPbBytes ListTransactionsResponse_marshal(const ListTransactio
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ListTransactionsResponse_unmarshal(ListTransactionsResponse *m, const uint8_t *data, size_t len) {
+static inline bool ListTransactionsResponse_unmarshal_checked(ListTransactionsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 2: {
+                case 18: {
                     TransactionListing item; memset(&item, 0, sizeof(item));
-                    TransactionListing_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!TransactionListing_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->transactions = (TransactionListing *)realloc(m->transactions, sizeof(TransactionListing) * (m->transactions_count + 1));
                     m->transactions[m->transactions_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ListTransactionsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ListTransactionsResponse_unmarshal(ListTransactionsResponse *m, const uint8_t *data, size_t len) {
+    (void)ListTransactionsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ListTransactionsResponse_clear_decoded(ListTransactionsResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->transactions_count; i++) {
+        TransactionListing_clear_decoded(&m->transactions[i]);
+    }
+    free(m->transactions);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DescribeTransactionsRequest_init(DescribeTransactionsRequest *m) {
@@ -4245,27 +5345,40 @@ static inline KafkaPbBytes DescribeTransactionsRequest_marshal(const DescribeTra
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DescribeTransactionsRequest_unmarshal(DescribeTransactionsRequest *m, const uint8_t *data, size_t len) {
+static inline bool DescribeTransactionsRequest_unmarshal_checked(DescribeTransactionsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->transactional_ids = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     m->transactional_ids = (char * *)realloc(m->transactional_ids, sizeof(char *) * (m->transactional_ids_count + 1));
                     m->transactional_ids[m->transactional_ids_count++] = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DescribeTransactionsRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DescribeTransactionsRequest_unmarshal(DescribeTransactionsRequest *m, const uint8_t *data, size_t len) {
+    (void)DescribeTransactionsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DescribeTransactionsRequest_clear_decoded(DescribeTransactionsRequest *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->transactional_ids_count; i++) {
+        free(m->transactional_ids[i]);
+    }
+    free(m->transactional_ids);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DescribedTransaction_init(DescribedTransaction *m) {
@@ -4286,47 +5399,62 @@ static inline KafkaPbBytes DescribedTransaction_marshal(const DescribedTransacti
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DescribedTransaction_unmarshal(DescribedTransaction *m, const uint8_t *data, size_t len) {
+static inline bool DescribedTransaction_unmarshal_checked(DescribedTransaction *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->transactional_id = "";
-    m->transaction_state = "";
+    m->transactional_id = NULL;
+    m->transaction_state = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->transactional_id);
                     m->transactional_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->producer_id = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->producer_epoch = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 5: {
+                case 42: {
+                    free(m->transaction_state);
                     m->transaction_state = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 6: {
+                case 48: {
                     m->last_update_timestamp_ms = ((int64_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DescribedTransaction_clear_decoded(m); return false; }
+    if (!m->transactional_id) m->transactional_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->transaction_state) m->transaction_state = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void DescribedTransaction_unmarshal(DescribedTransaction *m, const uint8_t *data, size_t len) {
+    (void)DescribedTransaction_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DescribedTransaction_clear_decoded(DescribedTransaction *m) {
+    if (!m) return;
+    free(m->transactional_id);
+    free(m->transaction_state);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DescribeTransactionsResponse_init(DescribeTransactionsResponse *m) {
@@ -4340,28 +5468,41 @@ static inline KafkaPbBytes DescribeTransactionsResponse_marshal(const DescribeTr
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DescribeTransactionsResponse_unmarshal(DescribeTransactionsResponse *m, const uint8_t *data, size_t len) {
+static inline bool DescribeTransactionsResponse_unmarshal_checked(DescribeTransactionsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     DescribedTransaction item; memset(&item, 0, sizeof(item));
-                    DescribedTransaction_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!DescribedTransaction_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->transactions = (DescribedTransaction *)realloc(m->transactions, sizeof(DescribedTransaction) * (m->transactions_count + 1));
                     m->transactions[m->transactions_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DescribeTransactionsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DescribeTransactionsResponse_unmarshal(DescribeTransactionsResponse *m, const uint8_t *data, size_t len) {
+    (void)DescribeTransactionsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DescribeTransactionsResponse_clear_decoded(DescribeTransactionsResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->transactions_count; i++) {
+        DescribedTransaction_clear_decoded(&m->transactions[i]);
+    }
+    free(m->transactions);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void OpenShareGroupRequest_init(OpenShareGroupRequest *m) {
@@ -4381,41 +5522,60 @@ static inline KafkaPbBytes OpenShareGroupRequest_marshal(const OpenShareGroupReq
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void OpenShareGroupRequest_unmarshal(OpenShareGroupRequest *m, const uint8_t *data, size_t len) {
+static inline bool OpenShareGroupRequest_unmarshal_checked(OpenShareGroupRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->group_id = "";
+    m->group_id = NULL;
     m->topics = NULL;
-    m->group_instance_id = "";
+    m->group_instance_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->group_id);
                     m->group_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
                     m->topics = (char * *)realloc(m->topics, sizeof(char *) * (m->topics_count + 1));
                     m->topics[m->topics_count++] = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->group_instance_id);
                     m->group_instance_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->session_timeout_ms = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { OpenShareGroupRequest_clear_decoded(m); return false; }
+    if (!m->group_id) m->group_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->group_instance_id) m->group_instance_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void OpenShareGroupRequest_unmarshal(OpenShareGroupRequest *m, const uint8_t *data, size_t len) {
+    (void)OpenShareGroupRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void OpenShareGroupRequest_clear_decoded(OpenShareGroupRequest *m) {
+    if (!m) return;
+    free(m->group_id);
+    for (size_t i = 0; i < m->topics_count; i++) {
+        free(m->topics[i]);
+    }
+    free(m->topics);
+    free(m->group_instance_id);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void OpenShareGroupResponse_init(OpenShareGroupResponse *m) {
@@ -4432,35 +5592,49 @@ static inline KafkaPbBytes OpenShareGroupResponse_marshal(const OpenShareGroupRe
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void OpenShareGroupResponse_unmarshal(OpenShareGroupResponse *m, const uint8_t *data, size_t len) {
+static inline bool OpenShareGroupResponse_unmarshal_checked(OpenShareGroupResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->session_id = "";
+    m->session_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->session_id);
                     m->session_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    if (m->assignment) { Assignment_clear_decoded(m->assignment); free(m->assignment); }
                     m->assignment = (Assignment *)calloc(1, sizeof(Assignment));
-                    Assignment_unmarshal(m->assignment, field.bytes_value.data, field.bytes_value.len);
+                    if (!Assignment_unmarshal_checked(m->assignment, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { OpenShareGroupResponse_clear_decoded(m); return false; }
+    if (!m->session_id) m->session_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void OpenShareGroupResponse_unmarshal(OpenShareGroupResponse *m, const uint8_t *data, size_t len) {
+    (void)OpenShareGroupResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void OpenShareGroupResponse_clear_decoded(OpenShareGroupResponse *m) {
+    if (!m) return;
+    free(m->session_id);
+    if (m->assignment) { Assignment_clear_decoded(m->assignment); free(m->assignment); }
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void SharePollRequest_init(SharePollRequest *m) {
@@ -4477,34 +5651,46 @@ static inline KafkaPbBytes SharePollRequest_marshal(const SharePollRequest *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void SharePollRequest_unmarshal(SharePollRequest *m, const uint8_t *data, size_t len) {
+static inline bool SharePollRequest_unmarshal_checked(SharePollRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->session_id = "";
+    m->session_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->session_id);
                     m->session_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->max_records = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->max_wait_ms = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { SharePollRequest_clear_decoded(m); return false; }
+    if (!m->session_id) m->session_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void SharePollRequest_unmarshal(SharePollRequest *m, const uint8_t *data, size_t len) {
+    (void)SharePollRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void SharePollRequest_clear_decoded(SharePollRequest *m) {
+    if (!m) return;
+    free(m->session_id);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void SharePollRecord_init(SharePollRecord *m) {
@@ -4527,63 +5713,83 @@ static inline KafkaPbBytes SharePollRecord_marshal(const SharePollRecord *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void SharePollRecord_unmarshal(SharePollRecord *m, const uint8_t *data, size_t len) {
+static inline bool SharePollRecord_unmarshal_checked(SharePollRecord *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topic = "";
+    m->topic = NULL;
     m->key = KafkaPb_bytes_empty();
     m->value = KafkaPb_bytes_empty();
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topic);
                     m->topic = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->partition = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->offset = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 34: {
+                    free(m->key.data);
                     m->key = KafkaPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 5: {
+                case 42: {
+                    free(m->value.data);
                     m->value = KafkaPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 6: {
+                case 50: {
                     Header item; memset(&item, 0, sizeof(item));
-                    Header_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!Header_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->headers = (Header *)realloc(m->headers, sizeof(Header) * (m->headers_count + 1));
                     m->headers[m->headers_count++] = item;
                     break;
                 }
-                case 7: {
+                case 56: {
                     m->timestamp_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 8: {
+                case 64: {
                     m->delivery_count = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 9: {
+                case 72: {
                     m->null_key = (field.varint_value != 0);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { SharePollRecord_clear_decoded(m); return false; }
+    if (!m->topic) m->topic = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void SharePollRecord_unmarshal(SharePollRecord *m, const uint8_t *data, size_t len) {
+    (void)SharePollRecord_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void SharePollRecord_clear_decoded(SharePollRecord *m) {
+    if (!m) return;
+    free(m->topic);
+    free(m->key.data);
+    free(m->value.data);
+    for (size_t i = 0; i < m->headers_count; i++) {
+        Header_clear_decoded(&m->headers[i]);
+    }
+    free(m->headers);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void SharePollResponse_init(SharePollResponse *m) {
@@ -4598,32 +5804,45 @@ static inline KafkaPbBytes SharePollResponse_marshal(const SharePollResponse *m)
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void SharePollResponse_unmarshal(SharePollResponse *m, const uint8_t *data, size_t len) {
+static inline bool SharePollResponse_unmarshal_checked(SharePollResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     SharePollRecord item; memset(&item, 0, sizeof(item));
-                    SharePollRecord_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!SharePollRecord_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->records = (SharePollRecord *)realloc(m->records, sizeof(SharePollRecord) * (m->records_count + 1));
                     m->records[m->records_count++] = item;
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { SharePollResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void SharePollResponse_unmarshal(SharePollResponse *m, const uint8_t *data, size_t len) {
+    (void)SharePollResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void SharePollResponse_clear_decoded(SharePollResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->records_count; i++) {
+        SharePollRecord_clear_decoded(&m->records[i]);
+    }
+    free(m->records);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ShareAckEntry_init(ShareAckEntry *m) {
@@ -4641,38 +5860,50 @@ static inline KafkaPbBytes ShareAckEntry_marshal(const ShareAckEntry *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ShareAckEntry_unmarshal(ShareAckEntry *m, const uint8_t *data, size_t len) {
+static inline bool ShareAckEntry_unmarshal_checked(ShareAckEntry *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topic = "";
+    m->topic = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topic);
                     m->topic = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->partition = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->offset = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->ack_type = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ShareAckEntry_clear_decoded(m); return false; }
+    if (!m->topic) m->topic = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void ShareAckEntry_unmarshal(ShareAckEntry *m, const uint8_t *data, size_t len) {
+    (void)ShareAckEntry_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ShareAckEntry_clear_decoded(ShareAckEntry *m) {
+    if (!m) return;
+    free(m->topic);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ShareAckRequest_init(ShareAckRequest *m) {
@@ -4688,33 +5919,49 @@ static inline KafkaPbBytes ShareAckRequest_marshal(const ShareAckRequest *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ShareAckRequest_unmarshal(ShareAckRequest *m, const uint8_t *data, size_t len) {
+static inline bool ShareAckRequest_unmarshal_checked(ShareAckRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->session_id = "";
+    m->session_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->session_id);
                     m->session_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
                     ShareAckEntry item; memset(&item, 0, sizeof(item));
-                    ShareAckEntry_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!ShareAckEntry_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->entries = (ShareAckEntry *)realloc(m->entries, sizeof(ShareAckEntry) * (m->entries_count + 1));
                     m->entries[m->entries_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ShareAckRequest_clear_decoded(m); return false; }
+    if (!m->session_id) m->session_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void ShareAckRequest_unmarshal(ShareAckRequest *m, const uint8_t *data, size_t len) {
+    (void)ShareAckRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ShareAckRequest_clear_decoded(ShareAckRequest *m) {
+    if (!m) return;
+    free(m->session_id);
+    for (size_t i = 0; i < m->entries_count; i++) {
+        ShareAckEntry_clear_decoded(&m->entries[i]);
+    }
+    free(m->entries);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ShareAckResponse_init(ShareAckResponse *m) {
@@ -4728,25 +5975,34 @@ static inline KafkaPbBytes ShareAckResponse_marshal(const ShareAckResponse *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ShareAckResponse_unmarshal(ShareAckResponse *m, const uint8_t *data, size_t len) {
+static inline bool ShareAckResponse_unmarshal_checked(ShareAckResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ShareAckResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ShareAckResponse_unmarshal(ShareAckResponse *m, const uint8_t *data, size_t len) {
+    (void)ShareAckResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ShareAckResponse_clear_decoded(ShareAckResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void CloseShareGroupRequest_init(CloseShareGroupRequest *m) {
@@ -4761,26 +6017,38 @@ static inline KafkaPbBytes CloseShareGroupRequest_marshal(const CloseShareGroupR
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void CloseShareGroupRequest_unmarshal(CloseShareGroupRequest *m, const uint8_t *data, size_t len) {
+static inline bool CloseShareGroupRequest_unmarshal_checked(CloseShareGroupRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->session_id = "";
+    m->session_id = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->session_id);
                     m->session_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { CloseShareGroupRequest_clear_decoded(m); return false; }
+    if (!m->session_id) m->session_id = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void CloseShareGroupRequest_unmarshal(CloseShareGroupRequest *m, const uint8_t *data, size_t len) {
+    (void)CloseShareGroupRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void CloseShareGroupRequest_clear_decoded(CloseShareGroupRequest *m) {
+    if (!m) return;
+    free(m->session_id);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void CloseShareGroupResponse_init(CloseShareGroupResponse *m) {
@@ -4794,25 +6062,34 @@ static inline KafkaPbBytes CloseShareGroupResponse_marshal(const CloseShareGroup
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void CloseShareGroupResponse_unmarshal(CloseShareGroupResponse *m, const uint8_t *data, size_t len) {
+static inline bool CloseShareGroupResponse_unmarshal_checked(CloseShareGroupResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { CloseShareGroupResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void CloseShareGroupResponse_unmarshal(CloseShareGroupResponse *m, const uint8_t *data, size_t len) {
+    (void)CloseShareGroupResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void CloseShareGroupResponse_clear_decoded(CloseShareGroupResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ShareGroupMember_init(ShareGroupMember *m) {
@@ -4835,53 +6112,79 @@ static inline KafkaPbBytes ShareGroupMember_marshal(const ShareGroupMember *m) {
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ShareGroupMember_unmarshal(ShareGroupMember *m, const uint8_t *data, size_t len) {
+static inline bool ShareGroupMember_unmarshal_checked(ShareGroupMember *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->member_id = "";
-    m->client_id = "";
-    m->client_host = "";
+    m->member_id = NULL;
+    m->client_id = NULL;
+    m->client_host = NULL;
     m->subscribed_topics = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->member_id);
                     m->member_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->member_epoch = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->client_id);
                     m->client_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 4: {
+                case 34: {
+                    free(m->client_host);
                     m->client_host = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 5: {
+                case 42: {
                     m->subscribed_topics = (char * *)realloc(m->subscribed_topics, sizeof(char *) * (m->subscribed_topics_count + 1));
                     m->subscribed_topics[m->subscribed_topics_count++] = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 6: {
+                case 50: {
                     TopicPartition item; memset(&item, 0, sizeof(item));
-                    TopicPartition_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!TopicPartition_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->assignment = (TopicPartition *)realloc(m->assignment, sizeof(TopicPartition) * (m->assignment_count + 1));
                     m->assignment[m->assignment_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ShareGroupMember_clear_decoded(m); return false; }
+    if (!m->member_id) m->member_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->client_id) m->client_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->client_host) m->client_host = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void ShareGroupMember_unmarshal(ShareGroupMember *m, const uint8_t *data, size_t len) {
+    (void)ShareGroupMember_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ShareGroupMember_clear_decoded(ShareGroupMember *m) {
+    if (!m) return;
+    free(m->member_id);
+    free(m->client_id);
+    free(m->client_host);
+    for (size_t i = 0; i < m->subscribed_topics_count; i++) {
+        free(m->subscribed_topics[i]);
+    }
+    free(m->subscribed_topics);
+    for (size_t i = 0; i < m->assignment_count; i++) {
+        TopicPartition_clear_decoded(&m->assignment[i]);
+    }
+    free(m->assignment);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ShareGroupDescription_init(ShareGroupDescription *m) {
@@ -4902,50 +6205,69 @@ static inline KafkaPbBytes ShareGroupDescription_marshal(const ShareGroupDescrip
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void ShareGroupDescription_unmarshal(ShareGroupDescription *m, const uint8_t *data, size_t len) {
+static inline bool ShareGroupDescription_unmarshal_checked(ShareGroupDescription *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->group_id = "";
-    m->state = "";
+    m->group_id = NULL;
+    m->state = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->group_id);
                     m->group_id = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->state);
                     m->state = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 4: {
+                case 32: {
                     m->group_epoch = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 5: {
+                case 40: {
                     m->assignment_epoch = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 6: {
+                case 50: {
                     ShareGroupMember item; memset(&item, 0, sizeof(item));
-                    ShareGroupMember_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!ShareGroupMember_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->members = (ShareGroupMember *)realloc(m->members, sizeof(ShareGroupMember) * (m->members_count + 1));
                     m->members[m->members_count++] = item;
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { ShareGroupDescription_clear_decoded(m); return false; }
+    if (!m->group_id) m->group_id = KafkaPb_strdup_bytes(NULL, 0);
+    if (!m->state) m->state = KafkaPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void ShareGroupDescription_unmarshal(ShareGroupDescription *m, const uint8_t *data, size_t len) {
+    (void)ShareGroupDescription_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ShareGroupDescription_clear_decoded(ShareGroupDescription *m) {
+    if (!m) return;
+    free(m->group_id);
+    free(m->state);
+    for (size_t i = 0; i < m->members_count; i++) {
+        ShareGroupMember_clear_decoded(&m->members[i]);
+    }
+    free(m->members);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DescribeShareGroupsRequest_init(DescribeShareGroupsRequest *m) {
@@ -4960,27 +6282,40 @@ static inline KafkaPbBytes DescribeShareGroupsRequest_marshal(const DescribeShar
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DescribeShareGroupsRequest_unmarshal(DescribeShareGroupsRequest *m, const uint8_t *data, size_t len) {
+static inline bool DescribeShareGroupsRequest_unmarshal_checked(DescribeShareGroupsRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->group_ids = NULL;
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     m->group_ids = (char * *)realloc(m->group_ids, sizeof(char *) * (m->group_ids_count + 1));
                     m->group_ids[m->group_ids_count++] = KafkaPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DescribeShareGroupsRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DescribeShareGroupsRequest_unmarshal(DescribeShareGroupsRequest *m, const uint8_t *data, size_t len) {
+    (void)DescribeShareGroupsRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DescribeShareGroupsRequest_clear_decoded(DescribeShareGroupsRequest *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->group_ids_count; i++) {
+        free(m->group_ids[i]);
+    }
+    free(m->group_ids);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void DescribeShareGroupsResponse_init(DescribeShareGroupsResponse *m) {
@@ -4995,32 +6330,45 @@ static inline KafkaPbBytes DescribeShareGroupsResponse_marshal(const DescribeSha
     return KafkaPb_writer_to_bytes(&w);
 }
 
-static inline void DescribeShareGroupsResponse_unmarshal(DescribeShareGroupsResponse *m, const uint8_t *data, size_t len) {
+static inline bool DescribeShareGroupsResponse_unmarshal_checked(DescribeShareGroupsResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    KafkaPbWriter unknown; KafkaPb_writer_init(&unknown);
     KafkaPbReader r; KafkaPb_reader_init(&r, data, len);
     KafkaPbField field;
     while (KafkaPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     ShareGroupDescription item; memset(&item, 0, sizeof(item));
-                    ShareGroupDescription_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!ShareGroupDescription_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->groups = (ShareGroupDescription *)realloc(m->groups, sizeof(ShareGroupDescription) * (m->groups_count + 1));
                     m->groups[m->groups_count++] = item;
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->error_code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                KafkaPbBytes raw = KafkaPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: KafkaPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = KafkaPb_writer_to_bytes(&unknown);
+    if (r.failed) { DescribeShareGroupsResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void DescribeShareGroupsResponse_unmarshal(DescribeShareGroupsResponse *m, const uint8_t *data, size_t len) {
+    (void)DescribeShareGroupsResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void DescribeShareGroupsResponse_clear_decoded(DescribeShareGroupsResponse *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->groups_count; i++) {
+        ShareGroupDescription_clear_decoded(&m->groups[i]);
+    }
+    free(m->groups);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 #endif /* GRPCDC_KAFKA_MESSAGES_H */

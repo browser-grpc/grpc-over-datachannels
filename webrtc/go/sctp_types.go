@@ -1,25 +1,8 @@
 package dcwebrtc
 
-// Shared SCTP-adjacent types: the seam's options/events/
-// stats (endpoint.go) and the CRC32C checksum. The SCTP
+// Shared SCTP-adjacent types: the seam's options/events and the CRC32C checksum. The SCTP
 // implementation itself is the Rust core
 // (crates/dc-sctp-ffi) behind sctpAssoc; see assoc_ffi.go.
-
-// AssociationStats holds counters for one association,
-// exposed for packet-loss instrumentation. Retransmits
-// increments on every retransmitted DATA chunk (fast
-// retransmit and timeout alike), FastRetransmits only on
-// gap-triggered fast retransmit, DupChunks on every DATA
-// chunk whose TSN had already been seen.
-type AssociationStats struct {
-	PacketsSent     int64
-	PacketsReceived int64
-	ChunksSent      int64
-	ChunksReceived  int64
-	Retransmits     int64
-	FastRetransmits int64
-	DupChunks       int64
-}
 
 // SendOptions controls reliability of one message (PR-SCTP).
 type SendOptions struct {

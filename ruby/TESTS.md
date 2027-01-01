@@ -52,8 +52,10 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`echo_server_stdio.rb`](examples/echo_server_stdio.rb) — Echo: all four call shapes
 - [`echo_service.rb`](examples/echo_service.rb) — Echo: all four call shapes
 - [`eventbus_demo.rb`](examples/eventbus_demo.rb) — Event bus end-to-end
+- [`grpc_dc_support.rb`](examples/grpc_dc_support.rb) — Generated suite/example
 - [`empty_grpc_dc.rb`](examples/interop/empty_grpc_dc.rb) — Generated suite/example
 - [`empty_pb.rb`](examples/interop/empty_pb.rb) — Generated suite/example
+- [`grpc_dc_support.rb`](examples/interop/grpc_dc_support.rb) — Generated suite/example
 - [`messages_grpc_dc.rb`](examples/interop/messages_grpc_dc.rb) — Generated suite/example
 - [`messages_pb.rb`](examples/interop/messages_pb.rb) — Generated suite/example
 - [`orca_grpc_dc.rb`](examples/interop/orca_grpc_dc.rb) — Generated suite/example
@@ -70,7 +72,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

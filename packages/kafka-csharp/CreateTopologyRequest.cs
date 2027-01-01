@@ -15,23 +15,21 @@ public sealed class CreateTopologyRequest : IMarshaler, IUnmarshaler {
     public byte[] MarshalDc() {
         var w = new Kafka_streamsPb.Writer();
         if (Topology != null) w.BytesField(1, Topology.MarshalDc());
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Topology = null;
-        var r = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = Kafka_streamsPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Topology = new Topology();
                     Topology.UnmarshalDc(field.BytesValue);
                     break;
                 }
-                default: UnknownFields = Kafka_streamsPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

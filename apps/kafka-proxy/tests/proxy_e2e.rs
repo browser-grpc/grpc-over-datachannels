@@ -11,14 +11,12 @@
 //! (scripts/run-e2e.sh) starts both brokers, checks their
 //! ports, and sets the variable per leg.
 
-use bytes::Bytes;
 use futures_util::StreamExt;
-use grpc_dc::{Channel, DcTransport, Status};
+use grpc_dc::{Channel, DcTransport};
 use kafka_native::pb;
 use kafka_service::stub::KafkaClient;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn broker_or_skip() -> Option<String> {
     match std::env::var("KAFKA_E2E_BROKER") {
@@ -36,44 +34,6 @@ impl Drop for ProxyChild {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
-    }
-}
-
-/// Length-prefixed TCP transport, client side (mirrors the
-/// proxy's TcpDc; also the generated SidecarTransport
-/// framing in every other language).
-struct TcpDc {
-    tx: tokio::sync::Mutex<tokio::net::tcp::OwnedWriteHalf>,
-    rx: tokio::sync::Mutex<tokio::net::tcp::OwnedReadHalf>,
-}
-
-#[grpc_dc::async_trait]
-impl DcTransport for TcpDc {
-    async fn send(&self, msg: Bytes) -> Result<(), Status> {
-        let mut tx = self.tx.lock().await;
-        tx.write_u32(msg.len() as u32)
-            .await
-            .map_err(|e| Status::unavailable(format!("tcp write: {e}")))?;
-        tx.write_all(&msg)
-            .await
-            .map_err(|e| Status::unavailable(format!("tcp write: {e}")))?;
-        tx.flush()
-            .await
-            .map_err(|e| Status::unavailable(format!("tcp write: {e}")))?;
-        Ok(())
-    }
-
-    async fn next(&self) -> Option<Result<Bytes, Status>> {
-        let mut rx = self.rx.lock().await;
-        let len = match rx.read_u32().await {
-            Ok(n) => n as usize,
-            Err(_) => return None,
-        };
-        let mut buf = vec![0u8; len];
-        match rx.read_exact(&mut buf).await {
-            Ok(_) => Some(Ok(Bytes::from(buf))),
-            Err(e) => Some(Err(Status::unavailable(format!("tcp read: {e}")))),
-        }
     }
 }
 
@@ -110,10 +70,7 @@ async fn connect_client(port: u16) -> KafkaClient {
         .await
         .expect("connect to proxy");
     let (rx, tx) = stream.into_split();
-    let transport: Arc<dyn DcTransport> = Arc::new(TcpDc {
-        tx: tokio::sync::Mutex::new(tx),
-        rx: tokio::sync::Mutex::new(rx),
-    });
+    let transport: Arc<dyn DcTransport> = Arc::new(grpc_dc::StreamDc::new(rx, tx));
     KafkaClient::new(Channel::new(transport))
 }
 

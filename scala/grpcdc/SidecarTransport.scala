@@ -23,6 +23,7 @@ class SidecarTransport(private val socket: Socket) extends Transport {
     if (closed) {
       throw new EOFException("transport closed")
     }
+    if (data.length > Codec.MAX_DATA_PAYLOAD + Codec.HEADER_LEN) throw new EOFException("IPC frame too large")
     val header = Array[Byte](
       (data.length >>> 24).toByte,
       (data.length >>> 16).toByte,
@@ -38,6 +39,10 @@ class SidecarTransport(private val socket: Socket) extends Transport {
 
   def recv(): Array[Byte] = {
     val length = input.readInt()
+    if (length < 0 || length > Codec.MAX_DATA_PAYLOAD + Codec.HEADER_LEN) {
+        close()
+        throw new EOFException("IPC frame too large")
+    }
     val payload = new Array[Byte](length)
     input.readFully(payload)
     payload

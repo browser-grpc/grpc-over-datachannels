@@ -24,10 +24,6 @@ async function runBrowser(name) {
     process.stderr.write(`[${name} harness] ${chunk}`);
   });
   const exited = new Promise((resolve) => proc.on("close", resolve));
-    // Playwright's Firefox answers no mDNS queries for its obfuscated
-  // .local candidates and will not initiate checks to same-IP pairs,
-  // so legs where our stack must reach it need raw IP candidates.
-  // Chromium needs no equivalent (it answers mDNS queries itself).
   const browser = await launchBrowser(name, { extraArgs: ["--disable-features=WebRtcHideLocalIpsWithMdns"] });
   try {
     const page = await newPage(browser, name);

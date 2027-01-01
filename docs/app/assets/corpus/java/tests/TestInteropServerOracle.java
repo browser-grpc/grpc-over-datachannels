@@ -1,15 +1,9 @@
 package tests;
 
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.InputStreamReader;
-import java.net.ServerSocket;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Interop oracle, Direction B: the OFFICIAL interop clients
@@ -28,8 +22,6 @@ import java.util.concurrent.TimeUnit;
  */
 public final class TestInteropServerOracle {
     private TestInteropServerOracle() {}
-
-    private static final Path ROOT = Path.of("..").toAbsolutePath().normalize();
 
     private static final List<String> CASES = List.of(
             "empty_unary",
@@ -64,97 +56,31 @@ public final class TestInteropServerOracle {
         }
     }
 
-    private static String javaClasspath() throws Exception {
-        Path target = ROOT.resolve("oracle/java/target");
-        Path cpFile = target.resolve("cp.txt");
-        if (!Files.exists(cpFile) || !Files.isDirectory(target.resolve("classes"))) {
-            return null;
-        }
-        return target.resolve("classes") + File.pathSeparator + Files.readString(cpFile).strip();
-    }
-
-    private static int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
-
-    private static boolean waitReady(Process proc, String needle) throws Exception {
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(proc.getErrorStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (line.contains(needle)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static String runClient(List<String> argv, long timeoutSeconds) throws Exception {
-        Process proc = new ProcessBuilder(argv).redirectErrorStream(true).start();
-        StringBuilder out = new StringBuilder();
-        Thread drain = new Thread(() -> {
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    out.append(line).append('\n');
-                }
-            } catch (Exception ignored) {
-                // process gone
-            }
-        });
-        drain.setDaemon(true);
-        drain.start();
-        if (!proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-            proc.destroyForcibly();
-            throw new AssertionError("client timed out: " + argv);
-        }
-        drain.join(5000);
-        check(proc.exitValue() == 0,
-                "client exit " + proc.exitValue() + ": " + argv + "\n" + out);
-        return out.toString();
-    }
-
     public static void main(String[] args) throws Exception {
-        String cp = javaClasspath();
+        String cp = OracleProcess.classpath();
         if (cp == null) {
             System.out.println("TestInteropServerOracle SKIP (oracle not built)");
             return;
         }
-        Path serverMain = ROOT.resolve("java/build/grpc/testing/InteropServerStdio.class");
+        Path serverMain = OracleProcess.ROOT.resolve("java/build/grpc/testing/InteropServerStdio.class");
         if (!Files.exists(serverMain)) {
             System.out.println("TestInteropServerOracle SKIP (java server not built)");
             return;
         }
-        int port = freePort();
-        String serverCmd = "java -cp " + ROOT.resolve("java/build")
-                + " grpc.testing.InteropServerStdio";
-        Process bridge = new ProcessBuilder("node",
-                ROOT.resolve("oracle/bridge.mjs").toString(), "http2-to-dc",
-                "--port", Integer.toString(port),
-                "--target-cmd", serverCmd)
-                .redirectErrorStream(false)
-                .start();
-        try {
-            if (!waitReady(bridge, "listening")) {
-                System.out.println("TestInteropServerOracle SKIP (bridge did not start)");
-                return;
-            }
+        int port = OracleProcess.freePort();
+        try (var bridge = OracleProcess.listener("grpc.testing.InteropServerStdio", port)) {
             List<String> javaCases = new ArrayList<>(CASES);
             javaCases.addAll(JAVA_ONLY_CASES);
             for (String testCase : javaCases) {
-                String out = runClient(List.of(
-                        "java", "-cp", cp, "io.grpc.testing.integration.TestServiceClient",
+                String out = OracleProcess.runClient(List.of(
+                        OracleProcess.JAVA, "-cp", cp, "io.grpc.testing.integration.TestServiceClient",
                         "--server_host=127.0.0.1", "--server_port=" + port,
                         "--test_case=" + testCase, "--use_tls=false"), 120);
                 check(out.contains("Test completed."),
                         "java case " + testCase + ": unexpected output: " + out);
                 System.out.println("interop B case ok: " + testCase + " (java client)");
             }
-            Path goClient = ROOT.resolve("oracle/go-interop/interop-client");
+            Path goClient = OracleProcess.ROOT.resolve("oracle/go-interop/interop-client");
             if (!Files.exists(goClient)) {
                 System.out.println("TestInteropServerOracle GO SKIP (go client not built)");
             } else {
@@ -170,16 +96,16 @@ public final class TestInteropServerOracle {
                         argv.add("-service_config_json");
                         argv.add("{ \"loadBalancingConfig\": [{ \"test_backend_metrics_load_balancer\": {} }]}");
                     }
-                    runClient(argv, 120);
+                    OracleProcess.runClient(argv, 120);
                     System.out.println("interop B case ok: " + testCase + " (go client)");
                 }
             }
-            Path dartClient = ROOT.resolve("oracle/dart-interop/interop-client");
+            Path dartClient = OracleProcess.ROOT.resolve("oracle/dart-interop/interop-client");
             if (!Files.exists(dartClient)) {
                 System.out.println("TestInteropServerOracle DART SKIP (dart client not built)");
             } else {
                 for (String testCase : CASES) {
-                    String out = runClient(List.of(
+                    String out = OracleProcess.runClient(List.of(
                             dartClient.toString(),
                             "-server_host", "127.0.0.1",
                             "-server_port", Integer.toString(port),
@@ -189,9 +115,6 @@ public final class TestInteropServerOracle {
                     System.out.println("interop B case ok: " + testCase + " (dart client)");
                 }
             }
-        } finally {
-            bridge.destroyForcibly();
-            bridge.waitFor(5, TimeUnit.SECONDS);
         }
         System.out.println("TestInteropServerOracle OK");
     }

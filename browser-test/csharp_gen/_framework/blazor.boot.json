@@ -1,7 +1,7 @@
 {
   "mainAssemblyName": "EchoWorker",
   "resources": {
-    "hash": "sha256-m+4sm/8Gg+ahNXYYMeSvvhP3sHjZlFbot0XRiK8+z/M=",
+    "hash": "sha256-xCDwS+JtPvKjREKH32BK0tV+VLhxAUCePozqfnxxHbE=",
     "jsModuleNative": {
       "dotnet.native.8.0.32.b22bn5z227.js": "sha256-6mDkQm8wcqsePLieS1uDjmZJGTlxyzuaoKrjt7Rlztk="
     },
@@ -180,9 +180,9 @@
       "mscorlib.wasm": "sha256-un4YA5qqF9HmHMNphGAXMjQCJfVb0k3R8vD0ccdBwEQ=",
       "netstandard.wasm": "sha256-yfAmxUdOJ0qgdfHOJc5H5731qRKA0c3eFiBU4KL95gs=",
       "System.Private.CoreLib.wasm": "sha256-bWfZ5EmfuZnf9w8/np7DP09ELLpr36H0S0olXpFRteI=",
-      "EchoExamples.wasm": "sha256-QDJAIivVSeknh9by/8izgPg0KyIxTGm8DBfUNST1l40=",
-      "Grpcdc.wasm": "sha256-RM7/37Ev+w8WTvrd4zxI+Mg4RcI67TG0bZu49u/20BE=",
-      "EchoWorker.wasm": "sha256-rPZ4jhrub3viL5xyGnvS5duW/YGHEH8jATAdpobVteI="
+      "EchoExamples.wasm": "sha256-seysCm2o6hrFtD/9kV8j4Tp5T4O7cqbySOkzbjdejmE=",
+      "Grpcdc.wasm": "sha256-hopTl+mJTvnxpAjRvPZN0xoVLikHLVm7WeJx90Khrys=",
+      "EchoWorker.wasm": "sha256-2Znw9yqVlMfI/xabDTAMpduZzsd/cm5xnNgnuRliSQ0="
     }
   },
   "cacheBootResources": true,

@@ -1,6 +1,6 @@
 package shapes
 
-object StructDriver {
+object StructChecks {
   def buildOuter(): Outer = {
     val m = new Outer()
     val i0 = new Inner(); i0.v = "x"; i0.n = -3
@@ -39,18 +39,39 @@ object StructDriver {
 
   def hex(b: Array[Byte]): String = b.map(x => "%02x".format(x & 0xFF)).mkString
 
-  def main(args: Array[String]): Unit = {
+  def checkProtobuf(cases: String)(decode: Array[Byte] => Array[Byte]): Unit = {
+    for (line <- cases.linesIterator if line.nonEmpty) {
+      val test = line.split(" ")
+      val input = test(0).grouped(2).map(Integer.parseInt(_, 16).toByte).toArray
+      val result = try { hex(decode(input)) } catch {
+        case _: IllegalArgumentException if test(1) == "-" => "-"
+      }
+      require(result == test(1), s"protobuf mismatch for ${input.length} bytes")
+    }
+  }
+
+  def run(args: Array[String]): Unit = {
+    checkProtobuf(args(2)) { bytes =>
+      val m = new Inner()
+      m.unmarshalDc(bytes)
+      m.marshalDc()
+    }
+    checkProtobuf(args(3)) { bytes =>
+      val m = new WireSample()
+      m.unmarshalDc(bytes)
+      m.marshalDc()
+    }
     val goldenHex = args(0)
     val golden = goldenHex.grouped(2).map(Integer.parseInt(_, 16).toByte).toArray
     val got = OuterStruct.marshal(buildOuter())
     if (!got.sameElements(golden)) {
       println("MARSHAL_MISMATCH\n got " + hex(got) + "\nwant " + goldenHex)
-      sys.exit(1)
+      throw new AssertionError("struct mismatch")
     }
     val back = OuterStruct.unmarshal(golden)
     if (!OuterStruct.marshal(back).sameElements(golden)) {
       println("ROUNDTRIP_MISMATCH")
-      sys.exit(1)
+      throw new AssertionError("struct mismatch")
     }
     println("DECODE_OK")
     // Proto2 shape (msgs2.proto / golden2).
@@ -59,7 +80,7 @@ object StructDriver {
     val got2 = P2Struct.marshal(buildP2())
     if (!got2.sameElements(golden2)) {
       println("P2_MARSHAL_MISMATCH\n got " + hex(got2) + "\nwant " + golden2Hex)
-      sys.exit(1)
+      throw new AssertionError("struct mismatch")
     }
     // Decode into a zero-value message: P2Struct.unmarshal applies
     // proto2 defaults for absent fields, so restore zero values for
@@ -76,7 +97,7 @@ object StructDriver {
     if ((presence & (1 << 5)) == 0) back2.nums = List.empty
     if (!P2Struct.marshal(back2).sameElements(golden2)) {
       println("P2_ROUNDTRIP_MISMATCH")
-      sys.exit(1)
+      throw new AssertionError("struct mismatch")
     }
     println("P2_DECODE_OK")
   }

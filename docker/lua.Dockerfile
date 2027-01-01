@@ -7,7 +7,7 @@
 #   docker run --rm grpc-dc-lua
 FROM debian:bookworm-slim
 WORKDIR /src
-RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs git && rm -rf /var/lib/apt/lists/*
 RUN apt-get update && apt-get install -y build-essential curl ca-certificates libreadline-dev && (curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 https://www.lua.org/ftp/lua-5.4.8.tar.gz -o /tmp/lua.tar.gz && tar -xzf /tmp/lua.tar.gz -C /tmp && make -C /tmp/lua-5.4.8 linux && cp /tmp/lua-5.4.8/src/lua /usr/local/bin/lua || apt-get install -y --no-install-recommends lua5.4)
 COPY lua ./lua
 COPY fixtures ./fixtures
@@ -16,4 +16,4 @@ COPY webapp/testdata ./webapp/testdata
 COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
-CMD ["sh", "-c", "lua lua/tests/main.lua TestCodec && lua lua/tests/main.lua TestClientInterceptors && lua lua/tests/main.lua TestEcho && lua lua/tests/main.lua TestBdd && lua lua/tests/main.lua TestCoro && lua lua/tests/main.lua TestBddSchemas && lua lua/tests/main.lua TestPbMessages"]
+CMD ["sh", "-c", "lua lua/tests/main.lua TestCodec && lua lua/tests/main.lua TestClientInterceptors && lua lua/tests/main.lua TestStructCodec && lua lua/tests/main.lua TestEcho && lua lua/tests/main.lua TestBdd && lua lua/tests/main.lua TestCoro && lua lua/tests/main.lua TestDeadline && lua lua/tests/main.lua TestTracing && lua lua/tests/main.lua TestEventBus && lua lua/tests/main.lua TestBddSchemas && lua lua/tests/main.lua TestPbMessages"]

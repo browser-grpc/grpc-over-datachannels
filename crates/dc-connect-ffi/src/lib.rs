@@ -2,12 +2,29 @@
 //! Same buffer convention as dc-sctp-ffi: >=0 written,
 //! -1 null, -2 too small, -100 panic (contained).
 
+#[cfg(feature = "wasm-coverage")]
+#[no_mangle]
+pub extern "C" fn dc_control_activity() -> u32 {
+    dc_connect_core::control_probe::activity()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod dispatch;
+mod scatter;
+mod session;
+pub use session::*;
+pub use scatter::{dc_scatter_free, dc_scatter_new, dc_scatter_step, ScatterHandle};
+
+use dc_connect_core as dc_connect;
 use dc_connect::envelope::HeadersPayload;
+use dc_connect::mux::Pending;
+use std::borrow::Cow;
 use dc_connect::{EndStream, Envelope, Mux, MuxEvent};
 use std::ffi::{c_char, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 
+#[allow(non_camel_case_types)] // Matches the opaque struct tag in dc_connect.h.
 pub struct dc_connect_mux {
     mux: Mux,
 }
@@ -23,6 +40,31 @@ fn write_out(bytes: &[u8], out: *mut u8, cap: usize) -> i64 {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
     }
     bytes.len() as i64
+}
+
+// SAFETY: the caller supplies disjoint, live input and output buffers. Do
+// the range checks before copying either part so a retry sees no changes.
+unsafe fn write_frame(head: &[u8], payload: *const u8, len: usize, out: *mut u8, cap: usize) -> i64 {
+    if out.is_null() || (payload.is_null() && len != 0) || len > u32::MAX as usize {
+        return -1;
+    }
+    let Some(total) = head.len().checked_add(len) else { return -1 };
+    if total > cap { return -2; }
+    std::ptr::copy_nonoverlapping(head.as_ptr(), out, head.len());
+    if len != 0 {
+        std::ptr::copy_nonoverlapping(payload, out.add(head.len()), len);
+    }
+    total as i64
+}
+
+// A codec or buffer failure must leave the operation retryable. Never
+// clone the mux: one frame changes at most one stream and the recent list.
+fn write_pending<T>(pending: Pending<'_, T>, write: impl FnOnce(&T) -> i64) -> i64 {
+    let n = write(pending.value());
+    if n >= 0 {
+        pending.commit();
+    }
+    n
 }
 
 fn guard<F: FnOnce() -> i64>(f: F) -> i64 {
@@ -49,8 +91,10 @@ pub extern "C" fn dc_connect_mux_new(client_side: u8) -> *mut dc_connect_mux {
     Box::into_raw(boxed)
 }
 
+/// # Safety
+/// The mux is null or a live owned handle with no outstanding borrows.
 #[no_mangle]
-pub extern "C" fn dc_connect_mux_free(h: *mut dc_connect_mux) {
+pub unsafe extern "C" fn dc_connect_mux_free(h: *mut dc_connect_mux) {
     if !h.is_null() {
         unsafe {
             drop(Box::from_raw(h));
@@ -58,8 +102,12 @@ pub extern "C" fn dc_connect_mux_free(h: *mut dc_connect_mux) {
     }
 }
 
+/// # Safety
+/// The caller exclusively borrows the live mux for this call.
+/// C strings are terminated. Buffers are valid for the stated lengths,
+/// with no overlap between inputs and writable outputs. See dc_connect.h.
 #[no_mangle]
-pub extern "C" fn dc_connect_mux_open_stream(
+pub unsafe extern "C" fn dc_connect_mux_open_stream(
     h: *mut dc_connect_mux,
     headers_json: *const c_char,
     out_stream: *mut u32,
@@ -93,20 +141,23 @@ pub extern "C" fn dc_connect_mux_open_stream(
                 }
             }
         }
-        match mux.open_stream(&headers) {
-            Ok((id, frame)) => {
-                if !out_stream.is_null() {
-                    unsafe { *out_stream = id };
-                }
-                write_out(&frame, out, cap)
+        let Ok(pending) = mux.prepare_open_stream(&headers) else { return -100 };
+        write_pending(pending, |(id, frame)| {
+            let n = write_out(frame, out, cap);
+            if n >= 0 && !out_stream.is_null() {
+                unsafe { *out_stream = *id };
             }
-            Err(_) => -100,
-        }
+            n
+        })
     })
 }
 
+/// # Safety
+/// The caller exclusively borrows the live mux for this call.
+/// C strings are terminated. Buffers are valid for the stated lengths,
+/// with no overlap between inputs and writable outputs. See dc_connect.h.
 #[no_mangle]
-pub extern "C" fn dc_connect_mux_data(
+pub unsafe extern "C" fn dc_connect_mux_data(
     h: *mut dc_connect_mux,
     stream: u32,
     payload: *const u8,
@@ -115,21 +166,17 @@ pub extern "C" fn dc_connect_mux_data(
     cap: usize,
 ) -> i64 {
     guard(|| {
-        let Some(mux) = (unsafe { handle(h) }) else { return -1 };
-        if payload.is_null() && len > 0 {
-            return -1;
-        }
-        let bytes: &[u8] = if len == 0 {
-            &[]
-        } else {
-            unsafe { slice::from_raw_parts(payload, len) }
-        };
-        write_out(&mux.data_frame(stream, bytes.to_vec(), false), out, cap)
+        if h.is_null() { return -1; }
+        write_frame(&Mux::frame_header(stream, 0, len as u32), payload, len, out, cap)
     })
 }
 
+/// # Safety
+/// The caller exclusively borrows the live mux for this call.
+/// C strings are terminated. Buffers are valid for the stated lengths,
+/// with no overlap between inputs and writable outputs. See dc_connect.h.
 #[no_mangle]
-pub extern "C" fn dc_connect_mux_half_close(
+pub unsafe extern "C" fn dc_connect_mux_half_close(
     h: *mut dc_connect_mux,
     stream: u32,
     out: *mut u8,
@@ -137,15 +184,19 @@ pub extern "C" fn dc_connect_mux_half_close(
 ) -> i64 {
     guard(|| {
         let Some(mux) = (unsafe { handle(h) }) else { return -1 };
-        match mux.half_close_frame(stream) {
-            Ok(frame) => write_out(&frame, out, cap),
+        match mux.prepare_half_close_frame(stream) {
+            Ok(pending) => write_pending(pending, |frame| write_out(frame, out, cap)),
             Err(_) => -100,
         }
     })
 }
 
+/// # Safety
+/// The caller exclusively borrows the live mux for this call.
+/// C strings are terminated. Buffers are valid for the stated lengths,
+/// with no overlap between inputs and writable outputs. See dc_connect.h.
 #[no_mangle]
-pub extern "C" fn dc_connect_mux_end(
+pub unsafe extern "C" fn dc_connect_mux_end(
     h: *mut dc_connect_mux,
     stream: u32,
     end_json: *const c_char,
@@ -159,15 +210,19 @@ pub extern "C" fn dc_connect_mux_end(
             Ok(e) => e,
             Err(_) => return -1,
         };
-        match mux.end_frame(stream, &end) {
-            Ok(frame) => write_out(&frame, out, cap),
+        match mux.prepare_end_frame(stream, &end) {
+            Ok(pending) => write_pending(pending, |frame| write_out(frame, out, cap)),
             Err(_) => -100,
         }
     })
 }
 
+/// # Safety
+/// The caller exclusively borrows the live mux for this call.
+/// C strings are terminated. Buffers are valid for the stated lengths,
+/// with no overlap between inputs and writable outputs. See dc_connect.h.
 #[no_mangle]
-pub extern "C" fn dc_connect_mux_reset(
+pub unsafe extern "C" fn dc_connect_mux_reset(
     h: *mut dc_connect_mux,
     stream: u32,
     code_v: u8,
@@ -178,12 +233,47 @@ pub extern "C" fn dc_connect_mux_reset(
     guard(|| {
         let Some(mux) = (unsafe { handle(h) }) else { return -1 };
         let msg = unsafe { cstr(message) }.unwrap_or("");
-        write_out(&mux.reset_frame(stream, code_v, msg), out, cap)
+        let pending = mux.prepare_reset_frame(stream, code_v, msg);
+        write_pending(pending, |frame| write_out(frame, out, cap))
     })
 }
 
+/// Translate between a server's ordinary endpoint and the Connect wire.
+///
+/// # Safety
+/// The server mux is exclusively borrowed for the duration of this call.
+/// Input and output must be valid, non-overlapping buffers of the stated sizes.
 #[no_mangle]
-pub extern "C" fn dc_connect_mux_on_message(
+pub unsafe extern "C" fn dc_connect_mux_server_frame(
+    h: *mut dc_connect_mux,
+    mode: u8,
+    frame: *const u8,
+    len: usize,
+    out: *mut u8,
+    cap: usize,
+) -> i64 {
+    if frame.is_null() || out.is_null() || mode > 2 {
+        return -1;
+    }
+    guard(|| {
+        let Some(mux) = (unsafe { handle(h) }) else { return -1 };
+        let input = unsafe { slice::from_raw_parts(frame, len) };
+        if mode == 2 {
+            return write_out(&mux.server_rejection(input), out, cap);
+        }
+        match mux.prepare_server_frame(mode == 1, input) {
+            Ok(pending) => write_pending(pending, |bytes| write_out(bytes, out, cap)),
+            Err(_) => -3,
+        }
+    })
+}
+
+/// # Safety
+/// The caller exclusively borrows the live mux for this call.
+/// C strings are terminated. Buffers are valid for the stated lengths,
+/// with no overlap between inputs and writable outputs. See dc_connect.h.
+#[no_mangle]
+pub unsafe extern "C" fn dc_connect_mux_on_message(
     h: *mut dc_connect_mux,
     bytes: *const u8,
     len: usize,
@@ -198,49 +288,54 @@ pub extern "C" fn dc_connect_mux_on_message(
             return -1;
         }
         let input = unsafe { slice::from_raw_parts(bytes, len) };
-        let event = match mux.on_message(input) {
-            Ok(e) => e,
-            Err(_) => return -100,
-        };
-        let (stream, kind, payload): (u32, u8, Vec<u8>) = match event {
-            MuxEvent::Headers { stream, headers } => {
-                (stream, 1, headers.to_json_bytes().unwrap_or_default())
+        let Ok(pending) = mux.prepare_message(input) else { return -100 };
+        write_pending(pending, |event| {
+            let (stream, kind, payload): (&u32, u8, Cow<'_, [u8]>) = match event {
+                MuxEvent::Headers { stream, headers } => {
+                    let Ok(payload) = headers.to_json_bytes() else { return -100 };
+                    (stream, 1, Cow::Owned(payload))
+                }
+                MuxEvent::Data { stream, payload, .. } => (stream, 2, Cow::Borrowed(payload)),
+                MuxEvent::End { stream, end } => {
+                    let Ok(payload) = end.to_json_bytes() else { return -100 };
+                    (stream, 3, Cow::Owned(payload))
+                }
+                MuxEvent::Reset { stream, code, message } => {
+                    let json = serde_json::json!({
+                        "code": dc_connect::status::code_to_string(*code),
+                        "message": message,
+                    });
+                    (stream, 4, Cow::Owned(json.to_string().into_bytes()))
+                }
+                MuxEvent::UnknownStream { stream } => (stream, 5, Cow::Borrowed(&[])),
+            };
+            let n = write_out(&payload, out, cap);
+            if n >= 0 {
+                if !out_stream.is_null() {
+                    unsafe { *out_stream = *stream };
+                }
+                if !out_kind.is_null() {
+                    unsafe { *out_kind = kind };
+                }
             }
-            MuxEvent::Data { stream, payload, .. } => (stream, 2, payload),
-            MuxEvent::End { stream, end } => {
-                (stream, 3, end.to_json_bytes().unwrap_or_default())
-            }
-            MuxEvent::Reset { stream, code, message } => {
-                let json = serde_json::json!({
-                    "code": dc_connect::status::code_to_string(code),
-                    "message": message,
-                });
-                (stream, 4, json.to_string().into_bytes())
-            }
-            MuxEvent::UnknownStream { stream } => (stream, 5, Vec::new()),
-        };
-        if !out_stream.is_null() {
-            unsafe { *out_stream = stream };
-        }
-        if !out_kind.is_null() {
-            unsafe { *out_kind = kind };
-        }
-        write_out(&payload, out, cap)
+            n
+        })
     })
 }
 
+/// # Safety
+/// The caller exclusively borrows the live mux for this call.
+/// C strings are terminated. Buffers are valid for the stated lengths,
+/// with no overlap between inputs and writable outputs. See dc_connect.h.
 #[no_mangle]
-pub extern "C" fn dc_connect_mux_on_close(
+pub unsafe extern "C" fn dc_connect_mux_on_close(
     h: *mut dc_connect_mux,
     out_ids: *mut u32,
     cap_ids: usize,
 ) -> i64 {
     guard(|| {
         let Some(mux) = (unsafe { handle(h) }) else { return -1 };
-        let live = mux.on_close();
-        if live.len() > cap_ids {
-            return -2;
-        }
+        let Some(live) = mux.try_close(cap_ids) else { return -2 };
         if !out_ids.is_null() {
             unsafe {
                 std::ptr::copy_nonoverlapping(live.as_ptr(), out_ids, live.len());
@@ -250,8 +345,11 @@ pub extern "C" fn dc_connect_mux_on_close(
     })
 }
 
+/// # Safety
+/// C strings are terminated. Buffers are valid for the stated lengths,
+/// with no overlap between inputs and writable outputs. See dc_connect.h.
 #[no_mangle]
-pub extern "C" fn dc_connect_envelope_encode(
+pub unsafe extern "C" fn dc_connect_envelope_encode(
     flags: u8,
     payload: *const u8,
     len: usize,
@@ -259,20 +357,15 @@ pub extern "C" fn dc_connect_envelope_encode(
     cap: usize,
 ) -> i64 {
     guard(|| {
-        if payload.is_null() && len > 0 {
-            return -1;
-        }
-        let bytes: &[u8] = if len == 0 {
-            &[]
-        } else {
-            unsafe { slice::from_raw_parts(payload, len) }
-        };
-        write_out(&Envelope { flags, payload: bytes.to_vec() }.encode(), out, cap)
+        write_frame(&Envelope::header(flags, len as u32), payload, len, out, cap)
     })
 }
 
+/// # Safety
+/// C strings are terminated. Buffers are valid for the stated lengths,
+/// with no overlap between inputs and writable outputs. See dc_connect.h.
 #[no_mangle]
-pub extern "C" fn dc_connect_end_stream_json(
+pub unsafe extern "C" fn dc_connect_end_stream_json(
     code_v: u8,
     message: *const c_char,
     out: *mut u8,
@@ -316,8 +409,11 @@ pub extern "C" fn dc_connect_code_string(code_v: u8) -> *const c_char {
     }
 }
 
+/// # Safety
+/// C strings are terminated. Buffers are valid for the stated lengths,
+/// with no overlap between inputs and writable outputs. See dc_connect.h.
 #[no_mangle]
-pub extern "C" fn dc_connect_code_from_string(s: *const c_char) -> i32 {
+pub unsafe extern "C" fn dc_connect_code_from_string(s: *const c_char) -> i32 {
     let Some(text) = (unsafe { cstr(s) }) else { return -1 };
     dc_connect::status::code_from_string(text).map(|c| c as i32).unwrap_or(-1)
 }

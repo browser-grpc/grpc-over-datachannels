@@ -1,9 +1,9 @@
 import { main } from "./java_gen/echo.js";
-import { workerInterop } from "./worker-mailbox.mjs";
+import { workerInterop, workerRustHost } from "./worker-mailbox.mjs";
 
-onmessage = ({data}) => {
+onmessage = async ({data}) => {
   try {
-    self.rpc = workerInterop(data);
+    self.rpc = workerInterop(data, await workerRustHost(data.sdk));
     main([], result => {
       if (result instanceof Error) postMessage({type:"error", message:String(result)});
     });

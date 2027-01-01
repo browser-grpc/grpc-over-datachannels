@@ -29,8 +29,7 @@ public final class ShareGroupDescription implements grpcdc.Marshaler, grpcdc.Unm
         if (groupEpoch != 0) { pbW.tag(4, 0); pbW.varint(groupEpoch); }
         if (assignmentEpoch != 0) { pbW.tag(5, 0); pbW.varint(assignmentEpoch); }
         if (members != null) for (ShareGroupMember pbX : members) pbW.bytesField(6, pbX.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -42,32 +41,31 @@ public final class ShareGroupDescription implements grpcdc.Marshaler, grpcdc.Unm
         groupEpoch = 0;
         assignmentEpoch = 0;
         members = new java.util.ArrayList<>();
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     groupId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     errorCode = (int) pbField.varintValue;
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     state = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 4 -> {
+                case (4 << 3) | 0 -> {
                     groupEpoch = (int) pbField.varintValue;
                 }
-                case 5 -> {
+                case (5 << 3) | 0 -> {
                     assignmentEpoch = (int) pbField.varintValue;
                 }
-                case 6 -> {
+                case (6 << 3) | 2 -> {
                     ShareGroupMember pbItem = new ShareGroupMember();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     members.add(pbItem);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

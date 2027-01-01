@@ -50,11 +50,41 @@ Future<String> _readLine(Stream<List<int>> stream, String needle) {
   );
 }
 
+Future<void> _testFraming() async {
+  final listener = await ServerSocket.bind('127.0.0.1', 0);
+  final accept = listener.first;
+  final transport = await SidecarTransport.connect('127.0.0.1', listener.port);
+  final peer = await accept;
+  final frames = StreamIterator(transport.onMessage);
+  try {
+    for (final part in [[0, 0], [0, 3, 1], [2, 3, 0, 0, 0, 0]]) {
+      peer.add(part);
+      await peer.flush();
+    }
+    check(await frames.moveNext() && frames.current.join() == '123', 'fragmented IPC');
+    check(await frames.moveNext() && frames.current.isEmpty, 'empty IPC');
+    peer.add([255, 255, 255, 255]);
+    await peer.flush();
+    try {
+      await frames.moveNext().timeout(const Duration(seconds: 2));
+      throw StateError('expected oversized prefix failure');
+    } on StateError catch (error) {
+      check(error.message == 'IPC frame too large', 'unexpected IPC error: $error');
+    }
+  } finally {
+    await frames.cancel();
+    await transport.close();
+    peer.destroy();
+    await listener.close();
+  }
+}
+
 /// gRPC over WebRTC-Direct via the Rust sidecar, Dart to Dart:
 /// two direct_sidecar processes own the WebRTC stack; the Dart
 /// server and client only speak length-prefixed TCP to their
 /// local sidecar (SidecarTransport).
 Future<void> testSidecar() async {
+  await _testFraming();
   await _ensureSidecar();
 
   final langPort = await _freePort();

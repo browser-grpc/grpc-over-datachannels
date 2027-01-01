@@ -8,9 +8,12 @@
 //! in wasm/rust. Facades keep their JS-facing shape; the wire
 //! changes owner underneath them.
 
+mod dcs1;
+
 use bytes::Bytes;
 use futures_channel::mpsc;
 use futures_util::{StreamExt, TryStreamExt};
+use grpc_dc::endpoint::{ReceiveBudget, MAX_QUEUED_FRAMES, MAX_RECEIVE_BYTES};
 use grpc_dc::{CallOptions, Channel, DcTransport, Metadata, Status};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,36 +26,88 @@ use wasm_bindgen::prelude::*;
 extern "C" {
     pub type JsTransport;
 
-    #[wasm_bindgen(method)]
-    fn send(this: &JsTransport, data: &[u8]);
+    #[wasm_bindgen(method, catch)]
+    fn send(this: &JsTransport, data: &[u8]) -> Result<(), JsValue>;
 
     #[wasm_bindgen(method, js_name = setOnMessage)]
-    fn set_on_message(this: &JsTransport, callback: &Closure<dyn FnMut(Box<[u8]>)>);
+    fn set_on_message(this: &JsTransport, callback: &Closure<dyn FnMut(JsValue) -> bool>);
+
+    type AbortController;
+
+    #[wasm_bindgen(constructor)]
+    fn new() -> AbortController;
+
+    #[wasm_bindgen(method)]
+    fn abort(this: &AbortController);
 }
 
-/// DcTransport over the JS hooks (pattern from wasm/rust).
-/// Safety: wasm32 is single-threaded, so the !Send JS handles
-/// never cross a thread boundary.
+/// Single-threaded wasm32 only. The native channel's Send and Sync
+/// transport bounds never move these JS handles between threads.
 struct WasmTransport {
-    #[allow(dead_code)]
     js: JsTransport,
-    inbox: Mutex<mpsc::UnboundedReceiver<Vec<u8>>>,
-    _callback: Closure<dyn FnMut(Box<[u8]>)>,
+    inbox: Mutex<mpsc::Receiver<Bytes>>,
+    terminal: Arc<std::sync::Mutex<Option<Status>>>,
+    _callback: Closure<dyn FnMut(JsValue) -> bool>,
 }
 
 unsafe impl Send for WasmTransport {}
 unsafe impl Sync for WasmTransport {}
 
+fn exhausted() -> Status {
+    Status::new(
+        grpc_dc::Code::ResourceExhausted,
+        "Wasm bridge queue limit exceeded",
+    )
+}
+
+impl WasmTransport {
+    fn bind(js: JsTransport) -> Arc<Self> {
+        let (mut tx, inbox) = mpsc::channel(MAX_QUEUED_FRAMES - 1);
+        let budget = ReceiveBudget::default();
+        let terminal = Arc::new(std::sync::Mutex::new(None));
+        let reason = terminal.clone();
+        let callback = Closure::wrap(Box::new(move |data: JsValue| {
+            if data.is_null() || data.is_undefined() {
+                tx.close_channel();
+                return false;
+            }
+            let view = view_of(&data);
+            if view.length() as usize <= grpc_dc::codec::MAX_DATA_PAYLOAD + 9 {
+                if let Ok(bytes) = budget.reserve(Bytes::from(view.to_vec())) {
+                    if tx.try_send(bytes).is_ok() {
+                        return true;
+                    }
+                }
+            }
+            *reason.lock().unwrap() = Some(exhausted());
+            tx.close_channel();
+            false
+        }) as Box<dyn FnMut(JsValue) -> bool>);
+        js.set_on_message(&callback);
+        Arc::new(Self {
+            js,
+            inbox: Mutex::new(inbox),
+            terminal,
+            _callback: callback,
+        })
+    }
+}
+
 #[grpc_dc::async_trait]
 impl DcTransport for WasmTransport {
     async fn send(&self, msg: Bytes) -> Result<(), Status> {
-        self.js.send(&msg);
-        Ok(())
+        self.js
+            .send(&msg)
+            .map_err(|_| Status::unavailable("data channel send failed"))
     }
 
     async fn next(&self) -> Option<Result<Bytes, Status>> {
         let mut inbox = self.inbox.lock().await;
-        inbox.next().await.map(|data| Ok(Bytes::from(data)))
+        let data = inbox.next().await;
+        if let Some(error) = self.terminal.lock().unwrap().take() {
+            return Some(Err(error));
+        }
+        data.map(Ok)
     }
 }
 
@@ -151,7 +206,7 @@ fn js_status(err: JsValue) -> Status {
 }
 
 async fn await_js(value: JsValue) -> Result<JsValue, Status> {
-    wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(value))
+    wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&value))
         .await
         .map_err(js_status)
 }
@@ -165,238 +220,196 @@ fn meta_pairs(metadata: &Metadata) -> js_sys::Array {
     out
 }
 
+fn view_of(value: &JsValue) -> js_sys::Uint8Array {
+    value
+        .dyn_ref::<js_sys::Uint8Array>()
+        .cloned()
+        .unwrap_or_else(|| js_sys::Uint8Array::new(value))
+}
+
 fn bytes_arg(payload: &[u8]) -> JsValue {
     js_sys::Uint8Array::from(payload).into()
 }
 
-async fn next_request(
-    call: &mut ServerCall,
-) -> Option<Result<Vec<u8>, Status>> {
-    use futures_util::StreamExt;
-    call.requests
-        .next()
-        .await
-        .map(|r| r.map(|b| b.to_vec()))
-}
-
 use grpc_dc::server::{MethodHandler, ServerCall};
-use grpc_dc::{MethodDef, MethodKind, Server, ServiceDef};
+use grpc_dc::{Endpoint, MethodKind, StreamIdParity};
 
-/// Build the JS `source` object for incremental handlers:
-/// { next(): Promise<Uint8Array|null> } pulling requests
-/// one at a time from the call's request stream.
-fn request_source(
-    requests: grpc_dc::RequestStream<bytes::Bytes>,
-) -> js_sys::Object {
-    let cell = std::rc::Rc::new(std::cell::RefCell::new(requests));
+// Keep callbacks alive exactly as long as the handler. No leaked strings,
+// forgotten Rust closures or detached sends after trailers.
+type Next = Closure<dyn FnMut() -> js_sys::Promise>;
+fn request_source(requests: grpc_dc::RequestStream<Bytes>) -> Result<(JsValue, Next), Status> {
+    let stream = std::rc::Rc::new(Mutex::new(requests));
     let next = Closure::wrap(Box::new(move || {
-        let cell = cell.clone();
+        let stream = stream.clone();
         wasm_bindgen_futures::future_to_promise(async move {
-            use futures_util::StreamExt;
-            let item = {
-                let mut stream = cell.borrow_mut();
-                stream.next().await
-            };
-            match item {
-                Some(Ok(bytes)) => Ok(js_sys::Uint8Array::from(&bytes[..]).into()),
-                _ => Ok(JsValue::NULL),
+            let mut stream = stream.lock().await;
+            match stream.next().await {
+                Some(Ok(bytes)) => Ok(bytes_arg(&bytes)),
+                Some(Err(status)) => Err(status_error(&status)),
+                None => Ok(JsValue::NULL),
             }
         })
     }) as Box<dyn FnMut() -> js_sys::Promise>);
     let source = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(
-        &source,
-        &JsValue::from_str("next"),
-        next.as_ref().unchecked_ref(),
-    );
-    next.forget();
-    source
+    js_sys::Reflect::set(&source, &"next".into(), next.as_ref()).map_err(js_status)?;
+    Ok((source.into(), next))
 }
 
-fn make_handler(
-    kind: MethodKind,
-    inc: bool,
-    handler: js_sys::Function,
-) -> MethodHandler {
-    let handler = std::sync::Arc::new(JsHandler(handler));
-    std::sync::Arc::new(move |mut call: ServerCall| {
+// Inform JS even when the endpoint drops an idle Rust future on peer reset.
+struct HandlerGuard {
+    controller: AbortController,
+    finished: bool,
+}
+impl Drop for HandlerGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.controller.abort();
+        }
+    }
+}
+impl HandlerGuard {
+    fn metadata(&self, name: &str) -> Metadata {
+        let value =
+            js_sys::Reflect::get(&self.controller, &name.into()).unwrap_or(JsValue::UNDEFINED);
+        options_of(value, JsValue::UNDEFINED).metadata
+    }
+}
+
+fn make_handler(kind: MethodKind, inc: bool, handler: js_sys::Function) -> MethodHandler {
+    let handler = Arc::new(JsHandler(handler));
+    Arc::new(move |call: ServerCall| {
         let handler = handler.clone();
         let fut = SendFuture(async move {
-            let meta = meta_pairs(&call.ctx.metadata);
-            if inc && matches!(kind, MethodKind::ClientStreaming | MethodKind::BidiStreaming) {
-                let grpc_dc::server::ServerCall {
-                    ctx: _ctx,
-                    requests,
-                    sink,
-                } = call;
-                let source = request_source(requests);
-                return match kind {
-                    MethodKind::ClientStreaming => {
-                        let promise = handler
-                            .0
-                            .call2(&JsValue::NULL, &source.into(), &meta.into())
-                            .map_err(js_status)?;
-                        let resp = await_js(promise).await?;
-                        let bytes = js_sys::Uint8Array::from(resp).to_vec();
-                        sink.send(bytes).await
+            let ServerCall {
+                ctx,
+                mut requests,
+                sink,
+            } = call;
+            let meta = meta_pairs(&ctx.metadata);
+            let mut guard = HandlerGuard {
+                controller: AbortController::new(),
+                finished: false,
+            };
+            let _next;
+            let data = if inc {
+                let (source, next) = request_source(requests)?;
+                _next = next;
+                source
+            } else if matches!(
+                kind,
+                MethodKind::ClientStreaming | MethodKind::BidiStreaming
+            ) {
+                let list = js_sys::Array::new();
+                let mut size = 0;
+                while let Some(item) = requests.next().await {
+                    let bytes = item?;
+                    if bytes.len() > MAX_RECEIVE_BYTES - size
+                        || list.length() as usize >= MAX_QUEUED_FRAMES
+                    {
+                        return Err(exhausted());
                     }
-                    _ => {
-                        let sink2 = sink.clone();
-                        let sink = sink2;
-                        let on_message = Closure::wrap(Box::new(move |data: JsValue| {
-                            let bytes = js_sys::Uint8Array::from(data).to_vec();
-                            let sink = sink.clone();
-                            wasm_bindgen_futures::spawn_local(async move {
-                                let _ = sink.send(bytes).await;
-                            });
-                        })
-                            as Box<dyn FnMut(JsValue)>);
-                        let promise = handler
-                            .0
-                            .call3(
-                                &JsValue::NULL,
-                                &source.into(),
-                                &meta.into(),
-                                on_message.as_ref().unchecked_ref(),
-                            )
-                            .map_err(js_status)?;
-                        let result = await_js(promise).await;
-                        on_message.forget();
-                        result.map(|_| ())
-                    }
-                };
+                    size += bytes.len();
+                    list.push(&bytes_arg(&bytes));
+                }
+                list.into()
+            } else {
+                let request = requests
+                    .next()
+                    .await
+                    .transpose()?
+                    .ok_or_else(|| Status::invalid_argument("missing request"))?;
+                bytes_arg(&request)
+            };
+            if matches!(kind, MethodKind::Unary | MethodKind::ClientStreaming) {
+                let promise = handler
+                    .0
+                    .call3(&JsValue::NULL, &data, &meta, &guard.controller)
+                    .map_err(js_status)?;
+                let result = await_js(promise).await;
+                ctx.set_headers(guard.metadata("headers"));
+                ctx.set_trailers(guard.metadata("trailers"));
+                guard.finished = true;
+                return sink.send(view_of(&result?).to_vec()).await;
             }
-            match kind {
-                MethodKind::Unary => {
-                    let req = next_request(&mut call).await;
-                    let req = match req {
-                        Some(Ok(b)) => b,
-                        Some(Err(s)) => return Err(s),
-                        None => Vec::new(),
-                    };
-                    let promise = handler
-                        .0
-                        .call2(&JsValue::NULL, &bytes_arg(&req), &meta.into())
-                        .map_err(js_status)?;
-                    let resp = await_js(promise).await?;
-                    let bytes = js_sys::Uint8Array::from(resp).to_vec();
-                    call.sink.send(bytes).await
+
+            // Legacy facades can emit synchronously. Drain their bounded
+            // output in this task, in order, before committing trailers.
+            let (mut tx, mut rx) = mpsc::channel(MAX_QUEUED_FRAMES - 1);
+            let budget = ReceiveBudget::default();
+            let emit = Closure::wrap(Box::new(move |data: JsValue| -> Result<(), JsValue> {
+                let bytes = view_of(&data);
+                if bytes.length() as usize > grpc_dc::codec::MAX_DATA_PAYLOAD {
+                    return Err(status_error(&exhausted()));
                 }
-                MethodKind::ServerStreaming => {
-                    let req = next_request(&mut call).await;
-                    let req = match req {
-                        Some(Ok(b)) => b,
-                        Some(Err(s)) => return Err(s),
-                        None => Vec::new(),
-                    };
-                    let sink = call.sink.clone();
-                    let on_message = Closure::wrap(Box::new(move |data: JsValue| {
-                        let bytes = js_sys::Uint8Array::from(data).to_vec();
-                        let sink = sink.clone();
-                        wasm_bindgen_futures::spawn_local(async move {
-                            let _ = sink.send(bytes).await;
-                        });
-                    })
-                        as Box<dyn FnMut(JsValue)>);
-                    let promise = handler
-                        .0
-                        .call3(
-                            &JsValue::NULL,
-                            &bytes_arg(&req),
-                            &meta.into(),
-                            on_message.as_ref().unchecked_ref(),
-                        )
-                        .map_err(js_status)?;
-                    let result = await_js(promise).await;
-                    on_message.forget();
-                    result.map(|_| ())
+                let payload = budget
+                    .reserve(Bytes::from(bytes.to_vec()))
+                    .map_err(|s| status_error(&s))?;
+                tx.try_send(payload).map_err(|_| status_error(&exhausted()))
+            })
+                as Box<dyn FnMut(JsValue) -> Result<(), JsValue>>);
+            let args = js_sys::Array::of4(&data, &meta, emit.as_ref(), &guard.controller);
+            let promise = handler.0.apply(&JsValue::NULL, &args).map_err(js_status)?;
+            let mut done = Box::pin(await_js(promise));
+            let mut headers_sent = false;
+            let result = loop {
+                use futures_util::future::{select, Either};
+                match select(&mut done, rx.next()).await {
+                    Either::Left((result, _)) => break result,
+                    Either::Right((Some(bytes), _)) => {
+                        if !headers_sent {
+                            ctx.set_headers(guard.metadata("headers"));
+                            headers_sent = true;
+                        }
+                        sink.send(bytes.to_vec()).await?;
+                    }
+                    Either::Right((None, _)) => break done.await,
                 }
-                MethodKind::ClientStreaming => {
-                    let mut payloads = Vec::new();
-                    while let Some(item) = next_request(&mut call).await {
-                        payloads.push(item?);
-                    }
-                    let list = js_sys::Array::new();
-                    for p in &payloads {
-                        list.push(&bytes_arg(p));
-                    }
-                    let promise = handler
-                        .0
-                        .call2(&JsValue::NULL, &list.into(), &meta.into())
-                        .map_err(js_status)?;
-                    let resp = await_js(promise).await?;
-                    let bytes = js_sys::Uint8Array::from(resp).to_vec();
-                    call.sink.send(bytes).await
-                }
-                MethodKind::BidiStreaming => {
-                    let mut payloads = Vec::new();
-                    while let Some(item) = next_request(&mut call).await {
-                        payloads.push(item?);
-                    }
-                    let list = js_sys::Array::new();
-                    for p in &payloads {
-                        list.push(&bytes_arg(p));
-                    }
-                    let sink = call.sink.clone();
-                    let on_message = Closure::wrap(Box::new(move |data: JsValue| {
-                        let bytes = js_sys::Uint8Array::from(data).to_vec();
-                        let sink = sink.clone();
-                        wasm_bindgen_futures::spawn_local(async move {
-                            let _ = sink.send(bytes).await;
-                        });
-                    })
-                        as Box<dyn FnMut(JsValue)>);
-                    let promise = handler
-                        .0
-                        .call3(
-                            &JsValue::NULL,
-                            &list.into(),
-                            &meta.into(),
-                            on_message.as_ref().unchecked_ref(),
-                        )
-                        .map_err(js_status)?;
-                    let result = await_js(promise).await;
-                    on_message.forget();
-                    result.map(|_| ())
-                }
+            };
+            drop(emit);
+            if !headers_sent {
+                ctx.set_headers(guard.metadata("headers"));
             }
+            ctx.set_trailers(guard.metadata("trailers"));
+            guard.finished = true;
+            while let Some(bytes) = rx.next().await {
+                sink.send(bytes.to_vec()).await?;
+            }
+            result.map(|_| ())
         });
         Box::pin(fut) as grpc_dc::BoxFuture<'static, Result<(), Status>>
     })
 }
 
-/// The server bridge object: register handlers by path,
-/// then start() serves them on the transport.
+/// One service endpoint per message pipe.
 #[wasm_bindgen]
 pub struct BridgeServer {
     transport: Arc<WasmTransport>,
     handlers: Vec<(String, MethodKind, bool, js_sys::Function)>,
     started: bool,
+    struct_codec: bool,
 }
 
 #[wasm_bindgen]
 impl BridgeServer {
     #[wasm_bindgen(constructor)]
     pub fn new(transport: JsTransport) -> BridgeServer {
-        let (tx, rx) = mpsc::unbounded::<Vec<u8>>();
-        let callback = Closure::wrap(Box::new(move |data: Box<[u8]>| {
-            let _ = tx.unbounded_send(data.into_vec());
-        }) as Box<dyn FnMut(Box<[u8]>)>);
-        transport.set_on_message(&callback);
         BridgeServer {
-            transport: Arc::new(WasmTransport {
-                js: transport,
-                inbox: Mutex::new(rx),
-                _callback: callback,
-            }),
+            transport: WasmTransport::bind(transport),
             handlers: Vec::new(),
             started: false,
+            struct_codec: false,
         }
+    }
+
+    #[wasm_bindgen(js_name = setStructCodec)]
+    pub fn set_struct_codec(&mut self, enabled: bool) {
+        self.struct_codec = enabled;
     }
 
     #[wasm_bindgen(js_name = registerUnary)]
     pub fn register_unary(&mut self, path: String, handler: js_sys::Function) {
-        self.handlers.push((path, MethodKind::Unary, false, handler));
+        self.handlers
+            .push((path, MethodKind::Unary, false, handler));
     }
 
     #[wasm_bindgen(js_name = registerServerStream)]
@@ -413,7 +426,8 @@ impl BridgeServer {
 
     #[wasm_bindgen(js_name = registerBidi)]
     pub fn register_bidi(&mut self, path: String, handler: js_sys::Function) {
-        self.handlers.push((path, MethodKind::BidiStreaming, false, handler));
+        self.handlers
+            .push((path, MethodKind::BidiStreaming, false, handler));
     }
 
     #[wasm_bindgen(js_name = registerClientStreamInc)]
@@ -428,44 +442,155 @@ impl BridgeServer {
             .push((path, MethodKind::BidiStreaming, true, handler));
     }
 
-    /// Group registered paths by service ("/svc/Method") and
-    /// serve. Mirrors the JS bridge's start(serviceName);
-    /// dispatch is by path, so grouping follows the paths
-    /// (the name is accepted for signature parity, unused).
+    /// The endpoint stores owned paths. Each service definition can be
+    /// discarded when its channel closes, even for runtime-loaded schemas.
     pub fn start(&mut self, _service_name: Option<String>) {
         if self.started {
             return;
         }
         self.started = true;
-        let mut services: Vec<(String, Vec<MethodDef>)> = Vec::new();
+        let ep = Endpoint::new(self.transport.clone(), StreamIdParity::Even);
+        ep.set_struct_codec(self.struct_codec);
         for (path, kind, inc, handler) in std::mem::take(&mut self.handlers) {
-            let trimmed = path.trim_start_matches('/');
-            let (service, method) = match trimmed.rsplit_once('/') {
-                Some((s, m)) => (s.to_string(), m.to_string()),
-                None => ("grpc-dc-bridge".to_string(), trimmed.to_string()),
+            let path = path.trim_start_matches('/');
+            let full = if path.contains('/') {
+                format!("/{path}")
+            } else {
+                format!("/grpc-dc-bridge/{path}")
             };
-            // MethodDef.name is &'static str; registrations
-            // are bounded and process-lifetime, so leak the
-            // method segment (documented, tiny).
-            let name: &'static str = Box::leak(method.into_boxed_str());
-            let def = MethodDef {
-                name,
-                kind,
-                handler: make_handler(kind, inc, handler),
+            ep.register_handler(full, make_handler(kind, inc, handler));
+        }
+        wasm_bindgen_futures::spawn_local(ep.run());
+    }
+}
+
+// A typed client hands the Rust channel either a single Uint8Array or a
+// function returning the next request. Read one message per poll so bidi
+// calls can consume a reply before sending the next request.
+struct Reader {
+    next: js_sys::Function,
+    failed: tokio::sync::oneshot::Sender<Status>,
+}
+// The bridge is only used in a single-threaded wasm32 instance.
+unsafe impl Send for Reader {}
+
+fn read_requests(reader: Reader) -> impl futures_util::Stream<Item = Vec<u8>> + Send {
+    futures_util::stream::unfold(reader, |reader| {
+        SendFuture(async move {
+            let result = match reader.next.call0(&JsValue::NULL) {
+                Ok(value) => await_js(value).await,
+                Err(e) => Err(js_status(e)),
             };
-            match services.iter_mut().find(|(n, _)| *n == service) {
-                Some((_, methods)) => methods.push(def),
-                None => services.push((service, vec![def])),
+            match result {
+                Ok(v) if v.is_null() => None,
+                Ok(v) => Some((view_of(&v).to_vec(), reader)),
+                Err(error) => {
+                    // Do not turn a failed input iterator into a successful
+                    // half-close. Dropping the call also stops this pump.
+                    let _ = reader.failed.send(error);
+                    std::future::pending().await
+                }
+            }
+        })
+    })
+}
+
+fn notify(callback: &js_sys::Function, event: &str, value: JsValue) -> Result<JsValue, Status> {
+    callback
+        .call2(&JsValue::NULL, &event.into(), &value)
+        .map_err(js_status)
+}
+
+async fn invoke(
+    channel: Channel,
+    path: String,
+    request: JsValue,
+    streaming: bool,
+    callback: js_sys::Function,
+    options: CallOptions,
+) -> Result<(), Status> {
+    use futures_util::future::{select, Either};
+    let initial: grpc_dc::channel::SharedMetaSink = Default::default();
+    let trailing: grpc_dc::channel::SharedMetaSink = Default::default();
+    let options = options
+        .capture_headers(initial.clone())
+        .capture_trailers(trailing.clone());
+    let mut headers_sent = false;
+    let mut send_headers = || -> Result<(), Status> {
+        if !headers_sent {
+            let md = meta_pairs(&initial.lock().unwrap());
+            notify(&callback, "headers", md.into())?;
+            headers_sent = true;
+        }
+        Ok(())
+    };
+    let (failed, failure) = tokio::sync::oneshot::channel();
+    let run = Box::pin(async {
+        let responses: grpc_dc::ResponseStream<Vec<u8>> = if request.is_function() {
+            let input = read_requests(Reader {
+                next: request.unchecked_into(),
+                failed,
+            });
+            if streaming {
+                channel.bidi_with_options(&path, input, options).await?
+            } else {
+                let reply = channel
+                    .client_stream_with_options::<Vec<u8>, Vec<u8>, _>(&path, input, options)
+                    .await?;
+                Box::pin(futures_util::stream::iter([Ok(reply)]))
+            }
+        } else {
+            let bytes = view_of(&request).to_vec();
+            if streaming {
+                channel
+                    .server_stream_with_options(&path, bytes, options)
+                    .await?
+            } else {
+                let reply = channel
+                    .unary_with_options::<Vec<u8>, Vec<u8>>(&path, bytes, options)
+                    .await?;
+                Box::pin(futures_util::stream::iter([Ok(reply)]))
+            }
+        };
+        let mut responses = responses;
+        while let Some(reply) = responses.try_next().await? {
+            send_headers()?;
+            let delivery = notify(&callback, "data", bytes_arg(&reply))?;
+            if !delivery.is_undefined() {
+                await_js(delivery).await?;
             }
         }
-        let defs: Vec<ServiceDef> = services
-            .into_iter()
-            .map(|(name, methods)| ServiceDef { name, methods })
-            .collect();
-        let transport = self.transport.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            Server::serve(transport, defs).await;
-        });
+        Ok(())
+    });
+    let result = match select(failure, run).await {
+        Either::Left((Ok(error), _)) => Err(error),
+        Either::Left((Err(_), run)) => run.await,
+        Either::Right((result, _)) => result,
+    };
+    if result.is_ok() || !initial.lock().unwrap().is_empty() {
+        send_headers()?;
+    }
+    let md = meta_pairs(&trailing.lock().unwrap());
+    notify(&callback, "trailers", md.into())?;
+    result
+}
+
+/// Per-call cancellation drops only this Rust future. It does not close
+/// the transport, so unrelated calls on a shared DataChannel continue.
+#[wasm_bindgen]
+pub struct BridgeCall {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    done: js_sys::Promise,
+}
+#[wasm_bindgen]
+impl BridgeCall {
+    pub fn result(&self) -> js_sys::Promise {
+        self.done.clone()
+    }
+    pub fn cancel(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
     }
 }
 
@@ -480,18 +605,38 @@ pub struct BridgeCore {
 impl BridgeCore {
     #[wasm_bindgen(constructor)]
     pub fn new(transport: JsTransport) -> BridgeCore {
-        let (tx, rx) = mpsc::unbounded::<Vec<u8>>();
-        let callback = Closure::wrap(Box::new(move |data: Box<[u8]>| {
-            let _ = tx.unbounded_send(data.into_vec());
-        }) as Box<dyn FnMut(Box<[u8]>)>);
-        transport.set_on_message(&callback);
-        let wasm_transport = Arc::new(WasmTransport {
-            js: transport,
-            inbox: Mutex::new(rx),
-            _callback: callback,
-        });
         BridgeCore {
-            channel: Channel::new(wasm_transport),
+            channel: Channel::new(WasmTransport::bind(transport)),
+        }
+    }
+
+    #[wasm_bindgen(js_name = startCall)]
+    pub fn start_call(
+        &self,
+        path: String,
+        request: JsValue,
+        streaming: bool,
+        callback: js_sys::Function,
+        metadata: JsValue,
+        timeout_ms: JsValue,
+    ) -> BridgeCall {
+        let channel = self.channel.clone();
+        let options = options_of(metadata, timeout_ms);
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let done = wasm_bindgen_futures::future_to_promise(async move {
+            use futures_util::future::{select, Either};
+            let run = Box::pin(invoke(channel, path, request, streaming, callback, options));
+            let result = match select(stopped, run).await {
+                Either::Left(_) => Err(Status::cancelled("call cancelled")),
+                Either::Right((result, _)) => result,
+            };
+            result
+                .map(|_| JsValue::UNDEFINED)
+                .map_err(|status| status_error(&status))
+        });
+        BridgeCall {
+            stop: Some(stop),
+            done,
         }
     }
 
@@ -504,7 +649,11 @@ impl BridgeCore {
         timeout_ms: JsValue,
     ) -> Result<Vec<u8>, JsValue> {
         self.channel
-            .unary_with_options::<Vec<u8>, Vec<u8>>(&path, payload, options_of(metadata, timeout_ms))
+            .unary_with_options::<Vec<u8>, Vec<u8>>(
+                &path,
+                payload,
+                options_of(metadata, timeout_ms),
+            )
             .await
             .map_err(|s| status_error(&s))
     }
@@ -580,11 +729,7 @@ impl BridgeCore {
         let reqs = futures_util::stream::iter(payloads_of(payloads));
         let mut stream = self
             .channel
-            .bidi_with_options::<Vec<u8>, Vec<u8>, _>(
-                &path,
-                reqs,
-                options_of(metadata, timeout_ms),
-            )
+            .bidi_with_options::<Vec<u8>, Vec<u8>, _>(&path, reqs, options_of(metadata, timeout_ms))
             .await
             .map_err(|s| status_error(&s))?;
         let mut seen = 0u32;

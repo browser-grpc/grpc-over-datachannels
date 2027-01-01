@@ -10,17 +10,12 @@ public sealed class ListTransactionsRequest : IMarshaler, IUnmarshaler {
     public ListTransactionsRequest() {}
     public byte[] MarshalDc() {
         var w = new KafkaPb.Writer();
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
-            }
-        }
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            return false;
+        });
     }
 }

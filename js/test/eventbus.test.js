@@ -46,10 +46,7 @@ function setup({ queueCapacity } = {}) {
   return { broker, client: new EventBusClient(new Channel(a)) };
 }
 
-// Collect a subscription into `out`; tracked in `bag` so the
-// test can cancel every collector (cancelling is what returns
-// the client iterators and, after one more publish, reaps the
-// broker-side subscriptions so the process can exit).
+// Keep the iterators so an idle subscription can be cancelled.
 function collect(streamPromise, out, bag) {
   const done = (async () => {
     const stream = await streamPromise;
@@ -65,17 +62,8 @@ function collect(streamPromise, out, bag) {
   return done;
 }
 
-// Cancel every collector, then publish one flush event per
-// filter: a cancelled subscription is reaped when the broker
-// next tries to deliver to it (the runtime surfaces
-// cancellation at send time), so each filter needs a matching
-// flush. Waits until the broker has no subscribers left,
-// which also lets this process exit.
-async function stopCollecting(broker, client, bag, flushFilters) {
-  await Promise.all(bag.map((it) => it.return().catch(() => {})));
-  for (const filter of flushFilters) {
-    await publishEvent(client, filter, enc("close")).catch(() => {});
-  }
+async function stopCollecting(broker, bag) {
+  await Promise.all(bag.map(it => it.return()));
   await waitFor(() => broker.stats().subscribers === 0);
 }
 
@@ -103,7 +91,7 @@ test("fan-out honors tag filters", async () => {
   assert.equal(dec(orders[0].payload), "o1");
   assert.equal(orders[0].publisherId, "test");
   assert.deepEqual(all.map((e) => e.seq), [1n, 2n]);
-  await stopCollecting(broker, client, bag, [[tagString(Tag.TOPIC, "orders")], []]);
+  await stopCollecting(broker, bag);
 });
 
 test("tag value kinds never cross-match", async () => {
@@ -117,7 +105,7 @@ test("tag value kinds never cross-match", async () => {
   assert.equal(await publishEvent(client, [tagInt(Tag.KIND, 5)], enc("i")), 3n);
   await waitFor(() => got.length === 1);
   assert.equal(dec(got[0].payload), "i");
-  await stopCollecting(broker, client, bag, [[tagInt(Tag.KIND, 5)]]);
+  await stopCollecting(broker, bag);
 });
 
 test("user tags (1000+) pass through the stock broker", async () => {
@@ -131,7 +119,7 @@ test("user tags (1000+) pass through the stock broker", async () => {
   await waitFor(() => got.length === 1);
   assert.equal(got[0].tags[0].tag, 1004);
   assert.equal(got[0].tags[0].stringValue, "x");
-  await stopCollecting(broker, client, bag, [[mine()]]);
+  await stopCollecting(broker, bag);
 });
 
 test("slow subscriber drops oldest, counted", async () => {
@@ -157,8 +145,25 @@ test("breaking the iteration unsubscribes", async () => {
   await publishEvent(client, [], enc("a"));
   assert.equal(dec((await it.next()).value.payload), "a");
   await it.return();
-  await publishEvent(client, [], enc("b"));
   await waitFor(() => broker.stats().subscribers === 0);
+  assert.equal(broker.stats().published, 1);
+});
+
+test("cancelling a quiet stream removes its subscription without a flush", async () => {
+  const {broker,client} = setup();
+  for (const withSignal of [false,true]) {
+    const controller = new AbortController();
+    const stream = await subscribeEvents(client, [], {signal:controller.signal});
+    const it = stream[Symbol.asyncIterator]();
+    const pending = it.next().catch(err => ({code:err.code}));
+    await waitFor(() => broker.stats().subscribers === 1);
+    if (withSignal) controller.abort();
+    else await it.return();
+    const result = await pending;
+    assert.ok(result.done || result.code === 1);
+    await waitFor(() => broker.stats().subscribers === 0);
+    assert.equal(broker.stats().published,0);
+  }
 });
 
 test("git log serde round-trips and is idempotent", () => {

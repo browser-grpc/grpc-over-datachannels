@@ -178,25 +178,31 @@ fn candidates_trickled_during_connect_still_connect() {
     let answer = answerer.handle_offer(&strip_candidate_lines(&offer)).unwrap();
     offerer.handle_answer(&strip_candidate_lines(&answer)).unwrap();
 
-    // Answerer's candidates are trickled before its connect; the
-    // offerer's arrive over the channel while its ICE is running.
-    for line in candidate_lines_of(&offer) {
-        assert!(answerer.add_remote_candidate(&line));
-    }
+    // Observe an actual connectivity check on a silent loopback candidate.
+    // With a fixed delay a fast peer could already have connected via a
+    // peer-reflexive candidate before we even sent the first line.
+    let probe = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    probe.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let (tx, rx) = channel::<String>();
     let offerer_thread = std::thread::spawn(move || offerer.connect_trickled(rx));
-    let answerer_thread = std::thread::spawn(move || answerer.connect());
+    let candidate = dc_webrtc::ice::Candidate::host(probe.local_addr().unwrap(), "probe");
+    tx.send(candidate.to_sdp()).unwrap();
+    let mut buf = [0u8; 2048];
+    let (n, _) = probe.recv_from(&mut buf).expect("ICE check on trickled candidate");
+    let check = dc_webrtc::stun::Message::decode(&buf[..n]).unwrap();
+    assert_eq!(check.msg_type, dc_webrtc::proto_gen::stun_msg::BINDING_REQUEST);
 
-    // Let the offerer's ICE start with zero candidates, then
-    // trickle the answer's candidates in.
-    std::thread::sleep(Duration::from_millis(200));
-    for line in candidate_lines_of(&answer) {
+    // The answerer has no route to the offerer until the offerer checks the
+    // second candidate. Start it after the last send to keep EOF deterministic.
+    let lines = candidate_lines_of(&answer);
+    assert!(!lines.is_empty());
+    for line in lines {
         tx.send(line).unwrap();
     }
     tx.send("a=end-of-candidates".to_string()).unwrap();
     drop(tx);
 
+    let answerer_ep = answerer.connect().expect("answerer connect");
     let offerer_ep = offerer_thread.join().unwrap().expect("offerer connect");
-    let answerer_ep = answerer_thread.join().unwrap().expect("answerer connect");
     echo_roundtrip(&offerer_ep, &answerer_ep);
 }

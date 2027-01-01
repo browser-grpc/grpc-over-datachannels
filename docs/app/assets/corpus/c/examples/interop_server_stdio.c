@@ -15,8 +15,13 @@ int main(void) {
     grpcdc_server *server = grpcdc_server_new();
     TestServiceServer_register(server, &isvc_test_service);
     OpenRcaServiceServer_register(server, &isvc_open_rca);
+#ifdef GRPCDC_CONCURRENT
+    grpcdc_status st = grpcdc_server_serve_concurrent(server, &transport, 16, false);
+#else
     grpcdc_status st = grpcdc_server_serve(server, &transport);
+#endif
     fprintf(stderr, "server exit: %d %s\n", st.code, st.message);
     grpcdc_server_free(server);
+    grpcdc_posix_stream_clear(&stdio);
     return 0;
 }

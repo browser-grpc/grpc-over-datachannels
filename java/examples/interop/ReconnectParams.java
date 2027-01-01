@@ -14,23 +14,21 @@ public final class ReconnectParams implements grpcdc.Marshaler, grpcdc.Unmarshal
     public byte[] marshalDc() {
         MessagesPb.Writer pbW = new MessagesPb.Writer();
         if (maxReconnectBackoffMs != 0) { pbW.tag(1, 0); pbW.varint(maxReconnectBackoffMs); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         maxReconnectBackoffMs = 0;
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     maxReconnectBackoffMs = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

@@ -30,8 +30,7 @@ public sealed class CommitOffsetRequest : IMarshaler, IUnmarshaler {
         if (CommittedOffset != 0) { w.Tag(4, 0); w.Varint(CommittedOffset); }
         w.StringField(5, Metadata);
         w.StringField(6, SessionId);
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -41,36 +40,35 @@ public sealed class CommitOffsetRequest : IMarshaler, IUnmarshaler {
         CommittedOffset = 0;
         Metadata = "";
         SessionId = "";
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     GroupId = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     Topic = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 0: {
                     Partition = (int) field.VarintValue;
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 0: {
                     CommittedOffset = field.VarintValue;
                     break;
                 }
-                case 5: {
+                case (5 << 3) | 2: {
                     Metadata = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 6: {
+                case (6 << 3) | 2: {
                     SessionId = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

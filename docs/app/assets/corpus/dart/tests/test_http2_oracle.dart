@@ -17,6 +17,23 @@ import 'test_util.dart';
 /// oracle or fixtures are unavailable. Mirrors
 /// java/tests/TestHttp2Oracle.java.
 Future<void> testHttp2Oracle() async {
+  final cases = Platform.environment['GRPC_DC_HTTP2_RESETS']?.split(',');
+  if (cases != null) {
+    final transport = await Http2Transport.dial(cases.first);
+    try {
+      final client = EchoClient(Channel(transport));
+      for (final want in cases.skip(1)) {
+        try {
+          await client.unary(EchoRequest('reset', 0, 0));
+          throw StateError('missing HTTP/2 reset');
+        } on StatusException catch (e) {
+          check(e.code == int.parse(want), 'reset: $e, want $want');
+        }
+      }
+    } finally {
+      await transport.close();
+    }
+  }
   final rootPath = root();
   final cp = javaClasspath(rootPath);
   if (cp == null) {

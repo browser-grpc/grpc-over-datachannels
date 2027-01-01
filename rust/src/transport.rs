@@ -17,10 +17,40 @@ use tokio::sync::{mpsc, Mutex};
 
 #[async_trait]
 pub trait DcTransport: Send + Sync {
+    /// Available transport counters. An unmeasured leg remains absent.
+    fn link_stats(&self) -> crate::link_stats::LinkStats { Default::default() }
+
     /// Send one whole DataChannel message.
     async fn send(&self, msg: Bytes) -> Result<(), Status>;
+
+    /// Transports with scatter/gather IO may borrow the frame segments.
+    /// Message-only transports still get exactly one contiguous message.
+    fn send_frame(&self, frame: crate::codec::Frame) -> futures_util::future::BoxFuture<'_, Result<(), Status>> {
+        match frame.into_parts() {
+            Ok((header, payload)) => self.send_parts(header, payload),
+            Err(error) => Box::pin(std::future::ready(Err(error))),
+        }
+    }
+
+    /// Send one message split at the wire header. Like send(), this accepts
+    /// encoded bytes. Adapters may replace the header before delegating.
+    /// Message-only transports join the pieces once at the final boundary.
+    fn send_parts(&self, header: [u8; crate::codec::HEADER_LEN], payload: Bytes)
+        -> futures_util::future::BoxFuture<'_, Result<(), Status>> {
+        self.send(crate::codec::Frame::join_parts(header, &payload))
+    }
+
     /// Receive the next whole message; `None` means the channel closed.
     async fn next(&self) -> Option<Result<Bytes, Status>>;
+
+    /// Called by the endpoint after its reader stops and cancels live calls.
+    /// Byte streams finish a started record before the runtime can exit.
+    /// Message transports have nothing to drain. Wrappers should delegate.
+    async fn finish_endpoint(&self) -> Result<(), Status> { Ok(()) }
+
+    /// After a receive limit error, return a stream id only if a complete
+    /// oversized DATA frame was discarded and the next boundary is known.
+    async fn discard_oversized_data(&self) -> Option<u32> { None }
 }
 
 const LOOPBACK_CAPACITY: usize = 128;
@@ -153,16 +183,149 @@ impl EthDc {
 /// plugin process in any language can speak grpc-dc to a host
 /// without a WebRTC stack. `R`/`W` are the stream halves
 /// (tokio stdin/stdout, or a split UnixStream).
+///
+/// If a send is cancelled after the writer accepts a prefix byte, the
+/// next send completes that frame first. At most one unfinished frame
+/// is retained. A write error closes the writer. Endpoint shutdown
+/// completes a started record even if no subsequent call writes. If
+/// closing the writer blocks, the native Tokio time driver must be
+/// enabled for the one-second shutdown budget.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct StreamDc<R, W> {
-    tx: tokio::sync::Mutex<W>,
-    rx: tokio::sync::Mutex<R>,
+    tx: Mutex<Option<FrameWriter<W>>>,
+    rx: Mutex<Option<FrameReader<R>>>,
+}
+
+// A reset can cancel a handler during any write, including flush.
+// Keep a single bounded frame under the writer lock. write_all_buf
+// advances the stored cursor after every successful partial write.
+#[cfg(not(target_arch = "wasm32"))]
+type PendingWrite = bytes::buf::Chain<
+    std::io::Cursor<[u8; 4]>,
+    bytes::buf::Chain<std::io::Cursor<[u8; crate::codec::HEADER_LEN]>, Bytes>,
+>;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct FrameWriter<W> {
+    writer: W,
+    pending: Option<PendingWrite>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<W: tokio::io::AsyncWrite + Unpin> FrameWriter<W> {
+    async fn finish(&mut self) -> std::io::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        if let Some(frame) = self.pending.as_mut() {
+            self.writer.write_all_buf(frame).await?;
+            self.writer.flush().await?;
+            self.pending = None;
+        }
+        Ok(())
+    }
+
+    async fn finish_started(&mut self) -> std::io::Result<()> {
+        // Discard a cancelled frame only if no prefix byte was accepted.
+        // Otherwise finish it exactly once before starting another stream.
+        if self.pending.as_ref().is_some_and(|f| f.first_ref().position() != 0) {
+            self.finish().await?;
+        }
+        Ok(())
+    }
+
+    async fn send(&mut self, frame: PendingWrite) -> std::io::Result<()> {
+        self.finish_started().await?;
+        self.pending = Some(frame);
+        self.finish().await
+    }
+}
+
+// Keep partial progress in the transport, not the next() future. A
+// timeout can drop that future at any byte, including within the prefix.
+#[cfg(not(target_arch = "wasm32"))]
+struct FrameReader<R> {
+    reader: R,
+    prefix: [u8; 4],
+    payload: Vec<u8>,
+    used: usize,
+    rejected: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<R, W> StreamDc<R, W> {
+    const MAX_FRAME: usize = crate::codec::MAX_DATA_PAYLOAD + crate::codec::HEADER_LEN;
+
+    fn check_frame(len: usize) -> Result<(), Status> {
+        if len > Self::MAX_FRAME {
+            return Err(Status::new(crate::status::Code::ResourceExhausted, "IPC frame too large"));
+        }
+        Ok(())
+    }
+
     pub fn new(reader: R, writer: W) -> Self {
-        Self { tx: tokio::sync::Mutex::new(writer), rx: tokio::sync::Mutex::new(reader) }
+        let state = FrameReader { reader, prefix: [0; 4], payload: Vec::new(), used: 0, rejected: false };
+        let tx = FrameWriter { writer, pending: None };
+        Self { tx: Mutex::new(Some(tx)), rx: Mutex::new(Some(state)) }
+    }
+
+    // The cursor chain retains the original Bytes across partial writes,
+    // including when the future is dropped in the middle of a header.
+    async fn write_message(&self, header: Option<[u8; crate::codec::HEADER_LEN]>, data: Bytes)
+        -> Result<(), Status>
+    where W: tokio::io::AsyncWrite + Unpin {
+        use bytes::Buf;
+        use std::io::Cursor;
+        let mut head = Cursor::new(header.unwrap_or_default());
+        if header.is_none() { head.set_position(crate::codec::HEADER_LEN as u64); }
+        let body = head.chain(data);
+        Self::check_frame(body.remaining())?;
+        let pending = Cursor::new((body.remaining() as u32).to_be_bytes()).chain(body);
+        let mut guard = self.tx.lock().await;
+        let tx = guard.as_mut().ok_or_else(|| Status::unavailable("IPC writer closed"))?;
+        if let Err(error) = tx.send(pending).await {
+            // An I/O error can leave the peer with an incomplete frame.
+            *guard = None;
+            return Err(Status::unavailable(format!("stream write: {error}")));
+        }
+        Ok(())
+    }
+
+    /// Deliver EOF to the peer even if other tasks still hold this transport.
+    /// Finish a partially written frame and keep the read half available.
+    pub async fn close_send(&self) -> Result<(), Status>
+    where W: tokio::io::AsyncWrite + Unpin {
+        use tokio::io::AsyncWriteExt;
+        let mut guard = self.tx.lock().await;
+        let Some(mut tx) = guard.take() else { return Ok(()) };
+        tx.finish_started().await.map_err(|e| Status::unavailable(format!("stream flush: {e}")))?;
+        tx.writer.shutdown().await.map_err(|e| Status::unavailable(format!("stream shutdown: {e}")))
+    }
+
+    async fn read_frame(rx: &mut FrameReader<R>) -> Result<Option<Bytes>, Status>
+    where R: tokio::io::AsyncRead + Unpin {
+        use tokio::io::AsyncReadExt;
+        loop {
+            let dest = if rx.used < 4 {
+                &mut rx.prefix[rx.used..]
+            } else {
+                &mut rx.payload[rx.used - 4..]
+            };
+            let n = rx.reader.read(dest).await
+                .map_err(|e| Status::unavailable(format!("stream read: {e}")))?;
+            if n == 0 {
+                if rx.used == 0 { return Ok(None); }
+                return Err(Status::unavailable("truncated IPC frame"));
+            }
+            rx.used += n;
+            if rx.used == 4 {
+                let len = u32::from_be_bytes(rx.prefix) as usize;
+                Self::check_frame(len)?;
+                rx.payload.resize(len, 0);
+            }
+            if rx.used == 4 + rx.payload.len() {
+                rx.used = 0;
+                return Ok(Some(Bytes::from(std::mem::take(&mut rx.payload))));
+            }
+        }
     }
 }
 
@@ -199,32 +362,59 @@ where
     W: tokio::io::AsyncWrite + Unpin + Send,
 {
     async fn send(&self, msg: Bytes) -> Result<(), Status> {
-        use tokio::io::AsyncWriteExt;
-        let mut tx = self.tx.lock().await;
-        tx.write_u32(msg.len() as u32)
-            .await
-            .map_err(|e| Status::unavailable(format!("stream write: {e}")))?;
-        tx.write_all(&msg)
-            .await
-            .map_err(|e| Status::unavailable(format!("stream write: {e}")))?;
-        tx.flush()
-            .await
-            .map_err(|e| Status::unavailable(format!("stream write: {e}")))?;
-        Ok(())
+        self.write_message(None, msg).await
+    }
+
+    fn send_parts(&self, header: [u8; crate::codec::HEADER_LEN], payload: Bytes)
+        -> futures_util::future::BoxFuture<'_, Result<(), Status>> {
+        Box::pin(self.write_message(Some(header), payload))
     }
 
     async fn next(&self) -> Option<Result<Bytes, Status>> {
-        use tokio::io::AsyncReadExt;
-        let mut rx = self.rx.lock().await;
-        let len = match rx.read_u32().await {
-            Ok(n) => n as usize,
-            Err(_) => return None,
-        };
-        let mut buf = vec![0u8; len];
-        match rx.read_exact(&mut buf).await {
-            Ok(_) => Some(Ok(Bytes::from(buf))),
-            Err(e) => Some(Err(Status::unavailable(format!("stream read: {e}")))),
+        let mut guard = self.rx.lock().await;
+        let rx = guard.as_mut()?;
+        if rx.rejected { *guard = None; return None; }
+        let result = Self::read_frame(rx).await.transpose();
+        match &result {
+            Some(Ok(_)) => {}
+            Some(Err(e)) if e.code == crate::Code::ResourceExhausted => rx.rejected = true,
+            _ => *guard = None,
         }
+        result
+    }
+
+    async fn finish_endpoint(&self) -> Result<(), Status> {
+        // The last handler may have been cancelled mid-frame. There is
+        // no next write to resume it, and the peer may have stopped reading.
+        // Avoid requiring a timer for writers that shut down immediately.
+        let close = self.close_send();
+        tokio::pin!(close);
+        if let Some(result) = futures_util::FutureExt::now_or_never(close.as_mut()) {
+            return result;
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(1), close).await
+            .map_err(|_| Status::unavailable("IPC shutdown timed out"))?
+    }
+
+    async fn discard_oversized_data(&self) -> Option<u32> {
+        use tokio::io::{self, AsyncReadExt};
+        let mut guard = self.rx.lock().await;
+        if !guard.as_ref()?.rejected { return None; }
+        // A cancelled drain, truncated body or inconsistent header loses
+        // framing. Restore the reader only after consuming the entire DATA.
+        let mut rx = guard.take()?;
+        let total = u32::from_be_bytes(rx.prefix) as usize;
+        if total > crate::endpoint::MAX_RECEIVE_BYTES { return None; }
+        let mut header = [0; crate::codec::HEADER_LEN];
+        rx.reader.read_exact(&mut header).await.ok()?;
+        let (kind, id, len) = crate::codec::Frame::checked_header(&header, total).ok()?;
+        if kind != crate::wire_gen::frame_type::DATA { return None; }
+        let mut body = (&mut rx.reader).take(len as u64);
+        if io::copy(&mut body, &mut io::sink()).await.ok()? != len as u64 { return None; }
+        rx.used = 0;
+        rx.rejected = false;
+        *guard = Some(rx);
+        Some(id)
     }
 }
 

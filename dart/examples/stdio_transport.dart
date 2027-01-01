@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 
+import '../grpcdc/connectmux.dart' show useRustControl;
 import '../grpcdc/status.dart';
 import '../grpcdc/transport.dart';
 
@@ -16,6 +18,7 @@ class StdioTransport implements Transport {
   bool _closed = false;
 
   StdioTransport(Stream<List<int>> input, this._write, {void Function()? onEof}) {
+    if (Platform.environment['GRPC_DC_RUST_CORE'] == '1') useRustControl();
     input.listen(
       (chunk) {
         _pending.addAll(chunk);

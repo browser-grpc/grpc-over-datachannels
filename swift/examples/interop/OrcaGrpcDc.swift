@@ -40,30 +40,11 @@ public enum OrcaGrpcDc {
         #if canImport(Foundation)
 
         public func StreamCoreMetricsAsync(_ reqs: OrcaLoadReportRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) -> AsyncThrowingStream<OrcaLoadReport, Error> {
-            let stream: OpenRcaServiceStreamCoreMetricsStream
             do {
-                stream = try StreamCoreMetrics(reqs, metadata, timeout)
+                let stream = try StreamCoreMetrics(reqs, metadata, timeout)
+                return GrpcResponseStream(stream.Recv, cancel: stream.Cancel)
             } catch {
-                return AsyncThrowingStream { continuation in
-                    continuation.finish(throwing: error)
-                }
-            }
-            return AsyncThrowingStream { continuation in
-                let task = Task.detached {
-                    do {
-                        while true {
-                            continuation.yield(try stream.Recv())
-                        }
-                    } catch is EndOfStreamError {
-                        continuation.finish()
-                    } catch {
-                        continuation.finish(throwing: error)
-                    }
-                }
-                continuation.onTermination = { _ in
-                    stream.Cancel()
-                    task.cancel()
-                }
+                return AsyncThrowingStream { $0.finish(throwing: error) }
             }
         }
 

@@ -8,70 +8,14 @@
 
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { createServer } from "node:http";
-import { mkdtemp, readFile, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { extname, join, normalize } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { promisify } from "node:util";
-import { chromium, firefox, webkit } from "playwright";
+import { ROOT } from "./harness.mjs";
+import { runWebapp, openGenerator, assertRacketVia, downloadZip } from "./webapp-harness.mjs";
 
 const run = promisify(execFile);
-const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const MIME = {
-  ".html": "text/html",
-  ".js": "text/javascript",
-  ".mjs": "text/javascript",
-  ".wasm": "application/wasm",
-  ".css": "text/css",
-  ".proto": "text/plain",
-};
-
-const server = createServer(async (req, res) => {
-  try {
-    const path = normalize(join(ROOT, decodeURIComponent(new URL(req.url, "http://x").pathname)));
-    if (!path.startsWith(ROOT)) throw new Error("outside root");
-    const body = await readFile(path);
-    // Cross-origin isolation for the Racket/Wasm plugin runner.
-    res.writeHead(200, {
-      "content-type": MIME[extname(path)] ?? "application/octet-stream",
-      "cross-origin-opener-policy": "same-origin",
-      "cross-origin-embedder-policy": "require-corp",
-    });
-    res.end(body);
-  } catch {
-    res.writeHead(404);
-    res.end("not found");
-  }
-});
-await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-const baseUrl = `http://127.0.0.1:${server.address().port}`;
-
-function readZip(buf) {
-  let eocd = -1;
-  for (let i = buf.length - 22; i >= 0; i--) {
-    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
-  }
-  assert.notEqual(eocd, -1, "zip end of central directory not found");
-  const count = buf.readUInt16LE(eocd + 10);
-  let off = buf.readUInt32LE(eocd + 16);
-  const entries = new Map();
-  for (let n = 0; n < count; n++) {
-    const nameLen = buf.readUInt16LE(off + 28);
-    const extraLen = buf.readUInt16LE(off + 30);
-    const commentLen = buf.readUInt16LE(off + 32);
-    const size = buf.readUInt32LE(off + 20);
-    const localOff = buf.readUInt32LE(off + 42);
-    const name = buf.toString("utf8", off + 46, off + 46 + nameLen);
-    const localNameLen = buf.readUInt16LE(localOff + 26);
-    const localExtraLen = buf.readUInt16LE(localOff + 28);
-    const dataStart = localOff + 30 + localNameLen + localExtraLen;
-    entries.set(name, buf.subarray(dataStart, dataStart + size));
-    off += 46 + nameLen + extraLen + commentLen;
-  }
-  return entries;
-}
-
 const KITCHEN_TEXT = `
 d: 1.5 f: 2.5 i32: -3 i64: -4 u32: 5 u64: 6 s32: -7 s64: -8
 f32: 9 f64: 10 sf32: -11 sf64: -12 flag: true name: "sink"
@@ -146,14 +90,10 @@ assert.equal(joined.message, "a+b");
 console.log("webapp pb harness OK");
 `;
 
-async function runCase(name, engine) {
-  const browser = await engine.launch({});
+async function runCase(name, page, baseUrl) {
+  const dir = await mkdtemp(join(tmpdir(), "grpcdc-pb-"));
   try {
-    const page = await browser.newPage();
-    page.on("pageerror", (err) => console.log(`[${name} pageerror] ${err.message}`));
-    await page.goto(`${baseUrl}/webapp/index.html`);
-    await page.waitForFunction(() => window.__webappReady, null, { timeout: 60000 });
-    await page.waitForSelector("#status.ok", { timeout: 60000 });
+    await openGenerator(page, baseUrl);
     await page.setInputFiles("#upload", [join(ROOT, "webapp/testdata/common.proto"), join(ROOT, "webapp/testdata/kitchen.proto")]);
     await page.waitForFunction(
       () => document.querySelector("#tree").textContent.includes("kitchen.v1"),
@@ -163,22 +103,8 @@ async function runCase(name, engine) {
     await page.$$eval("#langs input[data-lang]", (els) => {
       for (const cb of els) cb.checked = cb.dataset.lang === "js";
     });
-    const [download] = await Promise.all([
-      page.waitForEvent("download", { timeout: 240000 }),
-      page.click("#generate"),
-    ]);
-    // The zip under execution must come from the real Racket
-    // plugins running in the Wasm runtime. WebKit exception:
-    // WPE cannot boot the runtime (OPFS), so the app falls back
-    // to the built-in generators; the generated bundle is still
-    // executed and verified below.
-    const via = await page.evaluate(() => window.__generatedVia);
-    if (name === "webkit" && via === "built-in generators") {
-      console.log("webkit: Racket runtime unavailable (OPFS); pb via built-in fallback");
-    } else {
-      assert.ok(typeof via === "string" && via.startsWith("full plugins in-browser"), `${name}: expected full-plugin generation, got: ${via}`);
-    }
-    const entries = readZip(await readFile(await download.path()));
+    const entries = await downloadZip(page);
+    await assertRacketVia(page, name);
     for (const f of ["echo_pb.js", "common_pb.js", "kitchen_pb.js", "echo_grpc_dc.js"]) {
       assert.ok(entries.has(`gen/js/${f}`), `zip missing gen/js/${f}`);
     }
@@ -189,7 +115,6 @@ async function runCase(name, engine) {
     assert.ok(preview.files >= 3, `preview covered the pb files: ${JSON.stringify(preview)}`);
     assert.ok(preview.classes >= 3, `preview round-tripped message classes: ${JSON.stringify(preview)}`);
     assert.match(await page.textContent("#preview"), /round-trip OK/);
-    const dir = await mkdtemp(join(tmpdir(), "grpcdc-pb-"));
     await mkdir(join(dir, "gen"), { recursive: true });
     await mkdir(join(dir, "runtime"), { recursive: true });
     for (const [name, data] of entries) {
@@ -215,18 +140,8 @@ async function runCase(name, engine) {
     assert.match(stdout, /webapp pb harness OK/);
     console.log(`${name}: webapp pb OK (round-trip, protoc oracle, loopback end-to-end)`);
   } finally {
-    await browser.close();
+    await rm(dir, {recursive: true, force: true});
   }
 }
 
-const which = process.argv[2] ?? "all";
-if (which === "chromium" || which === "all") await runCase("chromium", chromium);
-if (which === "firefox" || which === "all") await runCase("firefox", firefox);
-// WebKit note: the in-browser Racket runtime mounts an OPFS home
-// and WPE WebKit fails that mount (worker posts ready, then an
-// OPFS UnknownError). app.js detects the failed boot and falls
-// back to the built-in generators, so WebKit runs pass via that
-// fallback with every stub still byte-compared below.
-if (which === "webkit" || (which === "all" && process.env.GRPC_DC_WEBKIT)) await runCase("webkit", webkit);
-console.log("webapp pb test passed");
-server.close();
+await runWebapp("pb", runCase);

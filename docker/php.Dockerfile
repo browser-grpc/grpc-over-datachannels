@@ -7,7 +7,7 @@
 #   docker run --rm grpc-dc-php
 FROM php:8.4-cli-bookworm
 WORKDIR /src
-RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs git && rm -rf /var/lib/apt/lists/*
 COPY php ./php
 COPY fixtures ./fixtures
 COPY bin ./bin
@@ -15,4 +15,4 @@ COPY webapp/testdata ./webapp/testdata
 COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
-CMD ["sh", "-c", "php php/tests/main.php TestCodec && php php/tests/main.php TestClientInterceptors && php php/tests/main.php TestEcho && php php/tests/main.php TestBdd && php php/tests/main.php TestFiber && php php/tests/main.php TestBddSchemas && php php/tests/main.php TestPbMessages"]
+CMD ["sh", "-c", "php php/tests/main.php TestCodec && php php/tests/main.php TestClientInterceptors && php php/tests/main.php TestStructCodec && php php/tests/main.php TestEcho && php php/tests/main.php TestBdd && php php/tests/main.php TestFiber && php php/tests/main.php TestDeadline && php php/tests/main.php TestTracing && php php/tests/main.php TestEventBus && php php/tests/main.php TestBddSchemas && php php/tests/main.php TestPbMessages"]

@@ -19,6 +19,17 @@ mkdir -p "$report"
 export CONFORMANCE_GEN="$work/gen"
 mkdir "$CONFORMANCE_GEN"
 export GOWORK=off
+suffix=""
+features=()
+case "${CONNECT_CODEC:-protobuf}" in
+  protobuf) unset DCS1_DESCRIPTOR ;;
+  dcs1)
+    export DCS1_DESCRIPTOR="$CONFORMANCE_GEN/service.bin"
+    suffix=-dcs1
+    features=(--features dcs1)
+    ;;
+  *) echo "expected CONNECT_CODEC=protobuf or dcs1" >&2; exit 2 ;;
+esac
 module=$(cd oracle/connect-eliza && go mod download -json "connectrpc.com/conformance@$version" |
   node -e '
     const mod = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
@@ -27,6 +38,10 @@ module=$(cd oracle/connect-eliza && go mod download -json "connectrpc.com/confor
   ' "$sum")
 (cd "$module" && go build -mod=readonly -o "$work/connectconformance" ./cmd/connectconformance)
 src=connectrpc/conformance/v1
+if [[ -n "$suffix" ]]; then
+  "${PROTOC:-protoc}" -I "$module/proto" --include_imports \
+    --descriptor_set_out="$DCS1_DESCRIPTOR" "$src/service.proto"
+fi
 "${PROTOC:-protoc}" -I "$module/proto" --include_imports \
   --descriptor_set_out="$CONFORMANCE_GEN/schema.bin" "$src"/{client,server}_compat.proto
 "${PROTOC:-protoc}" -I "$module/proto" \
@@ -34,7 +49,7 @@ src=connectrpc/conformance/v1
   --grpc-dc-js_out="$CONFORMANCE_GEN" google/protobuf/any.proto "$src"/{config,service}.proto
 echo '{"type":"module"}' >"$CONFORMANCE_GEN/package.json"
 if [[ "$mode" != server ]]; then
-  "${CARGO:-cargo}" build --locked --manifest-path apps/connect-gateway/Cargo.toml \
+  "${CARGO:-cargo}" build --locked "${features[@]}" --manifest-path apps/connect-gateway/Cargo.toml \
     --target-dir "${CARGO_TARGET_DIR:-$PWD/apps/connect-gateway/target}"
   export CONNECT_GATEWAY_BIN="${CARGO_TARGET_DIR:-$PWD/apps/connect-gateway/target}/debug/connect_gateway"
 fi
@@ -44,18 +59,18 @@ data=$module/internal/app/connectconformance/testsuites/data
 run() {
   local role=$1
   shift
-  echo "connectconformance $version ($role)"
+  echo "connectconformance $version ($role$suffix)"
   "$work/connectconformance" --conf "$tests/basic.yaml" --mode "$role" \
     --test-file "$data/basic.yaml" --test-file "$data/errors.yaml" \
     --test-file "$data/duplicate_metadata.yaml" \
-    --report-json "$report/$role.json" -- "$@"
+    --report-json "$report/$role$suffix.json" -- "$@"
   # Treat missing cases, known failures and skips as regressions too.
   node -e '
     const {tests} = JSON.parse(require("node:fs").readFileSync(process.argv[1]));
     if (tests.length !== 67 || new Set(tests.map(t => t.name)).size !== 67 || tests.some(t => t.outcome !== "passed")) {
       throw Error("expected 67 distinct upstream passes");
     }
-  ' "$report/$role.json"
+  ' "$report/$role$suffix.json"
 }
 if [[ "$mode" == all || "$mode" == client ]]; then run client node "$tests/client.mjs"; fi
 if [[ "$mode" == all || "$mode" == server ]]; then run server node "$tests/server.mjs"; fi

@@ -4,6 +4,9 @@
 
 #include <chrono>
 #include <exception>
+#ifdef GRPCDC_RUST_CORE
+#include "dc_session.h"
+#endif
 #include <map>
 #include <optional>
 #include <random>
@@ -95,6 +98,11 @@ struct Tracing {
   static std::optional<Parent> ParseTraceparent(const char* value) {
     if (!value) return std::nullopt;
     std::string v(value);
+#ifdef GRPCDC_RUST_CORE
+    int sampled = dc_control_traceparent(reinterpret_cast<const uint8_t*>(v.data()), v.size());
+    if (sampled < 0) return std::nullopt;
+    return Parent{v.substr(3, 32), v.substr(36, 16), sampled != 0};
+#else
     std::vector<std::string> parts;
     size_t start = 0;
     while (true) {
@@ -120,6 +128,7 @@ struct Tracing {
     };
     if (!is_hex(parts[0]) || !is_hex(parts[1]) || !is_hex(parts[2]) || parts[3].size() != 2 || !is_hex(parts[3])) return std::nullopt;
     return Parent{parts[1], parts[2], (std::stoi(parts[3], nullptr, 16) & 1) == 1};
+#endif
   }
 
   static std::optional<TraceContext> TraceStart(

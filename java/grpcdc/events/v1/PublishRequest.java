@@ -20,8 +20,7 @@ public final class PublishRequest implements grpcdc.Marshaler, grpcdc.Unmarshale
         if (tags != null) for (TagValue pbX : tags) pbW.bytesField(1, pbX.marshalDc());
         if (payload != null && payload.length > 0) pbW.bytesField(2, payload);
         pbW.stringField(3, publisherId);
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -30,23 +29,22 @@ public final class PublishRequest implements grpcdc.Marshaler, grpcdc.Unmarshale
         tags = new java.util.ArrayList<>();
         payload = new byte[0];
         publisherId = "";
-        EventsPb.Reader pbR = new EventsPb.Reader(data);
-        EventsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = EventsPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     TagValue pbItem = new TagValue();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     tags.add(pbItem);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     payload = pbField.bytesValue;
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     publisherId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                default -> { unknownFields = EventsPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

@@ -1,3 +1,5 @@
+import { sendWasmFrame } from "./worker-mailbox.mjs";
+
 // Worker host for the native Zig/WASM gRPC client. The page
 // owns the RTCDataChannel and a SharedArrayBuffer mailbox
 // (Int32 [state, len] header + payload at byte offset 8):
@@ -18,7 +20,7 @@ const env = {
     return performance.now();
   },
   js_dc_send(ptr, len) {
-    postMessage({ t: "send", bytes: mem().slice(ptr, ptr + len) });
+    sendWasmFrame(instance, ptr, len);
   },
   // Returns message length, -1 on timeout, -2 when closed.
   js_dc_recv(ptr, cap, timeoutMs) {
@@ -79,6 +81,6 @@ onmessage = async (event) => {
     // on_result/on_error (or never, if the peer stalls and
     // the test times out at the page level).
   } catch (err) {
-    postMessage({ t: "error", message: String(err?.message ?? err) });
+    postMessage({ t: "error", message: String(err?.stack ?? err?.message ?? err) });
   }
 };

@@ -77,6 +77,15 @@ impl SctpReassembler {
         payload: &[u8],
     ) -> Vec<SctpDelivery> {
         let entry = self.streams.entry(stream).or_default();
+        // The association admits each TSN once, including unordered DATA.
+        // Single chunks need no partial-message map or second payload copy.
+        if is_begin && is_end {
+            if unordered {
+                return vec![SctpDelivery { stream, ppid, payload: payload.to_vec() }];
+            }
+            entry.completed.insert(ssn, (ppid, payload.to_vec()));
+            return self.drain(stream);
+        }
         let mut key = tsn;
         // A retransmitted fragment belongs to the partial
         // that already holds its TSN; keying a fresh partial
@@ -187,7 +196,7 @@ impl SctpReassembler {
             let p = entry.partials.remove(&k).unwrap();
             let (first, last) = (p.first_tsn.unwrap(), p.last_tsn.unwrap());
             let count = (reasm_diff32(last, first) + 1) as usize;
-            let mut full = Vec::new();
+            let mut full = Vec::with_capacity(p.parts.values().map(Vec::len).sum());
             for i in 0..count {
                 full.extend_from_slice(&p.parts[&first.wrapping_add(i as u32)]);
             }
@@ -230,7 +239,7 @@ impl SctpReassembler {
     /// reset drains completed messages in order, then clears
     /// the stream's reassembly state (stream reset).
     pub fn reset(&mut self, stream: u16) -> Vec<SctpDelivery> {
-        let mut events = self.drain(stream);
+        let events = self.drain(stream);
         let entry = self.streams.entry(stream).or_default();
         entry.partials.clear();
         entry.completed.clear();

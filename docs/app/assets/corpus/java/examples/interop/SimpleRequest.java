@@ -44,8 +44,7 @@ public final class SimpleRequest implements grpcdc.Marshaler, grpcdc.Unmarshaler
         if (fillServerId) { pbW.tag(9, 0); pbW.varint((fillServerId ? 1 : 0)); }
         if (fillGrpclbRouteType) { pbW.tag(10, 0); pbW.varint((fillGrpclbRouteType ? 1 : 0)); }
         if (orcaPerQueryReport != null) pbW.bytesField(11, orcaPerQueryReport.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -62,50 +61,49 @@ public final class SimpleRequest implements grpcdc.Marshaler, grpcdc.Unmarshaler
         fillServerId = false;
         fillGrpclbRouteType = false;
         orcaPerQueryReport = null;
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     responseType = PayloadType.fromNumber((int) pbField.varintValue);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     responseSize = (int) pbField.varintValue;
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     payload = new Payload();
                     payload.unmarshalDc(pbField.bytesValue);
                 }
-                case 4 -> {
+                case (4 << 3) | 0 -> {
                     fillUsername = pbField.varintValue != 0;
                 }
-                case 5 -> {
+                case (5 << 3) | 0 -> {
                     fillOauthScope = pbField.varintValue != 0;
                 }
-                case 6 -> {
+                case (6 << 3) | 2 -> {
                     responseCompressed = new BoolValue();
                     responseCompressed.unmarshalDc(pbField.bytesValue);
                 }
-                case 7 -> {
+                case (7 << 3) | 2 -> {
                     responseStatus = new EchoStatus();
                     responseStatus.unmarshalDc(pbField.bytesValue);
                 }
-                case 8 -> {
+                case (8 << 3) | 2 -> {
                     expectCompressed = new BoolValue();
                     expectCompressed.unmarshalDc(pbField.bytesValue);
                 }
-                case 9 -> {
+                case (9 << 3) | 0 -> {
                     fillServerId = pbField.varintValue != 0;
                 }
-                case 10 -> {
+                case (10 << 3) | 0 -> {
                     fillGrpclbRouteType = pbField.varintValue != 0;
                 }
-                case 11 -> {
+                case (11 << 3) | 2 -> {
                     orcaPerQueryReport = new TestOrcaReport();
                     orcaPerQueryReport.unmarshalDc(pbField.bytesValue);
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

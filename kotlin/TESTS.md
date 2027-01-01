@@ -58,7 +58,6 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`EchoServiceImpl.kt`](examples/EchoServiceImpl.kt) — Echo: all four call shapes
 - [`EventBusDemo.kt`](examples/EventBusDemo.kt) — Event bus end-to-end
 - [`Main.kt`](examples/InteropServerStdio/Main.kt) — Generated suite/example
-- [`Pb.kt`](examples/Pb.kt) — Generated suite/example
 - [`StdioTransport.kt`](examples/StdioTransport.kt) — Generated suite/example
 - [`EmptyGrpcDc.kt`](examples/interop/EmptyGrpcDc.kt) — Generated suite/example
 - [`EmptyMessages.kt`](examples/interop/EmptyMessages.kt) — Generated suite/example
@@ -76,7 +75,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

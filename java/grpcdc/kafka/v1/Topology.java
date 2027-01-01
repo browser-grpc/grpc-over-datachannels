@@ -39,11 +39,7 @@ public final class Topology implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         pbW.stringField(2, applicationId);
         pbW.stringField(3, sourceTopic);
         pbW.stringField(4, sinkTopic);
-        if (operators != null && !operators.isEmpty()) {
-            Kafka_streamsPb.Writer pbPayload = new Kafka_streamsPb.Writer();
-            for (Operator pbX : operators) pbPayload.varint(pbX.number);
-            pbW.bytesField(5, pbPayload.toBytes());
-        }
+        pbW.packed(5, operators, (pbOut, pbX) -> pbOut.varint(pbX.number));
         if (steps != null) for (Step pbX : steps) pbW.bytesField(6, pbX.marshalDc());
         if (processingGuarantee != null && processingGuarantee.number != 0) { pbW.tag(7, 0); pbW.varint(processingGuarantee.number); }
         pbW.stringField(8, tableTopic);
@@ -51,8 +47,7 @@ public final class Topology implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         pbW.stringField(10, stateDir);
         pbW.stringField(11, joinTopic);
         if (standbyReplicas != 0) { pbW.tag(12, 0); pbW.varint(standbyReplicas); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -70,57 +65,49 @@ public final class Topology implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         stateDir = "";
         joinTopic = "";
         standbyReplicas = 0;
-        Kafka_streamsPb.Reader pbR = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streamsPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     name = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     applicationId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     sourceTopic = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 4 -> {
+                case (4 << 3) | 2 -> {
                     sinkTopic = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 5 -> {
-                    if (pbField.wire == 2) {
-                        Kafka_streamsPb.Reader pbSub = new Kafka_streamsPb.Reader(pbField.bytesValue);
-                        while (!pbSub.done()) {
-                            operators.add(Operator.fromNumber((int) pbSub.varint()));
-                        }
-                    } else {
-                        operators.add(Operator.fromNumber((int) pbField.varintValue));
-                    }
+                case (5 << 3) | 0, (5 << 3) | 2 -> {
+                    pbField.numbers(0, pbValue -> operators.add(Operator.fromNumber((int) pbValue)));
                 }
-                case 6 -> {
+                case (6 << 3) | 2 -> {
                     Step pbItem = new Step();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     steps.add(pbItem);
                 }
-                case 7 -> {
+                case (7 << 3) | 0 -> {
                     processingGuarantee = ProcessingGuarantee.fromNumber((int) pbField.varintValue);
                 }
-                case 8 -> {
+                case (8 << 3) | 2 -> {
                     tableTopic = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 9 -> {
+                case (9 << 3) | 2 -> {
                     cogroupSources.add(new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8));
                 }
-                case 10 -> {
+                case (10 << 3) | 2 -> {
                     stateDir = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 11 -> {
+                case (11 << 3) | 2 -> {
                     joinTopic = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 12 -> {
+                case (12 << 3) | 0 -> {
                     standbyReplicas = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = Kafka_streamsPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

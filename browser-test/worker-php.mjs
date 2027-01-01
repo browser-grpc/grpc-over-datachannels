@@ -1,18 +1,14 @@
-import { workerMailbox } from "./worker-mailbox.mjs";
-import { init } from "./node_modules/@php-wasm/web-8-4/asyncify/php_8_4.js";
+import { loadEchoSources, workerMailbox, workerRustHost } from "./worker-mailbox.mjs";
+import { loadPhp, runPhp } from "./php-runtime.mjs";
 
-onmessage = async ({data: {role, buffer}}) => {
+onmessage = async ({data: {role, buffer, sdk}}) => {
   const lines = [];
   try {
     const host = workerMailbox(buffer);
-    let php;
-    await new Promise((resolve, reject) => {
-      php = init("WORKER", {
-        ENV: {}, noInitialRun: true, locateFile: path => path,
-        printErr: line => lines.push(line),
-        print: line => line === "ready" ? host.ready() : lines.push(line),
-        onRuntimeInitialized: resolve, onAbort: reject,
-      });
+    const core = await workerRustHost(sdk);
+    const php = await loadPhp(core, {
+      printErr: line => lines.push(line),
+      print: line => line === "ready" ? host.ready() : lines.push(line),
     });
     const fs = php.FS;
     let line = "";
@@ -25,19 +21,9 @@ onmessage = async ({data: {role, buffer}}) => {
     });
     fs.mkdirTree("/app/examples");
     fs.mkdirTree("/app/grpcdc");
-    const files = [
-      "grpcdc",
-      ...["channel", "codec", "dynamic", "endpoint", "loopback", "server",
-        "sidecar", "structdc", "wire_gen"].map(name => "grpcdc/" + name),
-      ...["echo_pb", "echo_grpc_dc", "echo_service", "echo_client_stdio", "stdio"].map(name => "examples/" + name),
-      "examples/worker",
-    ];
-    await Promise.all(files.map(async path => {
-      const url = path === "examples/worker" ? "../wasm/php/echo.php" : "../php/" + path + ".php";
-      const res = await fetch(url);
-      if (!res.ok) throw Error("could not load " + path);
-      fs.writeFile("/app/" + path + ".php", await res.text());
-    }));
+    await loadEchoSources("php", (path, text) => {
+      fs.writeFile(path, text);
+    });
     // PHP streams can split a message across reads and writes.
     let input = [], pos = 0, size = 0, output, written = 0;
     const dev = fs.makedev(80, 1);
@@ -70,14 +56,7 @@ onmessage = async ({data: {role, buffer}}) => {
         }
       }
     });
-    for (const arg of ["php", "-n", "/app/examples/worker.php", role]) {
-      php.ccall("wasm_add_cli_arg", null, ["string"], [arg]);
-    }
-    try {
-      await php.ccall("run_cli", null, [], [], {async:true});
-    } catch (exit) {
-      if (exit.status !== 0) throw exit;
-    }
+    await runPhp(php, "/app/examples/worker.php", role, core ? "rust" : "");
     if (role === "server") throw Error("server exited");
     postMessage({type: "done", lines});
   } catch (error) { postMessage({type:"error", message:[String(error), ...lines].join(" ")}); }

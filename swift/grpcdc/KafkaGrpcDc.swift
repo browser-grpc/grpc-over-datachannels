@@ -228,171 +228,133 @@ public enum KafkaGrpcDc {
         #if canImport(Foundation)
 
         public func MetadataAsync(_ req: MetadataRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> MetadataResponse {
-            try await Task.detached { try self.Metadata(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.Metadata(req, metadata, timeout) }
         }
 
         public func OpenProducerAsync(_ req: OpenProducerRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> OpenProducerResponse {
-            try await Task.detached { try self.OpenProducer(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.OpenProducer(req, metadata, timeout) }
         }
 
         public func CloseProducerAsync(_ req: CloseProducerRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> CloseProducerResponse {
-            try await Task.detached { try self.CloseProducer(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.CloseProducer(req, metadata, timeout) }
         }
 
         public func EndTransactionAsync(_ req: EndTransactionRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> EndTransactionResponse {
-            try await Task.detached { try self.EndTransaction(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.EndTransaction(req, metadata, timeout) }
         }
 
         public func ProduceAsync(_ req: ProduceRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> ProduceResponse {
-            try await Task.detached { try self.Produce(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.Produce(req, metadata, timeout) }
         }
 
         public func ConsumeAsync(_ reqs: ConsumeRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) -> AsyncThrowingStream<ConsumeResponse, Error> {
-            let stream: KafkaConsumeStream
             do {
-                stream = try Consume(reqs, metadata, timeout)
+                let stream = try Consume(reqs, metadata, timeout)
+                return GrpcResponseStream(stream.Recv, cancel: stream.Cancel)
             } catch {
-                return AsyncThrowingStream { continuation in
-                    continuation.finish(throwing: error)
-                }
-            }
-            return AsyncThrowingStream { continuation in
-                let task = Task.detached {
-                    do {
-                        while true {
-                            continuation.yield(try stream.Recv())
-                        }
-                    } catch is EndOfStreamError {
-                        continuation.finish()
-                    } catch {
-                        continuation.finish(throwing: error)
-                    }
-                }
-                continuation.onTermination = { _ in
-                    stream.Cancel()
-                    task.cancel()
-                }
+                return AsyncThrowingStream { $0.finish(throwing: error) }
             }
         }
 
         public func SubscribeAsync(_ reqs: GroupSubscribeRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) -> AsyncThrowingStream<GroupSubscribeResponse, Error> {
-            let stream: KafkaSubscribeStream
             do {
-                stream = try Subscribe(reqs, metadata, timeout)
+                let stream = try Subscribe(reqs, metadata, timeout)
+                return GrpcResponseStream(stream.Recv, cancel: stream.Cancel)
             } catch {
-                return AsyncThrowingStream { continuation in
-                    continuation.finish(throwing: error)
-                }
-            }
-            return AsyncThrowingStream { continuation in
-                let task = Task.detached {
-                    do {
-                        while true {
-                            continuation.yield(try stream.Recv())
-                        }
-                    } catch is EndOfStreamError {
-                        continuation.finish()
-                    } catch {
-                        continuation.finish(throwing: error)
-                    }
-                }
-                continuation.onTermination = { _ in
-                    stream.Cancel()
-                    task.cancel()
-                }
+                return AsyncThrowingStream { $0.finish(throwing: error) }
             }
         }
 
         public func ListOffsetsAsync(_ req: ListOffsetsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> ListOffsetsResponse {
-            try await Task.detached { try self.ListOffsets(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.ListOffsets(req, metadata, timeout) }
         }
 
         public func CommitOffsetAsync(_ req: CommitOffsetRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> CommitOffsetResponse {
-            try await Task.detached { try self.CommitOffset(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.CommitOffset(req, metadata, timeout) }
         }
 
         public func FetchOffsetAsync(_ req: FetchOffsetRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> FetchOffsetResponse {
-            try await Task.detached { try self.FetchOffset(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.FetchOffset(req, metadata, timeout) }
         }
 
         public func CreateTopicsAsync(_ req: CreateTopicsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> CreateTopicsResponse {
-            try await Task.detached { try self.CreateTopics(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.CreateTopics(req, metadata, timeout) }
         }
 
         public func DeleteTopicsAsync(_ req: DeleteTopicsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> DeleteTopicsResponse {
-            try await Task.detached { try self.DeleteTopics(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.DeleteTopics(req, metadata, timeout) }
         }
 
         public func DescribeConfigsAsync(_ req: DescribeConfigsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> DescribeConfigsResponse {
-            try await Task.detached { try self.DescribeConfigs(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.DescribeConfigs(req, metadata, timeout) }
         }
 
         public func AlterConfigsAsync(_ req: AlterConfigsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> AlterConfigsResponse {
-            try await Task.detached { try self.AlterConfigs(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.AlterConfigs(req, metadata, timeout) }
         }
 
         public func CreatePartitionsAsync(_ req: CreatePartitionsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> CreatePartitionsResponse {
-            try await Task.detached { try self.CreatePartitions(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.CreatePartitions(req, metadata, timeout) }
         }
 
         public func DeleteRecordsAsync(_ req: DeleteRecordsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> DeleteRecordsResponse {
-            try await Task.detached { try self.DeleteRecords(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.DeleteRecords(req, metadata, timeout) }
         }
 
         public func ListGroupsAsync(_ req: ListGroupsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> ListGroupsResponse {
-            try await Task.detached { try self.ListGroups(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.ListGroups(req, metadata, timeout) }
         }
 
         public func DescribeGroupsAsync(_ req: DescribeGroupsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> DescribeGroupsResponse {
-            try await Task.detached { try self.DescribeGroups(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.DescribeGroups(req, metadata, timeout) }
         }
 
         public func DeleteGroupsAsync(_ req: DeleteGroupsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> DeleteGroupsResponse {
-            try await Task.detached { try self.DeleteGroups(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.DeleteGroups(req, metadata, timeout) }
         }
 
         public func DeleteGroupOffsetsAsync(_ req: DeleteGroupOffsetsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> DeleteGroupOffsetsResponse {
-            try await Task.detached { try self.DeleteGroupOffsets(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.DeleteGroupOffsets(req, metadata, timeout) }
         }
 
         public func DescribeAclsAsync(_ req: DescribeAclsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> DescribeAclsResponse {
-            try await Task.detached { try self.DescribeAcls(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.DescribeAcls(req, metadata, timeout) }
         }
 
         public func CreateAclsAsync(_ req: CreateAclsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> CreateAclsResponse {
-            try await Task.detached { try self.CreateAcls(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.CreateAcls(req, metadata, timeout) }
         }
 
         public func DeleteAclsAsync(_ req: DeleteAclsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> DeleteAclsResponse {
-            try await Task.detached { try self.DeleteAcls(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.DeleteAcls(req, metadata, timeout) }
         }
 
         public func ListTransactionsAsync(_ req: ListTransactionsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> ListTransactionsResponse {
-            try await Task.detached { try self.ListTransactions(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.ListTransactions(req, metadata, timeout) }
         }
 
         public func DescribeTransactionsAsync(_ req: DescribeTransactionsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> DescribeTransactionsResponse {
-            try await Task.detached { try self.DescribeTransactions(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.DescribeTransactions(req, metadata, timeout) }
         }
 
         public func OpenShareGroupAsync(_ req: OpenShareGroupRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> OpenShareGroupResponse {
-            try await Task.detached { try self.OpenShareGroup(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.OpenShareGroup(req, metadata, timeout) }
         }
 
         public func SharePollAsync(_ req: SharePollRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> SharePollResponse {
-            try await Task.detached { try self.SharePoll(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.SharePoll(req, metadata, timeout) }
         }
 
         public func ShareAckAsync(_ req: ShareAckRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> ShareAckResponse {
-            try await Task.detached { try self.ShareAck(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.ShareAck(req, metadata, timeout) }
         }
 
         public func CloseShareGroupAsync(_ req: CloseShareGroupRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> CloseShareGroupResponse {
-            try await Task.detached { try self.CloseShareGroup(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.CloseShareGroup(req, metadata, timeout) }
         }
 
         public func DescribeShareGroupsAsync(_ req: DescribeShareGroupsRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> DescribeShareGroupsResponse {
-            try await Task.detached { try self.DescribeShareGroups(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.DescribeShareGroups(req, metadata, timeout) }
         }
 
         #endif

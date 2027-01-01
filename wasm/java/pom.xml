@@ -6,6 +6,10 @@
   <properties>
     <teavm.version>0.12.3</teavm.version>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <worker.build>${project.basedir}/target</worker.build>
+    <worker.main>echo.EchoWorker</worker.main>
+    <worker.out>${project.basedir}/../../browser-test/java_gen</worker.out>
+    <worker.file>echo.js</worker.file>
   </properties>
   <dependencies>
     <dependency>
@@ -16,6 +20,7 @@
     </dependency>
   </dependencies>
   <build>
+    <directory>${worker.build}</directory>
     <sourceDirectory>${project.build.directory}/worker-src</sourceDirectory>
     <plugins>
       <plugin>
@@ -28,11 +33,11 @@
         <groupId>org.teavm</groupId><artifactId>teavm-maven-plugin</artifactId><version>${teavm.version}</version>
         <executions><execution><phase>prepare-package</phase><goals><goal>compile</goal></goals></execution></executions>
         <configuration>
-          <mainClass>echo.EchoWorker</mainClass>
+          <mainClass>${worker.main}</mainClass>
           <targetType>JAVASCRIPT</targetType>
           <jsModuleType>ES2015</jsModuleType>
-          <targetDirectory>${project.basedir}/../../browser-test/java_gen</targetDirectory>
-          <targetFileName>echo.js</targetFileName>
+          <targetDirectory>${worker.out}</targetDirectory>
+          <targetFileName>${worker.file}</targetFileName>
         </configuration>
       </plugin>
     </plugins>

@@ -19,6 +19,9 @@ static void isvc_sleep_us(long us) {
     nanosleep(&ts, NULL);
 }
 
+#ifndef GRPCDC_AUTO_CLEAR_REQUESTS
+#define GRPCDC_AUTO_CLEAR_REQUESTS
+#endif
 #include "test_grpc_dc.h"
 #include "orca_grpc_dc.h"
 
@@ -28,24 +31,31 @@ static const char *isvc_md_get(const grpcdc_kv *md, size_t md_count, const char 
     return NULL;
 }
 
-/* Latest ORCA out-of-band report (full-duplex updates). */
-static OrcaLoadReport isvc_oob_report;
-static int isvc_oob_set = 0;
+/* Keep only the serialized snapshot. Nested map keys in a request
+   are borrowed and cannot survive its handler. Never hold a mutex in IO. */
+#include <pthread.h>
+#define ISVC_ORCA_BYTES (12 * 1024)
+typedef struct {
+    uint8_t bytes[ISVC_ORCA_BYTES];
+    size_t len;
+    bool set;
+} isvc_report;
 
-/* Base64 buffer for the endpoint-load-metrics-bin trailer:
-   the status/headers carriers borrow value pointers, so the
-   encoded text lives in process-static storage. */
-static char *isvc_orca_b64 = NULL;
-static size_t isvc_orca_b64_cap = 0;
+static pthread_mutex_t isvc_lock = PTHREAD_MUTEX_INITIALIZER;
+static isvc_report isvc_oob;
+
+static void isvc_snapshot(isvc_report *report) {
+    pthread_mutex_lock(&isvc_lock);
+    *report = isvc_oob;
+    pthread_mutex_unlock(&isvc_lock);
+}
+
+/* Status values borrow the trailer text until this thread emits it. */
+static _Thread_local char isvc_orca_b64[ISVC_ORCA_BYTES / 3 * 4 + 1];
 
 static const char *isvc_orca_b64_encode(const uint8_t *data, size_t len) {
     static const char tab[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    size_t need = 4 * ((len + 2) / 3) + 1;
-    if (need > isvc_orca_b64_cap) {
-        isvc_orca_b64 = (char *)realloc(isvc_orca_b64, need);
-        isvc_orca_b64_cap = need;
-    }
     size_t o = 0;
     for (size_t i = 0; i < len; i += 3) {
         uint32_t v = (uint32_t)data[i] << 16;
@@ -126,10 +136,12 @@ static grpcdc_status isvc_maybe_fail(const EchoStatus *status) {
 }
 
 static Payload *isvc_payload(PayloadType type, int32_t size) {
-    Payload *p = (Payload *)calloc(1, sizeof(Payload));
-    p->type = type;
     size_t n = size < 0 ? 0 : (size_t)size;
-    p->body.data = (uint8_t *)calloc(n ? n : 1, 1);
+    if (n > GRPCDC_MAX_DATA_PAYLOAD) return NULL;
+    Payload *p = (Payload *)calloc(1, sizeof(Payload) + n);
+    if (!p) return NULL;
+    p->type = type;
+    p->body.data = (uint8_t *)(p + 1);
     p->body.len = n;
     return p;
 }
@@ -139,20 +151,24 @@ static grpcdc_status isvc_unary_response(const SimpleRequest *req, SimpleRespons
     if (!grpcdc_status_is_ok(st)) return st;
     memset(resp, 0, sizeof(*resp));
     resp->payload = isvc_payload(req->response_type, req->response_size);
+    if (!grpcdc_server_defer_free(resp->payload)) {
+        free(resp->payload);
+        return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "allocating payload");
+    }
     return grpcdc_ok();
 }
 
-static void isvc_set_orca_trailer(grpcdc_status *st, const OrcaLoadReport *report) {
-    Orca_load_reportPbBytes bytes = OrcaLoadReport_marshal(report);
-    const char *encoded = isvc_orca_b64_encode(bytes.data, bytes.len);
-    free(bytes.data);
+static void isvc_set_orca_trailer(grpcdc_status *st, const isvc_report *report) {
+    const char *encoded = isvc_orca_b64_encode(report->bytes, report->len);
     st->trailers[st->trailers_count].key = "endpoint-load-metrics-bin";
     st->trailers[st->trailers_count].value = encoded;
     st->trailers_count++;
 }
 
-static void isvc_orca_from_test_report(OrcaLoadReport *out, const TestOrcaReport *report,
-                                       int with_cost) {
+static int isvc_orca_from_test_report(isvc_report *snapshot, const TestOrcaReport *report,
+                                      int with_cost) {
+    OrcaLoadReport value;
+    OrcaLoadReport *out = &value;
     memset(out, 0, sizeof(*out));
     out->cpu_utilization = report->cpu_utilization;
     out->mem_utilization = report->memory_utilization;
@@ -174,6 +190,18 @@ static void isvc_orca_from_test_report(OrcaLoadReport *out, const TestOrcaReport
         out->utilization[i].key = report->utilization[i].key;
         out->utilization[i].value = report->utilization[i].value;
     }
+    Orca_load_reportPbBytes bytes = OrcaLoadReport_marshal(out);
+    free(out->request_cost);
+    free(out->utilization);
+    if (bytes.len > ISVC_ORCA_BYTES) {
+        free(bytes.data);
+        return 0;
+    }
+    snapshot->len = bytes.len;
+    if (bytes.len) memcpy(snapshot->bytes, bytes.data, bytes.len);
+    snapshot->set = true;
+    free(bytes.data);
+    return 1;
 }
 
 static grpcdc_status isvc_empty_call(void *ctx, const grpcdc_kv *md, size_t md_count,
@@ -195,13 +223,14 @@ static grpcdc_status isvc_unary_call(void *ctx, const grpcdc_kv *md, size_t md_c
                                                 req->expect_compressed,
                                                 req->response_compressed);
     if (!grpcdc_status_is_ok(cst)) return cst;
+    isvc_report report;
     if (req->orca_per_query_report) {
-        OrcaLoadReport report;
-        isvc_orca_from_test_report(&report, req->orca_per_query_report, 1);
-        isvc_set_orca_trailer(&st, &report);
-    } else if (isvc_oob_set) {
-        isvc_set_orca_trailer(&st, &isvc_oob_report);
+        if (!isvc_orca_from_test_report(&report, req->orca_per_query_report, 1))
+            return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "ORCA report too large");
+    } else {
+        isvc_snapshot(&report);
     }
+    if (report.set) isvc_set_orca_trailer(&st, &report);
     grpcdc_status ust = isvc_unary_response(req, resp);
     if (!grpcdc_status_is_ok(ust)) return ust;
     /* Preserve echo/orca metadata gathered above. */
@@ -222,16 +251,15 @@ static grpcdc_status isvc_cacheable_unary_call(void *ctx, const grpcdc_kv *md,
     grpcdc_status fst = isvc_maybe_fail(req->response_status);
     if (!grpcdc_status_is_ok(fst)) return fst;
     memset(resp, 0, sizeof(*resp));
-    resp->payload = req->payload ? req->payload : isvc_payload(req->response_type, 0);
+    if (!req->payload) return isvc_unary_response(req, resp);
+    resp->payload = req->payload;
     return st;
 }
 
 typedef grpcdc_status (*isvc_send_fn)(void *stream, const StreamingOutputCallResponse *resp);
 
 /* Sleep for an interop response interval in 10ms slices,
-   aborting when the client cancels: the C serve loop is
-   single-stream, so an uninterruptible sleep would wedge
-   every later call behind a dead one. */
+   aborting when the client cancels. */
 static int isvc_sleep_interval(grpcdc_server_stream *raw, int32_t interval_us,
                                int first) {
     if (first || interval_us <= 0) return 0;
@@ -259,7 +287,9 @@ static grpcdc_status isvc_send_responses(const StreamingOutputCallRequest *req,
         StreamingOutputCallResponse resp;
         memset(&resp, 0, sizeof(resp));
         resp.payload = isvc_payload(req->response_type, param->size);
+        if (!resp.payload) return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "allocating payload");
         grpcdc_status st = send(stream, &resp);
+        free(resp.payload);
         if (!grpcdc_status_is_ok(st)) return st;
     }
     return grpcdc_ok();
@@ -298,11 +328,14 @@ static grpcdc_status isvc_streaming_input_call(void *ctx,
         if (r < 0) return rst;
         if (req.expect_compressed && req.expect_compressed->value) {
             const char *enc = isvc_md_get(md, md_count, "grpc-encoding");
-            if (!enc || strcmp(enc, "gzip") != 0)
+            if (!enc || strcmp(enc, "gzip") != 0) {
+                StreamingInputCallRequest_clear_decoded(&req);
                 return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT,
                                           "expected compressed request, got uncompressed");
+            }
         }
         if (req.payload) total += (int32_t)req.payload->body.len;
+        StreamingInputCallRequest_clear_decoded(&req);
     }
     memset(resp, 0, sizeof(*resp));
     resp->aggregated_payload_size = total;
@@ -326,10 +359,17 @@ static grpcdc_status isvc_full_duplex_call(void *ctx,
         if (r == 0) return grpcdc_ok();
         if (r < 0) return rst;
         if (req.orca_oob_report) {
-            isvc_orca_from_test_report(&isvc_oob_report, req.orca_oob_report, 0);
-            isvc_oob_set = 1;
+            isvc_report next = {0};
+            if (!isvc_orca_from_test_report(&next, req.orca_oob_report, 0)) {
+                StreamingOutputCallRequest_clear_decoded(&req);
+                return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "ORCA report too large");
+            }
+            pthread_mutex_lock(&isvc_lock);
+            isvc_oob = next;
+            pthread_mutex_unlock(&isvc_lock);
         }
         grpcdc_status st = isvc_send_responses(&req, stream, isvc_send_full_duplex, stream->raw);
+        StreamingOutputCallRequest_clear_decoded(&req);
         if (!grpcdc_status_is_ok(st)) return st;
     }
 }
@@ -345,6 +385,7 @@ static grpcdc_status isvc_half_duplex_call(void *ctx,
     (void)ctx;
     isvc_echo_md_stream(stream->raw);
     size_t cap = 4, count = 0;
+    grpcdc_status result = grpcdc_ok();
     StreamingOutputCallRequest *collected =
         (StreamingOutputCallRequest *)calloc(cap, sizeof(StreamingOutputCallRequest));
     while (1) {
@@ -353,8 +394,8 @@ static grpcdc_status isvc_half_duplex_call(void *ctx,
         int r = TestServiceHalfDuplexCallStream_recv(stream, &req, &rst);
         if (r == 0) break;
         if (r < 0) {
-            free(collected);
-            return rst;
+            result = rst;
+            break;
         }
         if (count == cap) {
             cap *= 2;
@@ -364,14 +405,12 @@ static grpcdc_status isvc_half_duplex_call(void *ctx,
         collected[count++] = req;
     }
     for (size_t i = 0; i < count; i++) {
-        grpcdc_status st = isvc_send_responses(&collected[i], stream, isvc_send_half_duplex, stream->raw);
-        if (!grpcdc_status_is_ok(st)) {
-            free(collected);
-            return st;
-        }
+        if (grpcdc_status_is_ok(result))
+            result = isvc_send_responses(&collected[i], stream, isvc_send_half_duplex, stream->raw);
+        StreamingOutputCallRequest_clear_decoded(&collected[i]);
     }
     free(collected);
-    return grpcdc_ok();
+    return result;
 }
 
 static grpcdc_status isvc_unimplemented_call(void *ctx, const grpcdc_kv *md,
@@ -393,19 +432,19 @@ static grpcdc_status isvc_stream_core_metrics(void *ctx, const grpcdc_kv *md,
     (void)md;
     (void)md_count;
     (void)req;
-    /* OpenRcaService (ORCA out-of-band): send the current OOB
-       report once and close. The generated C server serves one
-       stream at a time, so an endless metrics stream would
-       starve every other call on the connection (the official
-       clients' ORCA load balancer holds this stream open
-       concurrently with the RPCs it grades); a one-shot report
-       is legal ORCA and the balancer reopens the stream when
-       it wants another. */
-    {
-        OrcaLoadReport report;
-        memset(&report, 0, sizeof(report));
-        if (isvc_oob_set) report = isvc_oob_report;
-        return OpenRcaServiceStreamCoreMetricsStream_send(stream, &report);
+    /* The interop schema omits report_interval. Use the same 200ms
+       default as the JS and Python fixtures. Empty is a valid report. */
+    for (;;) {
+        isvc_report report;
+        isvc_snapshot(&report);
+        grpcdc_status st = grpcdc_server_stream_send(stream->raw, report.bytes, report.len);
+        if (!grpcdc_status_is_ok(st)) return st;
+#ifdef GRPCDC_CONCURRENT
+        if (isvc_sleep_interval(stream->raw, 200000, 0))
+            return grpcdc_status_make(GRPCDC_CANCELLED, "metrics watch closed");
+#else
+        return st; /* standalone inline server */
+#endif
     }
 }
 

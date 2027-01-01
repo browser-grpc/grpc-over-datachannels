@@ -31,9 +31,10 @@ export const ENGINES = { chromium, firefox, webkit };
 // also carry the COOP/COEP headers SharedArrayBuffer (the wasm worker
 // mailbox) requires. `page` is a repo-relative path such as
 // "browser-test/wasm_page.html"; returns { server, pageUrl }.
-export async function startStaticServer(page, { isolated = false, fixtures = new Map() } = {}) {
+export async function startStaticServer(page, { isolated = false, fixtures = new Map(), handle } = {}) {
   const server = createServer(async (req, res) => {
     try {
+      if (handle && await handle(req,res)) return;
       const path = normalize(join(ROOT, decodeURIComponent(new URL(req.url, "http://x").pathname)));
       if (!path.startsWith(ROOT)) throw new Error("outside root");
       const body = fixtures.get(path.slice(ROOT.length)) ?? await readFile(path);
@@ -91,21 +92,23 @@ export async function waitForFile(path, timeoutMs = 30000) {
   throw new Error(`timed out waiting for ${path}`);
 }
 
-// Launch one engine with the shared quirks: Chromium sandbox flags
-// (dropped for WebKit/MiniBrowser, which rejects them) and the
-// Firefox mDNS de-obfuscation pref (Playwright's Firefox answers no
-// mDNS queries for its obfuscated .local candidates and will not
-// initiate checks to same-IP pairs, so legs where our stack must
-// reach it need raw IP candidates; Chromium answers mDNS itself).
-export function launchBrowser(name, { extraArgs = [] } = {}) {
-  const launchOptions = { args: ["--no-sandbox", "--disable-dev-shm-usage", ...extraArgs] };
-  if (name === "firefox") {
-    launchOptions.firefoxUserPrefs = {
-      "media.peerconnection.ice.obfuscate_host_addresses": false,
-    };
+// Exercise normal Firefox ICE privacy settings on the real browser matrix.
+// Loopback-only TURN tests need 127.0.0.1 candidates. Older restricted
+// namespaces can opt into raw candidates explicitly, never as a retry.
+export function launchBrowser(name, { extraArgs = [], loopback = false } = {}) {
+  const options = {};
+  if (name === "chromium") {
+    options.args = ["--no-sandbox", "--disable-dev-shm-usage", ...extraArgs];
   }
-  if (name === "webkit") delete launchOptions.args; // Chromium-only flags
-  return ENGINES[name].launch(launchOptions);
+  if (name === "firefox") {
+    const prefs = {};
+    if (loopback) prefs["media.peerconnection.ice.loopback"] = true;
+    if (process.env.GRPC_DC_FIREFOX_RAW_HOSTS === "1") {
+      prefs["media.peerconnection.ice.obfuscate_host_addresses"] = false;
+    }
+    if (Object.keys(prefs).length) options.firefoxUserPrefs = prefs;
+  }
+  return ENGINES[name].launch(options);
 }
 
 // New page forwarding console/pageerror to the test log, tagged by
@@ -122,6 +125,9 @@ export async function newPage(browser, name) {
 // leg of "all" only runs when GRPC_DC_WEBKIT is set (the wasm suites).
 export async function runEngines(which, fn, { webkitEnvGate = false } = {}) {
   const selected = which ?? "chromium";
+  if (selected !== "all" && !Object.hasOwn(ENGINES,selected)) {
+    throw new Error("Unknown browser engine " + selected);
+  }
   let index = 0;
   for (const name of ["chromium", "firefox", "webkit"]) {
     if (selected !== "all" && selected !== name) continue;

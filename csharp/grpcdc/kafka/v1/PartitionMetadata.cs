@@ -27,19 +27,10 @@ public sealed class PartitionMetadata : IMarshaler, IUnmarshaler {
         if (Id != 0) { w.Tag(1, 0); w.Varint(Id); }
         if (LeaderId != 0) { w.Tag(2, 0); w.Varint(LeaderId); }
         if (LeaderEpoch != 0) { w.Tag(3, 0); w.Varint(LeaderEpoch); }
-        if (Replicas != null && Replicas.Count > 0) {
-            var payload = new KafkaPb.Writer();
-            foreach (var x in Replicas) payload.Varint(x);
-            w.BytesField(4, payload.ToBytes());
-        }
-        if (Isr != null && Isr.Count > 0) {
-            var payload = new KafkaPb.Writer();
-            foreach (var x in Isr) payload.Varint(x);
-            w.BytesField(5, payload.ToBytes());
-        }
+        w.Packed(4, Replicas, (pbOut, pbX) => pbOut.Varint(pbX));
+        w.Packed(5, Isr, (pbOut, pbX) => pbOut.Varint(pbX));
         if (ErrorCode != 0) { w.Tag(6, 0); w.Varint(ErrorCode); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -49,50 +40,35 @@ public sealed class PartitionMetadata : IMarshaler, IUnmarshaler {
         Replicas = new System.Collections.Generic.List<int>();
         Isr = new System.Collections.Generic.List<int>();
         ErrorCode = 0;
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: {
                     Id = (int) field.VarintValue;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     LeaderId = (int) field.VarintValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 0: {
                     LeaderEpoch = (int) field.VarintValue;
                     break;
                 }
-                case 4: {
-                    if (field.Wire == 2) {
-                        var sub = new KafkaPb.Reader(field.BytesValue);
-                        while (!sub.Done) {
-                            Replicas.Add((int) sub.Varint());
-                        }
-                    } else {
-                        Replicas.Add((int) field.VarintValue);
-                    }
+                case (4 << 3) | 0: case (4 << 3) | 2: {
+                    field.Numbers(0, pbValue => Replicas.Add((int) pbValue));
                     break;
                 }
-                case 5: {
-                    if (field.Wire == 2) {
-                        var sub = new KafkaPb.Reader(field.BytesValue);
-                        while (!sub.Done) {
-                            Isr.Add((int) sub.Varint());
-                        }
-                    } else {
-                        Isr.Add((int) field.VarintValue);
-                    }
+                case (5 << 3) | 0: case (5 << 3) | 2: {
+                    field.Numbers(0, pbValue => Isr.Add((int) pbValue));
                     break;
                 }
-                case 6: {
+                case (6 << 3) | 0: {
                     ErrorCode = (int) field.VarintValue;
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

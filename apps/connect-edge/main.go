@@ -102,7 +102,10 @@ func verifyBearer(auth *dc.RendezvousAuth) dc.ClientInterceptor {
 
 func run() error {
 	mode := flag.String("mode", "", "client, listen, or gateway")
-	file := flag.String("binding", "", "generated .connect.json")
+	file := flag.String("binding", "", "generated .connect.json or .dcs1.json")
+	dcName := flag.String("dc-codec", "protobuf", "DataChannel or stdio codec: protobuf or dcs1")
+	httpName := flag.String("http-codec", "protobuf", "Connect HTTP and WebSocket codec: protobuf or dcs1")
+	descriptor := flag.String("dcs1-descriptor", "", "local FileDescriptorSet or DCS1 binding, defaults to -binding")
 	backend := flag.String("backend", "", "upstream Connect URL for client and gateway")
 	addr := flag.String("listen", "127.0.0.1:0", "listener or gateway address")
 	cert := flag.String("tls-cert", "", "listener PEM certificate")
@@ -131,6 +134,20 @@ func run() error {
 	specs, err := routes(raw)
 	if err != nil {
 		return err
+	}
+	schema, err := openCodecs(specs, raw, *descriptor, *dcName, *httpName)
+	if err != nil {
+		return err
+	}
+	if schema != nil {
+		defer schema.Close()
+	}
+	var dcCodec, httpCodec dc.DCS1Schema
+	if *dcName == "dcs1" {
+		dcCodec = schema
+	}
+	if *httpName == "dcs1" {
+		httpCodec = schema
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -177,6 +194,9 @@ func run() error {
 		origins = []string{*origin}
 	}
 	headers := []string{"authorization", "traceparent", "tracestate", "x-echo", "x-echo-trailer"}
+	if httpCodec != nil {
+		headers = append(headers, schemaHeader)
+	}
 	var handler http.Handler
 	var closed <-chan error
 	if *mode == "listen" {
@@ -185,6 +205,10 @@ func run() error {
 			return e
 		}
 		closed = result
+		tr, e = wrapCodec(dcCodec, tr)
+		if e != nil {
+			return e
+		}
 		ch := dc.NewChannel(tr)
 		defer ch.Endpoint().Close()
 		if auth != nil {
@@ -193,14 +217,14 @@ func run() error {
 		if inspect != nil {
 			ch.AddClientInterceptor(inspect)
 		}
-		handler = listenerWithMonitor(specs, ch, mon, options(*ws, headers, origins)...)
+		handler = listenerWithCodec(specs, ch, mon, httpCodec, codecOptions(httpCodec, *ws, headers, origins)...)
 	} else {
 		hc, e := backendClient(*backend, *ca, *ws)
 		if e != nil {
 			return e
 		}
 		defer hc.CloseIdleConnections()
-		server := forward(specs, connecthttp.NewTransport(hc, *backend, options(*ws, nil, nil)...))
+		server := forwardWithCodec(specs, connecthttp.NewTransport(hc, *backend, codecOptions(httpCodec, *ws, nil, nil)...), httpCodec)
 		if mon != nil {
 			server.SetMonitor(mon.Monitor)
 		}
@@ -212,6 +236,10 @@ func run() error {
 		}
 		if *mode == "client" {
 			tr, result, e := child(ctx, flag.Args())
+			if e != nil {
+				return e
+			}
+			tr, e = wrapCodec(dcCodec, tr)
 			if e != nil {
 				return e
 			}
@@ -229,6 +257,9 @@ func run() error {
 		config := dc.HttpSignalingOptions{OnError: func(e error) { log.Printf("peer: %v", e) }}
 		if *turn != "" {
 			config.PeerOptions.TurnServers = []rtc.TurnServerConfig{{Address: *turn, Username: os.Getenv("TURN_USERNAME"), Password: os.Getenv("TURN_PASSWORD")}}
+		}
+		if dcCodec != nil {
+			config.FrameTransport = func(t dc.Transport) (dc.Transport, error) { return dcCodec.Wrap(t) }
 		}
 		cleanup, e := enableConnect(&config, raw)
 		if e != nil {
@@ -293,7 +324,7 @@ func browserAccess(next http.Handler, scheme, origin string, headers []string) h
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "content-type, connect-protocol-version, connect-timeout-ms, connect-accept-encoding, x-user-agent, x-grpc-web, grpc-timeout, grpc-encoding, grpc-accept-encoding, "+strings.Join(headers, ", "))
-			w.Header().Set("Access-Control-Expose-Headers", "grpc-status, grpc-message, x-echo-trailer, trailer-x-echo-trailer")
+			w.Header().Set("Access-Control-Expose-Headers", "grpc-status, grpc-message, x-echo-trailer, trailer-x-echo-trailer, dc-struct-schema")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

@@ -11,6 +11,7 @@
 //! for datachannel close), HEARTBEAT, SHUTDOWN handshake,
 //! CRC-32C checksum (little-endian on the wire).
 
+use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use crate::crypto::{crc32c, hmac_sha256, random_bytes};
 use crate::proto_gen::{sctp_chunk, sctp_param, sctp_reconfig};
@@ -88,23 +89,7 @@ struct OutChunk {
     last_sent_ms: u64,
 }
 
-/// Counters for one association, exposed for packet-loss
-/// instrumentation. `retransmits` increments on every
-/// retransmitted DATA chunk (fast retransmit and timeout
-/// alike), `fast_retransmits` only on gap-triggered fast
-/// retransmit, `dup_chunks` on every DATA chunk whose TSN had
-/// already been seen. Passed through Endpoint/Peer stats
-/// plumbing, not part of the wire protocol.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AssociationStats {
-    pub packets_sent: u64,
-    pub packets_received: u64,
-    pub chunks_sent: u64,
-    pub chunks_received: u64,
-    pub retransmits: u64,
-    pub fast_retransmits: u64,
-    pub dup_chunks: u64,
-}
+pub use crate::sctp_stats_gen::AssociationStats;
 
 pub struct Association {
     is_client: bool,
@@ -122,14 +107,6 @@ pub struct Association {
     queued: VecDeque<(u16, u32, Vec<u8>, SendOptions)>,
     out_queue: VecDeque<OutChunk>, // chunks awaiting cwnd/rwnd room
     inflight_bytes: usize,
-    // Inbound DATA bytes received but not yet SACK-cum-acked
-    // (gap-buffered + reassembly-held), per TSN so duplicates
-    // never double-count. The SACK a_rwnd we advertise is
-    // INITIAL_RWND minus their sum (RFC 9260 3.3.4); a constant
-    // advertisement lets the sender overrun the window, and
-    // the overrun tail recovers only at RTO granularity.
-    recv_buffered: BTreeMap<u32, usize>,
-    recv_buffered_bytes: usize,
     peer_rwnd: u32,
     // Congestion window (RFC 9260 §6): without it a large
     // message bursts its fragments into kernel UDP buffers
@@ -179,9 +156,14 @@ fn pad4(data: &mut Vec<u8>) {
     }
 }
 
+fn chunk_header(out: &mut Vec<u8>, kind: u8, flags: u8, body_len: usize) {
+    out.extend_from_slice(&[kind, flags]);
+    out.extend_from_slice(&((body_len + 4) as u16).to_be_bytes());
+}
+
 fn chunk(chunk_type: u8, flags: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![chunk_type, flags];
-    out.extend_from_slice(&((body.len() + 4) as u16).to_be_bytes());
+    let mut out = Vec::with_capacity(4 + body.len().next_multiple_of(4));
+    chunk_header(&mut out, chunk_type, flags, body.len());
     out.extend_from_slice(body);
     pad4(&mut out);
     out
@@ -260,8 +242,6 @@ impl Association {
             queued: VecDeque::new(),
             out_queue: VecDeque::new(),
             inflight_bytes: 0,
-            recv_buffered: BTreeMap::new(),
-            recv_buffered_bytes: 0,
             peer_rwnd: INITIAL_RWND,
             cwnd: INITIAL_CWND,
             ssthresh: usize::MAX,
@@ -302,13 +282,17 @@ impl Association {
         self.state == State::Established
     }
 
-    fn packet(&self, vtag: u32, chunks: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&self.local_port.to_be_bytes());
-        out.extend_from_slice(&self.peer_port.to_be_bytes());
-        out.extend_from_slice(&vtag.to_be_bytes());
-        out.extend_from_slice(&[0, 0, 0, 0]);
+    fn packet(&mut self, vtag: u32, chunks: &[u8]) -> Vec<u8> {
+        let mut out = packet_buffer(chunks.len());
         out.extend_from_slice(chunks);
+        self.finish_packet(vtag, out)
+    }
+
+    fn finish_packet(&mut self, vtag: u32, mut out: Vec<u8>) -> Vec<u8> {
+        self.stats.packets_sent += 1;
+        out[..2].copy_from_slice(&self.local_port.to_be_bytes());
+        out[2..4].copy_from_slice(&self.peer_port.to_be_bytes());
+        out[4..8].copy_from_slice(&vtag.to_be_bytes());
         let sum = crc32c(&out);
         out[8..12].copy_from_slice(&sum.to_le_bytes());
         out
@@ -557,6 +541,17 @@ impl Association {
         opts: SendOptions,
         now_ms: u64,
     ) -> Vec<Vec<u8>> {
+        self.send_cow(stream, ppid, Cow::Borrowed(payload), opts, now_ms)
+    }
+
+    pub(crate) fn send_cow(
+        &mut self,
+        stream: u16,
+        ppid: u32,
+        payload: Cow<'_, [u8]>,
+        opts: SendOptions,
+        now_ms: u64,
+    ) -> Vec<Vec<u8>> {
         if self.out_reset_done.contains(&stream) {
             return Vec::new(); // stream reset/closing
         }
@@ -566,7 +561,7 @@ impl Association {
             // queue. (Chunk-level cwnd/rwnd gating lives in
             // flush_out; bursting past either window drops into
             // kernel buffers and throttles to RTO retransmits.)
-            self.queued.push_back((stream, ppid, payload.to_vec(), opts));
+            self.queued.push_back((stream, ppid, payload.into_owned(), opts));
             return Vec::new();
         }
         self.enqueue_chunks(stream, ppid, payload, opts, now_ms);
@@ -577,7 +572,7 @@ impl Association {
         &mut self,
         stream: u16,
         ppid: u32,
-        payload: &[u8],
+        payload: Cow<'_, [u8]>,
         opts: SendOptions,
         now_ms: u64,
     ) {
@@ -589,47 +584,34 @@ impl Association {
             *counter = counter.wrapping_add(1);
             ssn
         };
-        let fragments: Vec<&[u8]> = if payload.is_empty() {
-            vec![&payload[..0]]
-        } else {
-            payload.chunks(MAX_DATA_PAYLOAD).collect()
-        };
-        let total = fragments.len();
-        let mut chunks = Vec::new();
-        for (i, frag) in fragments.iter().enumerate() {
-            let mut flags = 0u8;
-            if opts.unordered {
-                flags |= 0x04;
-            }
-            if i == 0 {
-                flags |= 0x02; // B
-            }
-            if i == total - 1 {
-                flags |= 0x01; // E
-            }
+        // One small owned message can move straight into its retransmit
+        // slot. Larger messages keep independent fragments, so acknowledgments
+        // promptly release storage instead of pinning the whole message.
+        let mut push = |bytes, begin: bool, end: bool| {
+            let flags = (u8::from(opts.unordered) << 2) | (u8::from(begin) << 1) | u8::from(end);
             let tsn = self.next_tsn;
             self.next_tsn = self.next_tsn.wrapping_add(1);
-            let mut body = Vec::new();
-            body.extend_from_slice(&tsn.to_be_bytes());
-            body.extend_from_slice(&stream.to_be_bytes());
-            body.extend_from_slice(&ssn.to_be_bytes());
-            body.extend_from_slice(&ppid.to_be_bytes());
-            body.extend_from_slice(frag);
-            chunks.push(OutChunk {
+            self.out_queue.push_back(OutChunk {
                 tsn,
                 stream,
                 ssn,
                 ppid,
                 flags,
-                payload: frag.to_vec(),
+                payload: bytes,
                 opts,
                 retransmits: 0,
                 born_ms: now_ms,
                 last_sent_ms: now_ms,
             });
-        }
-        for c in chunks {
-            self.out_queue.push_back(c);
+        };
+        if payload.len() <= MAX_DATA_PAYLOAD {
+            push(payload.into_owned(), true, true);
+        } else {
+            let fragments = payload.chunks(MAX_DATA_PAYLOAD);
+            let total = fragments.len();
+            for (i, frag) in fragments.enumerate() {
+                push(frag.to_vec(), i == 0, i + 1 == total);
+            }
         }
     }
 
@@ -648,21 +630,24 @@ impl Association {
             let Some(mut c) = self.out_queue.pop_front() else {
                 break;
             };
-            let cb = data_chunk_bytes(&c);
-            if !cur.is_empty() && 12 + cur.len() + cb.len() > MAX_PACKET_BYTES {
-                packets.push(self.packet(self.peer_tag, &cur));
+            let len = c.wire_len();
+            if !cur.is_empty() && cur.len() + len > MAX_PACKET_BYTES {
+                packets.push(self.finish_packet(self.peer_tag, cur));
                 cur = Vec::new();
+            }
+            if cur.is_empty() {
+                let capacity = if self.out_queue.is_empty() { len } else { MAX_PACKET_BYTES - 12 };
+                cur = packet_buffer(capacity);
             }
             self.inflight_bytes += c.payload.len();
             c.last_sent_ms = now_ms;
-            cur.extend_from_slice(&cb);
+            c.write_to(&mut cur);
             chunks_sent += 1;
             self.unacked.insert(c.tsn, c);
         }
         if !cur.is_empty() {
-            packets.push(self.packet(self.peer_tag, &cur));
+            packets.push(self.finish_packet(self.peer_tag, cur));
         }
-        self.stats.packets_sent += packets.len() as u64;
         self.stats.chunks_sent += chunks_sent;
         if !packets.is_empty() {
             self.last_packet_out_ms = now_ms;
@@ -672,12 +657,12 @@ impl Association {
 
     fn flush_queue(&mut self, now_ms: u64) -> Vec<Vec<u8>> {
         while let Some((stream, ppid, payload, opts)) = self.queued.pop_front() {
-            self.enqueue_chunks(stream, ppid, &payload, opts, now_ms);
+            self.enqueue_chunks(stream, ppid, Cow::Owned(payload), opts, now_ms);
         }
         self.flush_out(now_ms)
     }
 
-    fn sack_packet(&self) -> Vec<u8> {
+    fn sack_packet(&mut self) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(&self.sack.cum_tsn().to_be_bytes());
         // RFC 9260 3.3.4: a_rwnd is the receiver buffer still
@@ -688,7 +673,7 @@ impl Association {
         // retransmit-timer stalls on multi-MB messages.
         body.extend_from_slice(
             &INITIAL_RWND
-                .saturating_sub(self.recv_buffered_bytes.min(u32::MAX as usize) as u32)
+                .saturating_sub(self.sack.buffered_bytes().min(u32::MAX as usize) as u32)
                 .to_be_bytes(),
         );
         let gaps = self.sack.gap_blocks();
@@ -752,8 +737,6 @@ impl Association {
                     self.peer_initial_tsn =
                         u32::from_be_bytes(view.body[12..16].try_into().unwrap());
                     self.sack.reset(self.peer_initial_tsn.wrapping_sub(1));
-                    self.recv_buffered.clear();
-                    self.recv_buffered_bytes = 0;
                     self.peer_next_tsn_init = true;
                     for (ty, value) in parse_params(&view.body[16..]) {
                         if ty == 7 {
@@ -779,8 +762,6 @@ impl Association {
                     self.my_tag = my_tag;
                     self.peer_initial_tsn = peer_tsn;
                     self.sack.reset(peer_tsn.wrapping_sub(1));
-                    self.recv_buffered.clear();
-                    self.recv_buffered_bytes = 0;
                     self.peer_next_tsn_init = true;
                     self.next_tsn = my_tsn;
                     self.out_cum_done = my_tsn.wrapping_sub(1);
@@ -857,36 +838,19 @@ impl Association {
         let stream = u16::from_be_bytes(body[4..6].try_into().unwrap());
         let ssn = u16::from_be_bytes(body[6..8].try_into().unwrap());
         let ppid = u32::from_be_bytes(body[8..12].try_into().unwrap());
-        let payload = body[12..].to_vec();
+        let payload = &body[12..];
         let unordered = flags & 0x04 != 0;
         let is_begin = flags & 0x02 != 0;
         let is_end = flags & 0x01 != 0;
 
-        // TSN bookkeeping for SACK generation, plus receive-
-        // window accounting: count each newly seen TSN above
-        // cum once, release its bytes as cum passes it.
-        fn diff32v(a: u32, b: u32) -> i32 { a.wrapping_sub(b) as i32 }
-        let cum_before = self.sack.cum_tsn();
-        if diff32v(tsn, cum_before) <= 0 || self.recv_buffered.contains_key(&tsn) {
+        // Duplicate packets still get a SACK in handle_packet, but can
+        // never reenter reassembly or trigger another application event.
+        if !self.sack.accept_data(tsn, payload.len()) {
             self.stats.dup_chunks += 1;
-        }
-        if diff32v(tsn, cum_before) > 0 && !self.recv_buffered.contains_key(&tsn) {
-            self.recv_buffered.insert(tsn, payload.len());
-            self.recv_buffered_bytes += payload.len();
-        }
-        self.sack.note_received(tsn);
-        let cum_after = self.sack.cum_tsn();
-        if diff32v(cum_after, cum_before) > 0 {
-            let mut t = cum_before;
-            while t != cum_after {
-                t = t.wrapping_add(1);
-                if let Some(n) = self.recv_buffered.remove(&t) {
-                    self.recv_buffered_bytes = self.recv_buffered_bytes.saturating_sub(n);
-                }
-            }
+            return;
         }
 
-        for d in self.reasm.feed(tsn, stream, ssn, ppid, unordered, is_begin, is_end, &payload) {
+        for d in self.reasm.feed(tsn, stream, ssn, ppid, unordered, is_begin, is_end, payload) {
             events.push(Event::Data { stream: d.stream, ppid: d.ppid, payload: d.payload });
         }
     }
@@ -896,9 +860,11 @@ impl Association {
             return;
         }
         let new_cum = u32::from_be_bytes(body[0..4].try_into().unwrap());
+        let before = self.sack.cum_tsn();
         self.sack.forward_tsn(new_cum);
-        self.recv_buffered.retain(|&tsn, _| (tsn.wrapping_sub(new_cum) as i32) > 0);
-        self.recv_buffered_bytes = self.recv_buffered.values().sum();
+        if self.sack.cum_tsn() == before {
+            return;
+        }
         let mut pos = 4;
         while pos + 4 <= body.len() {
             let stream = u16::from_be_bytes(body[pos..pos + 2].try_into().unwrap());
@@ -963,18 +929,23 @@ impl Association {
         self.advance_out_cum();
         // Fast retransmit: TSNs below the first gap start counted as missed.
         for tsn in retransmit {
-            if let Some(c) = self.unacked.get(&tsn).cloned() {
-                packets.push(self.packet(self.peer_tag, &data_chunk_bytes(&c)));
-                self.stats.retransmits += 1;
-                self.stats.fast_retransmits += 1;
-                if let Some(stored) = self.unacked.get_mut(&tsn) {
-                    stored.retransmits += 1;
-                    stored.last_sent_ms = now_ms;
-                }
-            }
+            self.retransmit(tsn, now_ms, true, &mut packets);
         }
         packets.extend(self.flush_queue(now_ms));
         packets
+    }
+
+    fn retransmit(&mut self, tsn: u32, now_ms: u64, fast: bool, packets: &mut Vec<Vec<u8>>) {
+        let Some(c) = self.unacked.get_mut(&tsn) else { return };
+        c.retransmits += 1;
+        c.last_sent_ms = now_ms;
+        let mut packet = packet_buffer(c.wire_len());
+        c.write_to(&mut packet);
+        packets.push(self.finish_packet(self.peer_tag, packet));
+        self.stats.chunks_sent += 1;
+        self.stats.retransmits += 1;
+        self.stats.fast_retransmits += u64::from(fast);
+        self.last_packet_out_ms = now_ms;
     }
 
     // -- timers -------------------------------------------------------------------
@@ -1001,26 +972,30 @@ impl Association {
             // budget is spent, is abandoned (FORWARD-TSN) instead of
             // being sent again; other expired chunks are retransmitted.
             let mut abandoned_any = false;
-            let candidates: Vec<OutChunk> = self.unacked.values().cloned().collect();
-            let mut to_retransmit: Vec<OutChunk> = Vec::new();
-            for c in candidates {
-                let expired = now_ms - c.last_sent_ms >= self.rto_ms;
-                let lifetime_out =
-                    c.opts.max_lifetime_ms.map_or(false, |life| now_ms - c.born_ms > life);
+            // Keep just the TSNs that need work. A normal timer tick
+            // should never copy the entire in-flight payload window.
+            let mut abandoned = Vec::new();
+            let mut to_retransmit = Vec::new();
+            for c in self.unacked.values() {
+                let expired = now_ms.saturating_sub(c.last_sent_ms) >= self.rto_ms;
+                let lifetime_out = c.opts.max_lifetime_ms
+                    .is_some_and(|life| now_ms.saturating_sub(c.born_ms) > life);
                 let budget_out =
-                    expired && c.opts.max_retransmits.map_or(false, |max| c.retransmits >= max);
+                    expired && c.opts.max_retransmits.is_some_and(|max| c.retransmits >= max);
                 if lifetime_out || budget_out {
-                    if let Some(gone) = self.unacked.remove(&c.tsn) {
-                        self.sack.retire(c.tsn);
-                        self.inflight_bytes =
-                            self.inflight_bytes.saturating_sub(gone.payload.len());
-                        if !gone.opts.unordered {
-                            self.abandoned_ordered.push((gone.stream, gone.ssn));
-                        }
-                        abandoned_any = true;
-                    }
+                    abandoned.push(c.tsn);
                 } else if expired {
-                    to_retransmit.push(c);
+                    to_retransmit.push(c.tsn);
+                }
+            }
+            for tsn in abandoned {
+                if let Some(gone) = self.unacked.remove(&tsn) {
+                    self.sack.retire(tsn);
+                    self.inflight_bytes = self.inflight_bytes.saturating_sub(gone.payload.len());
+                    if !gone.opts.unordered {
+                        self.abandoned_ordered.push((gone.stream, gone.ssn));
+                    }
+                    abandoned_any = true;
                 }
             }
             if abandoned_any {
@@ -1038,15 +1013,8 @@ impl Association {
                 self.ssthresh = (self.cwnd / 2).max(4 * MAX_DATA_PAYLOAD);
                 self.cwnd = MAX_DATA_PAYLOAD;
             }
-            for c in &to_retransmit {
-                packets.push(self.packet(self.peer_tag, &data_chunk_bytes(c)));
-                self.stats.retransmits += 1;
-            }
-            for c in to_retransmit {
-                if let Some(stored) = self.unacked.get_mut(&c.tsn) {
-                    stored.retransmits += 1;
-                    stored.last_sent_ms = now_ms;
-                }
+            for tsn in to_retransmit {
+                self.retransmit(tsn, now_ms, false, &mut packets);
             }
             packets.extend(self.flush_out(now_ms));
             // Heartbeat if the association has been quiet.
@@ -1098,12 +1066,26 @@ impl Association {
     }
 }
 
-fn data_chunk_bytes(c: &OutChunk) -> Vec<u8> {
-    let mut body = Vec::new();
-    body.extend_from_slice(&c.tsn.to_be_bytes());
-    body.extend_from_slice(&c.stream.to_be_bytes());
-    body.extend_from_slice(&c.ssn.to_be_bytes());
-    body.extend_from_slice(&c.ppid.to_be_bytes());
-    body.extend_from_slice(&c.payload);
-    chunk(sctp_chunk::DATA, c.flags, &body)
+fn packet_buffer(chunks: usize) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(12 + chunks);
+    packet.resize(12, 0);
+    packet
+}
+
+impl OutChunk {
+    fn wire_len(&self) -> usize {
+        16 + self.payload.len().next_multiple_of(4)
+    }
+
+    // Write directly into the packet that will be checksummed. The DATA
+    // length excludes padding, while the packet budget includes padding.
+    fn write_to(&self, out: &mut Vec<u8>) {
+        chunk_header(out, sctp_chunk::DATA, self.flags, 12 + self.payload.len());
+        out.extend_from_slice(&self.tsn.to_be_bytes());
+        out.extend_from_slice(&self.stream.to_be_bytes());
+        out.extend_from_slice(&self.ssn.to_be_bytes());
+        out.extend_from_slice(&self.ppid.to_be_bytes());
+        out.extend_from_slice(&self.payload);
+        pad4(out);
+    }
 }

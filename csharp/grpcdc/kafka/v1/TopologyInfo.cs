@@ -39,15 +39,10 @@ public sealed class TopologyInfo : IMarshaler, IUnmarshaler {
         w.StringField(5, State);
         if (RecordsProcessed != 0) { w.Tag(6, 0); w.Varint(RecordsProcessed); }
         w.StringField(7, Error);
-        if (AssignedPartitions != null && AssignedPartitions.Count > 0) {
-            var payload = new Kafka_streamsPb.Writer();
-            foreach (var x in AssignedPartitions) payload.Varint(x);
-            w.BytesField(8, payload.ToBytes());
-        }
+        w.Packed(8, AssignedPartitions, (pbOut, pbX) => pbOut.Varint(pbX));
         if (GenerationId != 0) { w.Tag(9, 0); w.Varint(GenerationId); }
         w.StringField(10, Role);
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -61,59 +56,51 @@ public sealed class TopologyInfo : IMarshaler, IUnmarshaler {
         AssignedPartitions = new System.Collections.Generic.List<int>();
         GenerationId = 0;
         Role = "";
-        var r = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = Kafka_streamsPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Name = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     ApplicationId = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     SourceTopic = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 2: {
                     SinkTopic = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 5: {
+                case (5 << 3) | 2: {
                     State = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 6: {
+                case (6 << 3) | 0: {
                     RecordsProcessed = field.VarintValue;
                     break;
                 }
-                case 7: {
+                case (7 << 3) | 2: {
                     Error = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 8: {
-                    if (field.Wire == 2) {
-                        var sub = new Kafka_streamsPb.Reader(field.BytesValue);
-                        while (!sub.Done) {
-                            AssignedPartitions.Add((int) sub.Varint());
-                        }
-                    } else {
-                        AssignedPartitions.Add((int) field.VarintValue);
-                    }
+                case (8 << 3) | 0: case (8 << 3) | 2: {
+                    field.Numbers(0, pbValue => AssignedPartitions.Add((int) pbValue));
                     break;
                 }
-                case 9: {
+                case (9 << 3) | 0: {
                     GenerationId = (int) field.VarintValue;
                     break;
                 }
-                case 10: {
+                case (10 << 3) | 2: {
                     Role = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                default: UnknownFields = Kafka_streamsPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

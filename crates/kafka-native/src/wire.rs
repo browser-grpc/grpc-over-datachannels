@@ -1,12 +1,12 @@
 //! Kafka wire primitives: big-endian scalars, flexible
 //! (compact) encodings, zigzag varints, CRC32C. Dependency-free.
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct W(pub Vec<u8>);
 
 impl W {
     pub fn new() -> Self {
-        W(Vec::new())
+        Self::default()
     }
     pub fn i8(&mut self, v: i8) {
         self.0.push(v as u8);

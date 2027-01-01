@@ -1,4 +1,4 @@
-import {application,callOptions,dispatcher,dataClient,dataServer,localPair,inputStream,webClient} from "./core.mjs";
+import {application,prepareBackend,callOptions,dispatcher,dataClient,dataServer,localPair,inputStream,webClient} from "./core.mjs";
 const $=id=>document.getElementById(id);
 const status=text=>$("status").textContent=text;
 let active,contacts=[];
@@ -9,6 +9,7 @@ function log(value) {
 async function start() {
   const config=await (await fetch("/app.json")).json();
   const app=application(config,new Uint8Array(await (await fetch("/schema.bin")).arrayBuffer()));
+  await prepareBackend(app);
   const t=config.transport;
   const local=t.endsWith("local"),rtc=t.endsWith("-dc");
   const serving=!local && config.server==="browser" &&
@@ -17,7 +18,7 @@ async function start() {
   const remote=config.server==="external";
   const role=serving?"Browser server":client?"Browser client":"Native server";
   document.title=$("title").textContent=config.name;
-  $("kind").textContent=role+" · "+t;
+  $("kind").textContent=role+" · "+t+(app.backend?" · Rust/WASM":"");
   $("info").textContent=app.methods.size+" procedures · "+config.auth+" authentication";
   $("other").hidden=!client || local || config.server!=="browser";
   $("iceRow").hidden=!rtc || !config.ice;
@@ -94,14 +95,15 @@ async function start() {
         status("Listening");
         while (!run.signal.aborted) {
           if (pending.size>=8) await Promise.race(pending);
-          const {id,sdp,ready}=await signal(location.origin,"wait",{},run.signal);
+          const {id,sdp,ready,readyProbe}=await signal(location.origin,"wait",{},run.signal);
           if (!id) continue;
           const task=answer(sdp,ice,(dc,close)=>{
             peers.add(close);
             dataServer(app,dc,dispatch);
             log({event:"Connected"});
             dc.addEventListener("close",()=>peers.delete(close));
-          },(value,limit)=>signal(location.origin,"reply",{id,sdp:value},limit),ready,run.signal)
+          },(value,limit,probe)=>signal(location.origin,"reply",{id,sdp:value,readyProbe:probe},limit),
+          ready,run.signal,readyProbe)
             .catch(()=>{ if (!run.signal.aborted) log({event:"Handshake failed"}); })
             .finally(()=>pending.delete(task));
           pending.add(task);
@@ -128,7 +130,7 @@ async function start() {
       } else if (local) endpoint=localPair(app,dispatch);
       else if (rtc) {
         const {dial}=await import("./rtc.mjs");
-        endpoint=await dial(base,ice,dc=>dataClient(app,dc),run.signal);
+        endpoint=await dial(base,ice,dc=>dataClient(app,dc),run.signal,{browserServer:config.server==="browser"});
       } else endpoint={call:webClient(app,base)};
       let count=0;
       for await (const item of endpoint.call(path,requests,opts)) {

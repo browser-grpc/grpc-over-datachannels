@@ -5,16 +5,9 @@
 #ifndef GRPCDC_STDIO_TRANSPORT_H
 #define GRPCDC_STDIO_TRANSPORT_H
 
-#include "grpcdc/grpcdc.h"
+#include "grpcdc/posix_transport.h"
 
-typedef struct {
-    int in_fd;
-    int out_fd;
-    uint8_t *pending;
-    size_t pending_len;
-    size_t pending_cap;
-    int eof;
-} stdio_transport;
+typedef grpcdc_posix_stream stdio_transport;
 
 void stdio_transport_init(stdio_transport *t, int in_fd, int out_fd);
 grpcdc_transport stdio_transport_iface(stdio_transport *t);

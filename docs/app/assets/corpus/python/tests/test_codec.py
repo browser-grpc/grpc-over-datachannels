@@ -20,6 +20,16 @@ class TestGoldenVectors(unittest.TestCase):
         with open(os.path.join(ROOT, "fixtures", "vectors.json")) as f:
             self.vectors = json.load(f)
 
+    def test_missing_struct_codec_has_rpc_status(self):
+        from grpcdc.codec import marshal_for_codec, unmarshal_for_codec
+
+        for convert, args in ((marshal_for_codec, (object(),)),
+                              (unmarshal_for_codec, (b"", object()))):
+            with self.subTest(operation=convert.__name__):
+                with self.assertRaises(grpcdc.StatusError) as error:
+                    convert(True, *args)
+                self.assertEqual(error.exception.code, grpcdc.CODE_INTERNAL)
+
     def test_inbound_data_limit(self):
         import struct
         from grpcdc.codec import MAX_DATA_PAYLOAD, parse_status

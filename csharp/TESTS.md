@@ -60,7 +60,6 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`EchoStructDc.cs`](examples/EchoStructDc.cs) — Echo: all four call shapes
 - [`Program.cs`](examples/EventBusDemo/Program.cs) — Generated suite/example
 - [`Program.cs`](examples/InteropServerStdio/Program.cs) — Generated suite/example
-- [`Pb.cs`](examples/Pb.cs) — Generated suite/example
 - [`StdioTransport.cs`](examples/StdioTransport.cs) — Generated suite/example
 - [`BoolValue.cs`](examples/interop/BoolValue.cs) — Generated suite/example
 - [`ClientConfigureRequest.cs`](examples/interop/ClientConfigureRequest.cs) — Generated suite/example
@@ -102,7 +101,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

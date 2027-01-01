@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,19 +22,36 @@ import (
 	echo "github.com/browser-grpc/grpc-over-datachannels/go/examples"
 )
 
+// The Direct handshake uses real timers. Reuse the Rust test profile even
+// if an earlier development build left a slower binary in target/debug.
+var prepareSidecar = sync.OnceValues(func() (string, error) {
+	dir, err := filepath.Abs(filepath.Join("..", "webrtc", "rust"))
+	if err != nil {
+		return "", err
+	}
+	bin := filepath.Join(dir, "target", "debug", "examples", "direct_sidecar")
+	if _, err := exec.LookPath("cargo"); err != nil {
+		// A test host without Cargo can still use a prebuilt sidecar.
+		if _, statErr := os.Stat(bin); statErr == nil {
+			return bin, nil
+		}
+		return "", err
+	}
+	cmd := exec.Command("cargo", "build", "--locked", "--profile", "test", "--target-dir", "target", "--example", "direct_sidecar")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build sidecar: %w\n%s", err, out)
+	}
+	return bin, nil
+})
+
 func sidecarBinary(t *testing.T) string {
 	t.Helper()
-	root := filepath.Join("..")
-	bin := filepath.Join(root, "webrtc", "rust", "target", "debug", "examples", "direct_sidecar")
-	if _, err := os.Stat(bin); err != nil {
-		cmd := exec.Command("cargo", "build", "--example", "direct_sidecar")
-		cmd.Dir = filepath.Join(root, "webrtc", "rust")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build sidecar: %v\n%s", err, out)
-		}
+	bin, err := prepareSidecar()
+	if err != nil {
+		t.Fatal(err)
 	}
-	abs, _ := filepath.Abs(bin)
-	return abs
+	return bin
 }
 
 func sidecarFreePort(t *testing.T) int {

@@ -17,39 +17,26 @@ public sealed class ReconnectInfo : IMarshaler, IUnmarshaler {
     public byte[] MarshalDc() {
         var w = new MessagesPb.Writer();
         if (Passed) { w.Tag(1, 0); w.Varint((Passed ? 1 : 0)); }
-        if (BackoffMs != null && BackoffMs.Count > 0) {
-            var payload = new MessagesPb.Writer();
-            foreach (var x in BackoffMs) payload.Varint(x);
-            w.BytesField(2, payload.ToBytes());
-        }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        w.Packed(2, BackoffMs, (pbOut, pbX) => pbOut.Varint(pbX));
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Passed = false;
         BackoffMs = new System.Collections.Generic.List<int>();
-        var r = new MessagesPb.Reader(data);
-        MessagesPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = MessagesPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: {
                     Passed = field.VarintValue != 0;
                     break;
                 }
-                case 2: {
-                    if (field.Wire == 2) {
-                        var sub = new MessagesPb.Reader(field.BytesValue);
-                        while (!sub.Done) {
-                            BackoffMs.Add((int) sub.Varint());
-                        }
-                    } else {
-                        BackoffMs.Add((int) field.VarintValue);
-                    }
+                case (2 << 3) | 0: case (2 << 3) | 2: {
+                    field.Numbers(0, pbValue => BackoffMs.Add((int) pbValue));
                     break;
                 }
-                default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

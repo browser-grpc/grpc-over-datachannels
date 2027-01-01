@@ -40,7 +40,7 @@ fn writeCall(alloc: std.mem.Allocator, ctx: anytype, call: anytype) Error![]u8 {
         const rc = call(ctx, buf);
         if (rc == -2) {
             alloc.free(buf);
-            size = 16 * 1024 * 1024;
+            size = 16 * 1024 * 1024 + 9;
             continue;
         }
         if (rc < 0) {
@@ -129,7 +129,7 @@ pub const Mux = struct {
     pub fn onClose(self: *Mux) Error![]u32 {
         self.mutex.lock();
         defer self.mutex.unlock();
-        var ids: [1024]u32 = undefined;
+        var ids: [4096]u32 = undefined;
         const n = c.dc_connect_mux_on_close(self.handle, &ids, ids.len);
         if (n < 0) return Error.DcConnect;
         const out = self.alloc.alloc(u32, @intCast(n)) catch return Error.DcConnect;
@@ -193,6 +193,7 @@ pub const ConnectMuxServer = struct {
     mux: Mux,
     inputs: std.AutoHashMap(u32, *endpoint_mod.StreamInput),
     inputs_mutex: std.Thread.Mutex = .{},
+    workers: std.Thread.WaitGroup = .{},
 
     pub fn init(alloc: std.mem.Allocator, server: *server_mod.Server, transport: transport_mod.Transport) Error!ConnectMuxServer {
         return .{
@@ -205,17 +206,22 @@ pub const ConnectMuxServer = struct {
     }
 
     pub fn deinit(self: *ConnectMuxServer) void {
-        var it = self.inputs.valueIterator();
-        while (it.next()) |input| {
-            input.*.deinit(self.alloc);
-            self.alloc.destroy(input.*);
-        }
+        std.debug.assert(self.inputs.count() == 0);
         self.inputs.deinit();
         self.mux.deinit();
     }
 
     /// Serve until the transport closes (recv error/EOF).
     pub fn serve(self: *ConnectMuxServer) void {
+        defer {
+            self.inputs_mutex.lock();
+            var it = self.inputs.valueIterator();
+            while (it.next()) |input| input.*.close();
+            self.inputs.clearRetainingCapacity();
+            self.inputs_mutex.unlock();
+            self.workers.wait();
+            self.workers.reset();
+        }
         while (true) {
             const frame = self.transport.recv(self.alloc) catch break;
             const owned = frame orelse break;
@@ -223,82 +229,66 @@ pub const ConnectMuxServer = struct {
                 self.alloc.free(owned);
                 break;
             };
-            switch (ev.kind) {
-                .headers => {
-                    self.alloc.free(owned);
-                    self.onHeaders(ev);
-                },
-                .data => {
-                    self.alloc.free(owned);
-                    if (self.inputFor(ev.stream)) |input| {
-                        input.put(self.alloc, .{ .kind = .data, .payload = ev.payload });
-                    } else {
-                        self.alloc.free(ev.payload);
-                    }
-                },
-                .end => {
-                    self.alloc.free(owned);
-                    self.alloc.free(ev.payload);
-                    if (self.inputFor(ev.stream)) |input| {
-                        input.put(self.alloc, .{ .kind = .half_close });
-                    }
-                },
-                .reset => {
-                    self.alloc.free(owned);
-                    if (self.inputFor(ev.stream)) |input| {
-                        const st = resetStatus(self.alloc, ev.payload);
-                        input.put(self.alloc, .{ .kind = .rst, .status = st });
-                        input.close();
-                    }
-                    self.alloc.free(ev.payload);
-                },
-                .unknown => {
-                    self.alloc.free(owned);
-                    self.alloc.free(ev.payload);
-                },
+            self.alloc.free(owned);
+            if (ev.kind == .headers) {
+                self.onHeaders(ev) catch break;
+                continue;
+            }
+            // A worker owns the input storage. Hold the map lock through
+            // delivery so it cannot deinitialize a queue under the reader.
+            self.inputs_mutex.lock();
+            defer self.inputs_mutex.unlock();
+            const input = self.inputs.get(ev.stream) orelse {
+                self.alloc.free(ev.payload);
+                continue;
+            };
+            if (ev.kind == .data) {
+                input.put(self.alloc, .{ .kind = .data, .payload = ev.payload });
+                continue;
+            }
+            defer self.alloc.free(ev.payload);
+            if (ev.kind == .end) {
+                input.put(self.alloc, .{ .kind = .half_close });
+            } else if (ev.kind == .reset) {
+                _ = self.inputs.remove(ev.stream);
+                const st = resetStatus(self.alloc, ev.payload);
+                input.put(self.alloc, .{ .kind = .rst, .status = st });
+                input.close();
             }
         }
     }
 
-    fn inputFor(self: *ConnectMuxServer, stream: u32) ?*endpoint_mod.StreamInput {
+    fn onHeaders(self: *ConnectMuxServer, ev: Event) !void {
+        const alloc = self.alloc;
+        defer alloc.free(ev.payload);
+        var headers = parseHeaders(alloc, ev.payload) catch return;
+        errdefer codec_mod.Codec.freeHeaders(alloc, &headers);
+        const ctx = try alloc.create(StreamCtx);
+        errdefer alloc.destroy(ctx);
+        ctx.* = .{ .server_mux = self, .stream = ev.stream, .headers = headers };
+
         self.inputs_mutex.lock();
         defer self.inputs_mutex.unlock();
-        return self.inputs.get(stream);
+        try self.inputs.put(ev.stream, &ctx.input);
+        errdefer _ = self.inputs.remove(ev.stream);
+        self.workers.start();
+        errdefer self.workers.finish();
+        const thread = try std.Thread.spawn(.{}, runCall, .{ctx});
+        thread.detach();
     }
 
-    fn onHeaders(self: *ConnectMuxServer, ev: Event) void {
-        const alloc = self.alloc;
-        var headers = parseHeaders(alloc, ev.payload) catch {
-            alloc.free(ev.payload);
-            return;
-        };
-        alloc.free(ev.payload);
-        const input = alloc.create(endpoint_mod.StreamInput) catch {
-            codec_mod.Codec.freeHeaders(alloc, &headers);
-            return;
-        };
-        input.* = .{};
+    fn finishInput(self: *ConnectMuxServer, ctx: *StreamCtx) bool {
         self.inputs_mutex.lock();
-        self.inputs.put(ev.stream, input) catch {};
-        self.inputs_mutex.unlock();
-        const ctx = alloc.create(StreamCtx) catch {
-            codec_mod.Codec.freeHeaders(alloc, &headers);
-            return;
-        };
-        ctx.* = .{ .server_mux = self, .stream = ev.stream, .headers = headers, .input = input };
-        const thread = std.Thread.spawn(.{}, runCall, .{ctx}) catch {
-            codec_mod.Codec.freeHeaders(alloc, &headers);
-            alloc.destroy(ctx);
-            return;
-        };
-        thread.detach();
+        defer self.inputs_mutex.unlock();
+        if (self.inputs.get(ctx.stream) != &ctx.input) return false;
+        return self.inputs.remove(ctx.stream);
     }
 
     const StreamCtx = struct {
         server_mux: *ConnectMuxServer,
         stream: u32,
         headers: endpoint_mod.Headers,
-        input: *endpoint_mod.StreamInput,
+        input: endpoint_mod.StreamInput = .{},
     };
 
     fn sendData(ctx: *anyopaque, payload: []const u8) status_mod.Status {
@@ -315,13 +305,16 @@ pub const ConnectMuxServer = struct {
     fn runCall(ctx: *StreamCtx) void {
         const self = ctx.server_mux;
         const alloc = self.alloc;
+        defer self.workers.finish();
         defer alloc.destroy(ctx);
+        defer ctx.input.deinit(alloc);
         defer codec_mod.Codec.freeHeaders(alloc, &ctx.headers);
         const call_ctx = endpoint_mod.CallContext{ .metadata = ctx.headers.metadata };
-        const status = self.server.dispatchCall(call_ctx, ctx.headers, ctx.input, .{
+        const status = self.server.dispatchCall(call_ctx, ctx.headers, &ctx.input, .{
             .send_ctx = ctx,
             .send_fn = sendData,
         });
+        if (!self.finishInput(ctx)) return; // Reset or disconnected.
         const end_json = buildEndJson(alloc, status) catch return;
         defer alloc.free(end_json);
         const sentinel = alloc.dupeZ(u8, end_json) catch return;

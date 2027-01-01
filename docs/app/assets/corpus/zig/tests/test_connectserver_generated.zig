@@ -174,11 +174,12 @@ pub fn main() !void {
     };
     check(std.mem.eql(u8, grpc_resp.message, "echo: hello"), "grpc side unary");
 
-    const pair = grpcdc.memory_transport.memoryTransportPair(alloc);
+    var pair = grpcdc.memory_transport.memoryTransportPair(alloc);
+    defer pair.deinit(alloc);
     var mux_server = try connectmux.ConnectMuxServer.init(
         alloc, &server, grpcdc.memory_transport.transportOf(pair.end_b));
     const server_thread = try std.Thread.spawn(.{}, connectmux.ConnectMuxServer.serve, .{&mux_server});
-    _ = server_thread;
+    defer mux_server.deinit();
 
     var client_mux = try connectmux.Mux.init(alloc, true);
     defer client_mux.deinit();
@@ -188,7 +189,6 @@ pub fn main() !void {
         .mux = &client_mux,
     };
     const reader_thread = try std.Thread.spawn(.{}, ClientState.readerRun, .{&state});
-    _ = reader_thread;
 
     var c = call(&state, &client_mux, "/echo.Echo/Unary", &.{.{ .message = "hello", .count = 0 }});
     check(c.out.len == 1 and std.mem.eql(u8, c.out[0].message, "echo: hello"), "connect unary");
@@ -229,6 +229,19 @@ pub fn main() !void {
 
     c = call(&state, &client_mux, "/echo.Echo/Nope", &.{});
     check(std.mem.indexOf(u8, c.end, "\"code\":\"unimplemented\"") != null, "unknown method");
+
+    // Keep a reader waiting for another request while the connection closes.
+    var eof_cursor: usize = 0;
+    const pending = openStream(&state, &client_mux, "/echo.Echo/Bidi", &eof_cursor);
+    sendReq(&state, &client_mux, pending, &.{ .message = "last", .count = 0 });
+    check(nextEvent(&state, pending, &eof_cursor).kind == .data, "pending bidi reply");
+    mux_server.transport.close();
+    server_thread.join();
+    check(mux_server.inputs.count() == 0 and mux_server.workers.isDone(), "server drained");
+    state.transport.close();
+    reader_thread.join();
+    for (state.events.items) |ev| alloc.free(ev.payload);
+    state.events.deinit(alloc);
 
     std.debug.print("TestConnectServerGenerated OK\n", .{});
 }

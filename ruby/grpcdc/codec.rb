@@ -13,6 +13,155 @@ module Grpcdc
   HEADER_LEN = 9
   MAX_DATA_PAYLOAD = 16 * 1024 * 1024
 
+  def self.load_connect_lib
+    require "fiddle"
+    path = ENV["GRPC_DC_CONNECT_LIB"]
+    names = ["libdc_connect.so", "libdc_connect.dylib", "dc_connect.dll"]
+    lib = nil
+    last = nil
+    ([path] + names).compact.each do |cand|
+      begin
+        lib = Fiddle.dlopen(cand)
+        break
+      rescue Fiddle::DLError => e
+        last = e
+      end
+    end
+    raise "libdc_connect not found (set GRPC_DC_CONNECT_LIB): #{last}" if lib.nil?
+
+    lib
+  end
+
+  # Fiddle::Function table over the C ABI (Fiddle::Handle
+  # has no extern DSL; functions are bound explicitly).
+  # Select the shared Rust runtime before starting calls. Hold the library
+  # alongside its functions for the lifetime of the bindings.
+  def self.use_rust_control(path = nil, host: nil, struct_path: nil)
+    if host
+      raise ArgumentError, "choose one Rust control backend" if path || struct_path
+      @rust_control = wasm_control(host)
+      return nil
+    end
+    require "fiddle"
+    lib = path ? Fiddle.dlopen(path) : load_connect_lib
+    ptr = Fiddle::TYPE_VOIDP
+    size = Fiddle.const_defined?(:TYPE_SIZE_T) ? Fiddle::TYPE_SIZE_T : Fiddle::TYPE_LONG
+    @rust_control = {
+      library: lib,
+      struct: native_struct(struct_path || ENV["GRPCDC_STRUCTDC_LIB"], ptr, size),
+      timeout_parts: Fiddle::Function.new(lib["dc_control_timeout_parts"], [ptr, size, ptr], Fiddle::TYPE_LONG_LONG),
+      timeout_encode: Fiddle::Function.new(lib["dc_control_timeout_encode"], [-Fiddle::TYPE_LONG_LONG, ptr, size], size),
+      traceparent: Fiddle::Function.new(lib["dc_control_traceparent"], [ptr, size], Fiddle::TYPE_INT),
+      frame_write: Fiddle::Function.new(lib["dc_control_frame_write"], [-Fiddle::TYPE_LONG_LONG, -Fiddle::TYPE_LONG_LONG, -Fiddle::TYPE_LONG_LONG, ptr, size], Fiddle::TYPE_LONG_LONG),
+      frame_read: Fiddle::Function.new(lib["dc_control_frame_read"], [ptr, size, -Fiddle::TYPE_LONG_LONG], Fiddle::TYPE_LONG_LONG),
+      json: Fiddle::Function.new(lib["dc_control_json"], [Fiddle::TYPE_INT, ptr, size, ptr, size], Fiddle::TYPE_LONG_LONG),
+      pb_write: Fiddle::Function.new(lib["dc_control_pb_write"], [-Fiddle::TYPE_LONG_LONG, ptr, size], size),
+      pb_scan: Fiddle::Function.new(lib["dc_control_pb_scan"], [ptr, size, size, Fiddle::TYPE_INT, ptr, size], Fiddle::TYPE_LONG_LONG),
+    }.freeze
+    nil
+  end
+
+  def self.native_struct(path, ptr, size)
+    return nil if path.nil? || path.empty?
+    lib = Fiddle.dlopen(path)
+    ops = {
+      library: lib,
+      encode: Fiddle::Function.new(lib["grpcdc_struct_encode"], [ptr, size, ptr, size, ptr, size, ptr, ptr, ptr], Fiddle::TYPE_INT),
+      decode: Fiddle::Function.new(lib["grpcdc_struct_decode"], [ptr, size, ptr, size, ptr, size, ptr, ptr, ptr], Fiddle::TYPE_INT),
+      free: Fiddle::Function.new(lib["grpcdc_struct_free"], [ptr, size], Fiddle::TYPE_VOID),
+      error_free: Fiddle::Function.new(lib["grpcdc_struct_error_free"], [ptr], Fiddle::TYPE_VOID),
+    }.freeze
+    lambda do |descriptor, name, data, encode|
+      op = ops[encode ? :encode : :decode]
+      out, len, err = Array.new(3) { [0].pack("J") }
+      begin
+        rc = op.call(descriptor, descriptor.bytesize, name, name.bytesize, data, data.bytesize, out, len, err)
+        if rc != 0
+          error = err.unpack1("J")
+          reason = error.zero? ? "struct codec failed" : Fiddle::Pointer.new(error).to_s
+          raise StatusError.new(CODE_INVALID_ARGUMENT, reason)
+        end
+        length = len.unpack1("J")
+        length.zero? ? "".b : Fiddle::Pointer.new(out.unpack1("J")).to_s(length)
+      ensure
+        output, error = out.unpack1("J"), err.unpack1("J")
+        ops[:free].call(output, len.unpack1("J")) unless output.zero?
+        ops[:error_free].call(error) unless error.zero?
+      end
+    end
+  end
+  private_class_method :native_struct
+
+  # Bind the same operations as Fiddle. Only byte conversion and copying
+  # to the caller's output buffer depend on the Ruby/WASI host.
+  def self.wasm_control(host)
+    # Ruby/WASI has 31-bit small integers. Each unsigned word still fits
+    # exactly in a double even when it is represented as a Ruby Bignum.
+    call = ->(op, text = "", a = 0, b = 0, c = 0) { host.call(:invoke, op, text, a.to_f, b.to_f, c.to_f).to_s }
+    copy = lambda do |bytes, out|
+      out[0, bytes.bytesize] = bytes if bytes.bytesize <= out.bytesize
+      bytes.bytesize
+    end
+    counted = lambda do |out, value|
+      bytes = value.unpack1("m0")
+      n = bytes.unpack1("l<")
+      copy.call(bytes.byteslice(4..), out) if n > 0
+      n
+    end
+    {
+      pb_write: lambda do |value, out, _cap|
+        copy.call(call.call("pbWrite", "", value & 0xffffffff, value >> 32).unpack1("m0"), out)
+      end,
+      pb_scan: lambda do |prefix, _size, total, wire, out, _cap|
+        counted.call(out, call.call("pbScan", [prefix].pack("m0"), total, wire))
+      end,
+      frame_write: lambda do |kind, id, size, out, _cap|
+        counted.call(out, call.call("frameWrite", "", kind, id, size))
+      end,
+      frame_read: lambda do |data, size, total|
+        call.call("frameRead", [data.byteslice(0, size)].pack("m0"), total).to_i
+      end,
+      json: lambda do |op, data, _size, out, _cap|
+        result = call.call("json", [data].pack("m0"), op)
+        result.empty? ? -1 : copy.call(result.unpack1("m0"), out)
+      end,
+      traceparent: ->(text, _size) { call.call("traceparent", text).to_i },
+      timeout_encode: ->(ms, out, _cap) { copy.call(call.call("timeoutEncode", ms.to_s), out) },
+      timeout_parts: lambda do |text, _size, out|
+        result = call.call("timeoutParts", text)
+        next -1 if result.empty?
+        seconds, nanos = result.split.map(&:to_i)
+        copy.call([nanos].pack("L"), out)
+        seconds
+      end,
+      struct: lambda do |descriptor, name, data, encode|
+        request = [name, [descriptor].pack("m0"), [data].pack("m0")].join("\n")
+        result = call.call("struct", request, encode ? 1 : 0)
+        raise StatusError.new(CODE_INVALID_ARGUMENT, result[1..]) if result.start_with?("!")
+        result.unpack1("m0")
+      end
+    }.freeze
+  end
+  private_class_method :wasm_control
+
+  def self.rust_control
+    @rust_control
+  end
+
+  def self.pb_write(value)
+    out = "\0".b * 10
+    n = @rust_control[:pb_write].call(value, out, out.bytesize)
+    out.byteslice(0, n)
+  end
+
+  def self.pb_scan(buf, pos, wire)
+    prefix = buf.byteslice(pos, 20)
+    out = "\0".b * 16
+    n = @rust_control[:pb_scan].call(prefix, prefix.bytesize, buf.bytesize - pos, wire, out, out.bytesize)
+    raise ArgumentError, "invalid protobuf field" if n <= 0
+    [n, *out.unpack("V2Q<")]
+  end
+
   # Canonical status name ("CODE_N" for unknown codes).
   def self.status_name(code)
     STATUS_NAMES.fetch(code, "CODE_#{code}")
@@ -84,6 +233,11 @@ module Grpcdc
   def self.parse_traceparent(value)
     return nil unless value.is_a?(String)
 
+    if @rust_control
+      sampled = @rust_control[:traceparent].call(value, value.bytesize)
+      return nil if sampled.negative?
+      return [value.byteslice(3, 32), value.byteslice(36, 16), sampled == 1]
+    end
     parts = value.split("-", 5)
     return nil if parts.length < 4 || (parts[0] == "00" && parts.length != 4)
     return nil unless parts[0].match?(/\A[0-9a-f]{2}\z/) && parts[0] != "ff"
@@ -200,15 +354,26 @@ module Grpcdc
 
     # Build one DataChannel message: header + payload.
     def encode_frame(frame_type, stream_id, payload)
-      unless FRAME_NAMES.value?(frame_type)
-        raise StatusError.new(CODE_INVALID_ARGUMENT, "unknown frame type #{frame_type}")
+      size = payload.bytesize
+      if (native = Grpcdc.rust_control)
+        head = "\0".b * HEADER_LEN
+        written = frame_type.is_a?(Integer) && frame_type.between?(0, 255) ?
+          native[:frame_write].call(frame_type, stream_id & 0xffffffff, size, head, HEADER_LEN) : -4
+        return head << payload.b if written == HEADER_LEN
+      elsif !FRAME_NAMES.value?(frame_type)
+        written = -4
+      elsif frame_type == FRAME_DATA && size > MAX_DATA_PAYLOAD
+        written = -3
+      elsif size > 0xffffffff
+        written = -5
+      else
+        return [frame_type, stream_id, size].pack("CNN") + payload.b
       end
-      payload = payload.b
-      if frame_type == FRAME_DATA && payload.bytesize > MAX_DATA_PAYLOAD
+      if written == -3
         raise StatusError.new(CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
       end
-
-      [frame_type, stream_id, payload.bytesize].pack("CNN") + payload
+      message = written == -4 ? "unknown frame type #{frame_type}" : "payload length exceeds wire range"
+      raise StatusError.new(CODE_INVALID_ARGUMENT, message)
     end
 
     # Parse one DataChannel message -> [frame_type, stream_id, payload].
@@ -219,21 +384,78 @@ module Grpcdc
           "frame shorter than 9-byte header: #{data.bytesize} bytes"
         )
       end
-      frame_type, stream_id, length = data.byteslice(0, HEADER_LEN).unpack("CNN")
-      if length != data.bytesize - HEADER_LEN
+      if (native = Grpcdc.rust_control)
+        tag = native[:frame_read].call(data, HEADER_LEN, data.bytesize)
+      else
+        kind, id, length = data.unpack("CNN")
+        tag = if length != data.bytesize - HEADER_LEN
+                -2
+              elsif kind == FRAME_DATA && length > MAX_DATA_PAYLOAD
+                -3
+              else
+                (kind << 32) | id
+              end
+      end
+      if tag == -3
+        raise StatusError.new(CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
+      end
+      if tag < 0
+        length = data.byteslice(5, 4).unpack1("N")
         raise StatusError.new(
           CODE_INVALID_ARGUMENT,
           "payload length #{length} does not match message size #{data.bytesize}"
         )
       end
-      if frame_type == FRAME_DATA && length > MAX_DATA_PAYLOAD
-        raise StatusError.new(CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
-      end
+      [tag >> 32, tag & 0xffffffff, data.byteslice(HEADER_LEN..-1) || "".b]
+    end
 
-      [frame_type, stream_id, data.byteslice(HEADER_LEN..-1) || "".b]
+    def control_json(op, data)
+      size = [data.bytesize + 64, 4096].min
+      loop do
+        out = "\0".b * size
+        n = Grpcdc.rust_control[:json].call(op, data, data.bytesize, out, size)
+        raise ArgumentError, "invalid control payload" if n < 0
+        return out.byteslice(0, n) if n <= size
+        size = n
+      end
+    end
+
+    def read_control(kind, payload)
+      data = control_json(kind, payload)
+      pos = 1
+      string = lambda do
+        len = data.unpack1("V", offset: pos)
+        pos += 4 + len
+        data.byteslice(pos - len, len).force_encoding(Encoding::UTF_8)
+      end
+      text = string.call
+      metadata = {}
+      while pos < data.bytesize
+        key = string.call
+        metadata[key] = string.call
+      end
+      [data.getbyte(0), text, metadata]
+    end
+
+    def write_control(kind, tag, text, metadata)
+      data = tag.chr(Encoding::BINARY)
+      append = lambda do |value|
+        raw = value.to_s.b
+        data << [raw.bytesize].pack("V") << raw
+      end
+      append.call(text)
+      metadata&.each do |key, value|
+        append.call(key)
+        append.call(value)
+      end
+      control_json(-kind, data)
     end
 
     def headers_frame(stream_id, path, metadata)
+      if Grpcdc.rust_control
+        raw = write_control(FRAME_HEADERS, path.nil? ? 0 : 1, path, metadata)
+        return encode_frame(FRAME_HEADERS, stream_id, raw)
+      end
       body = {}
       body["path"] = path unless path.nil?
       body["metadata"] = metadata if metadata && !metadata.empty?
@@ -242,8 +464,12 @@ module Grpcdc
 
     def parse_headers(payload)
       begin
+        if Grpcdc.rust_control
+          present, path, metadata = read_control(FRAME_HEADERS, payload)
+          return Headers.new(present == 1 ? path : nil, metadata)
+        end
         body = JSON.parse(payload.dup.force_encoding(Encoding::UTF_8))
-      rescue JSON::ParserError, EncodingError => e
+      rescue JSON::ParserError, EncodingError, ArgumentError => e
         raise StatusError.new(CODE_INVALID_ARGUMENT, "bad HEADERS payload: #{e.message}")
       end
       unless body.is_a?(Hash)
@@ -257,11 +483,16 @@ module Grpcdc
       Headers.new(body["path"], metadata)
     end
 
-        # gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
+    # gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
     # units H/M/S/m/u/n (at most 8 digits). Encoding uses
     # milliseconds or coarser units, rounded up to fit eight digits.
     def encode_timeout(seconds)
       return "0m" unless seconds > 0
+      if (native = Grpcdc.rust_control)
+        buf = "\0".b * 10
+        size = native[:timeout_encode].call([seconds * 1000.0, 359999996400000].min.ceil, buf, buf.bytesize)
+        return buf.byteslice(0, size).force_encoding(Encoding::UTF_8)
+      end
       return "#{(seconds * 1000.0).ceil}m" if seconds * 1000.0 <= 99999999
       return "#{seconds.ceil}S" if seconds <= 99999999
       return "#{(seconds / 60.0).ceil}M" if seconds <= 99999999 * 60
@@ -273,6 +504,11 @@ module Grpcdc
     def parse_timeout(text)
       return nil unless text.is_a?(String) && text.length >= 2 && text.length <= 9
 
+      if (native = Grpcdc.rust_control)
+        nanos = [0].pack("L")
+        seconds = native[:timeout_parts].call(text, text.bytesize, nanos)
+        return seconds.negative? ? nil : seconds + nanos.unpack1("L") / 1e9
+      end
       digits = text[0...-1]
       return nil unless digits.match?(/\A\d+\z/)
 
@@ -287,13 +523,23 @@ module Grpcdc
       end
     end
 
-def status_frame(frame_type, stream_id, status)
+    def status_frame(frame_type, stream_id, status)
+      if Grpcdc.rust_control
+        raw = write_control(FRAME_TRAILERS, status.code, status.message, status.trailers)
+        return encode_frame(frame_type, stream_id, raw)
+      end
       body = { "code" => status.code, "message" => status.message }
       body["metadata"] = status.trailers if status.trailers && !status.trailers.empty?
       encode_frame(frame_type, stream_id, JSON.generate(body).b)
     end
 
     def parse_status(payload)
+      if Grpcdc.rust_control
+        code, message, trailers = read_control(FRAME_TRAILERS, payload)
+        status = StatusError.new(code, message)
+        status.trailers = trailers
+        return status
+      end
       body = JSON.parse(payload.dup.force_encoding(Encoding::UTF_8))
       status = StatusError.new(Integer(body.fetch("code")), String(body["message"] || ""))
       md = body["metadata"]

@@ -4,109 +4,10 @@
 
 """Generated protobuf messages (dependency-free wire format)."""
 
-import struct as _struct
-
-
-def _append_varint(out, value):
-    v = value & 0xFFFFFFFFFFFFFFFF
-    while v > 0x7F:
-        out.append((v & 0x7F) | 0x80)
-        v >>= 7
-    out.append(v)
-    return out
-
-
-def _append_tag(out, field, wire):
-    return _append_varint(out, (field << 3) | wire)
-
-
-def _append_varint_field(out, field, value):
-    if value == 0:
-        return out
-    out = _append_tag(out, field, 0)
-    return _append_varint(out, value)
-
-
-def _append_bytes_field(out, field, data):
-    out = _append_tag(out, field, 2)
-    out = _append_varint(out, len(data))
-    out.extend(data)
-    return out
-
-
-def _append_string_field(out, field, value):
-    if value == "":
-        return out
-    return _append_bytes_field(out, field, value.encode("utf-8"))
-
-
-def _append_fixed_field(out, field, payload):
-    out = _append_tag(out, field, 1 if len(payload) == 8 else 5)
-    out.extend(payload)
-    return out
-
-
-class _Reader:
-    def __init__(self, buf):
-        self.buf = bytes(buf)
-        self.pos = 0
-
-    def varint(self):
-        result = 0
-        shift = 0
-        while True:
-            if self.pos >= len(self.buf):
-                raise ValueError("truncated varint")
-            b = self.buf[self.pos]
-            self.pos += 1
-            result |= (b & 0x7F) << shift
-            if not (b & 0x80):
-                return result
-            shift += 7
-            if shift >= 64:
-                raise ValueError("varint too long")
-
-    def take(self, n):
-        if self.pos + n > len(self.buf):
-            raise ValueError("truncated field")
-        value = self.buf[self.pos:self.pos + n]
-        self.pos += n
-        return value
-
-    def field(self):
-        if self.pos >= len(self.buf):
-            return None
-        start = self.pos
-        tag = self.varint()
-        num, wire = tag >> 3, tag & 7
-        if wire == 0:
-            return num, wire, self.varint(), self.buf[start:self.pos]
-        if wire == 2:
-            return num, wire, self.take(self.varint()), self.buf[start:self.pos]
-        if wire == 1:
-            return num, wire, self.take(8), self.buf[start:self.pos]
-        if wire == 5:
-            return num, wire, self.take(4), self.buf[start:self.pos]
-        raise ValueError("bad wire type")
-
-
-def _as_int32(value):
-    return ((value & 0xFFFFFFFF) ^ 0x80000000) - 0x80000000
-
-
-def _as_int64(value):
-    return ((value & 0xFFFFFFFFFFFFFFFF) ^ 0x8000000000000000) - 0x8000000000000000
-
-
-def _unzz32(value):
-    v = value & 0xFFFFFFFF
-    return (v >> 1) ^ -(v & 1)
-
-
-def _unzz64(value):
-    v = value & 0xFFFFFFFFFFFFFFFF
-    return (v >> 1) ^ -(v & 1)
-
+if __package__:
+    from .grpc_dc_support import _struct, _pb_core, _append_varint, _append_tag, _append_varint_field, _append_bytes_field, _append_string_field, _append_fixed_field, _Reader, _as_int32, _as_int64, _unzz32, _unzz64
+else:
+    from grpc_dc_support import _struct, _pb_core, _append_varint, _append_tag, _append_varint_field, _append_bytes_field, _append_string_field, _append_fixed_field, _Reader, _as_int32, _as_int64, _unzz32, _unzz64
 
 def _encode_OrcaLoadReport_RequestCostEntryEntry(key, value):
     out = bytearray()
@@ -124,9 +25,10 @@ def _decode_OrcaLoadReport_RequestCostEntryEntry(data):
         if item is None:
             return key, value
         num, wire, raw, _raw_bytes = item
-        if num == 1:
+        tag = num << 3 | wire
+        if tag == 10:
             key = raw.decode("utf-8")
-        elif num == 2:
+        elif tag == 17:
             value = _struct.unpack("<d", raw)[0]
 
 def _encode_OrcaLoadReport_UtilizationEntryEntry(key, value):
@@ -145,9 +47,10 @@ def _decode_OrcaLoadReport_UtilizationEntryEntry(data):
         if item is None:
             return key, value
         num, wire, raw, _raw_bytes = item
-        if num == 1:
+        tag = num << 3 | wire
+        if tag == 10:
             key = raw.decode("utf-8")
-        elif num == 2:
+        elif tag == 17:
             value = _struct.unpack("<d", raw)[0]
 
 class OrcaLoadReport:
@@ -176,7 +79,7 @@ class OrcaLoadReport:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.cpu_utilization = 0.0
         self.mem_utilization = 0.0
         self.rps_fractional = 0.0
@@ -186,22 +89,24 @@ class OrcaLoadReport:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 9:
                 self.cpu_utilization = _struct.unpack("<d", value)[0]
-            elif num == 2:
+            elif tag == 17:
                 self.mem_utilization = _struct.unpack("<d", value)[0]
-            elif num == 3:
+            elif tag == 25:
                 self.rps_fractional = _struct.unpack("<d", value)[0]
-            elif num == 4:
+            elif tag == 34:
                 k, val = _decode_OrcaLoadReport_RequestCostEntryEntry(value)
                 self.request_cost[k] = val
-            elif num == 5:
+            elif tag == 42:
                 k, val = _decode_OrcaLoadReport_UtilizationEntryEntry(value)
                 self.utilization[k] = val
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, OrcaLoadReport) and self.__dict__ == other.__dict__

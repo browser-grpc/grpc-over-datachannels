@@ -10,17 +10,12 @@ public sealed class DeleteTopologyResponse : IMarshaler, IUnmarshaler {
     public DeleteTopologyResponse() {}
     public byte[] MarshalDc() {
         var w = new Kafka_streamsPb.Writer();
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
-        var r = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                default: UnknownFields = Kafka_streamsPb.ConcatBytes(UnknownFields, field.RawValue); break;
-            }
-        }
+        UnknownFields = Kafka_streamsPb.ReadFields(data, field => {
+            return false;
+        });
     }
 }

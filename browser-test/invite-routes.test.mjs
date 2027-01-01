@@ -3,7 +3,7 @@ import {StunMessage} from "../webrtc/js/stun.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {automatic} from "../examples/rendezvous/invite-server.mjs";
-import {globalV6,acquire,monitor,upnpLease} from "../examples/rendezvous/routes.mjs";
+import {globalV6,acquire,monitor,upnpLease,gatewayInfo} from "../examples/rendezvous/routes.mjs";
 import {encodeInvite,decodeInvite,now} from "../examples/rendezvous/invite.mjs";
 import {replyHandler} from "../examples/rendezvous/prime.mjs";
 import {answerCode} from "../examples/rendezvous/reply.mjs";
@@ -11,6 +11,38 @@ import {answerCode} from "../examples/rendezvous/reply.mjs";
 const port=4031,addr="11.20.0.2:4031",router={local:"192.168.1.2",gateway:"192.168.1.1"};
 const descriptor={host:"11.20.0.2",port,iceUfrag:"abcdefgh",icePwd:"abcd1234".repeat(3),
   fingerprint:Array(32).fill("AF").join(":"),setup:"passive"};
+
+test("a default route without src uses the kernel route to its own gateway",async()=>{
+  const first="default via 192.168.1.1 dev eth0";
+  const other="default via 10.1.2.1 dev eth1 src 10.1.2.3 metric 500";
+  const connected="192.168.1.1 dev eth0 src 192.168.1.2 uid 1000\n    cache";
+  const calls=[];
+  const invoke=async(command,args,options)=>{
+    assert.equal(command,"ip");
+    assert.equal(options.timeout,2000);
+    calls.push(args.join(" "));
+    return {stdout:args[1]==="show"?first+"\n"+other:connected};
+  };
+  assert.deepEqual(await gatewayInfo(undefined,invoke),router);
+  assert.deepEqual(calls,["route show default","route get 192.168.1.1"]);
+  assert.deepEqual(await gatewayInfo(router.gateway,invoke),router);
+  assert.equal(calls.at(-1),"route get 192.168.1.1");
+  const cached=async()=>({stdout:first+" src 192.168.1.2\n"+other});
+  assert.deepEqual(await gatewayInfo(undefined,cached),router);
+});
+
+test("invitation routes require an attached private gateway and matching source",async()=>{
+  const first="default via 192.168.1.1 dev eth0";
+  for(const answer of ["192.168.1.1 via 10.0.0.1 dev eth0 src 10.0.0.2",
+    "192.168.1.1 dev eth1 src 10.0.0.2","192.168.1.1 dev eth0 src 203.0.113.4",
+    "192.168.1.1 dev eth0",""]) {
+    const invoke=async(_,args)=>({stdout:args[1]==="show"?first:answer});
+    await assert.rejects(gatewayInfo(undefined,invoke),/No local IPv4 gateway/);
+  }
+  await assert.rejects(gatewayInfo("203.0.113.1",assert.fail),/private IPv4 gateway/);
+  await assert.rejects(gatewayInfo(router.gateway,async()=>({stdout:
+    "192.168.1.1 via 10.0.0.1 dev eth0 src 10.0.0.2"})),/No local IPv4 gateway/);
+});
 
 test("explicit endpoints win and IPv6 fits one short invitation",async()=>{
   assert.deepEqual(await automatic({DIRECT_AUTO:"1",DIRECT_PUBLIC:addr}),{external:addr});

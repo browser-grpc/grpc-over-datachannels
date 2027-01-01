@@ -67,7 +67,7 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown
           cargo install wasm-bindgen-cli --locked --version 0.2.100
-          for c in sctp dtls ice; do (cd crates/dc-$c-wasm && cargo build --locked --release --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir ../../browser-test/dc_${c}_gen target/wasm32-unknown-unknown/release/dc_${c}_wasm.wasm); done
+          for c in sctp dtls ice; do bash scripts/build-wasm-core.sh $c; done
       - working-directory: js
         run: npm publish --provenance --access public
       - if: "!cancelled()"

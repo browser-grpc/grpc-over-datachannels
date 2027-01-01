@@ -22,8 +22,10 @@ func main() {
 	}
 }
 
-func run() error {
-	transport := echo.NewStdioTransport(os.Stdout, os.Stdin)
+func run() (err error) {
+	transport := grpcdc.NewStdioTransport()
+	// The deadline watcher may still be writing the last reset to stdout.
+	defer func() { err = errors.Join(err, transport.CloseWrite()) }()
 	channel := grpcdc.NewChannel(transport)
 	client := echo.NewEchoClient(channel)
 	ctx := context.Background()

@@ -2,18 +2,19 @@
 <meta charset="utf-8">
 <title>Generated Connect Echo browser peer</title>
 <script type="module">
-import { connectChannel } from "./connect-endpoint.mjs";
+import { connectChannel, echoChannel } from "./connect-endpoint.mjs";
+import { offer, waitOpen } from "./rtc-fixtures.generated.mjs";
 import { Channel, Server } from "../js/index.js";
 import { connectFrameChannel, createConnectMuxChannel, serveGeneratedService } from "../js/src/connectmux.js";
 import { EchoClient, createEchoService } from "../js/examples/echo_grpc_dc.js";
 import { handlers, exercise } from "../js/examples/echo_interop.js";
 const pc = new RTCPeerConnection();
-const connect = new URLSearchParams(location.search).get("transport") !== "grpc";
-const dc = connect ? await connectChannel(pc) : pc.createDataChannel("grpc");
-const ready = dc.readyState === "open" ? Promise.resolve() : new Promise(resolve => dc.addEventListener("open", resolve, {once: true}));
-window.__acceptAnswer = sdp => pc.setRemoteDescription({type:"answer", sdp});
+const params = new URLSearchParams(location.search);
+const connect = params.get("sdk") !== "rust" && params.get("transport") !== "grpc" &&
+  !(params.get("codec") === "dcs1" && params.get("transport") === "connect");
+const dc = connect ? await connectChannel(pc) : await echoChannel(pc, new URLSearchParams(location.search).get("role") !== "server");
 window.__runServer = async () => {
-  await ready;
+  await waitOpen(dc);
   const service = createEchoService(handlers);
   if (connect) serveGeneratedService(connectFrameChannel(dc), service);
   else {
@@ -23,17 +24,11 @@ window.__runServer = async () => {
   }
 };
 window.__runWasm = async () => {
-  await ready;
+  await waitOpen(dc);
   const lines = [];
   const channel = connect ? createConnectMuxChannel(connectFrameChannel(dc)) : new Channel(dc);
   await exercise(new EchoClient(channel), line => lines.push(line));
   return {lines};
 };
-await pc.setLocalDescription();
-if (pc.iceGatheringState !== "complete") {
-  await new Promise(resolve => pc.onicegatheringstatechange = () => {
-    if (pc.iceGatheringState === "complete") resolve();
-  });
-}
-window.__offer = pc.localDescription.sdp;
+await offer(pc, dc);
 </script>

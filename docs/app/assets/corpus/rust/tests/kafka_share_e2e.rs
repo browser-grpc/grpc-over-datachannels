@@ -2,12 +2,8 @@
 //! explicit acknowledgements (ACCEPT retires, RELEASE
 //! redelivers with an incremented delivery count).
 //!
-//! Set KAFKA_PROXY_E2E_BROKER=host:port to run (Apache Kafka
-//! with share groups; Redpanda does not implement KIP-932).
-//! Without it the test is a no-op so plain `cargo test` stays
-//! green on machines without a broker. If the broker refuses
-//! the share heartbeat, the test reports and returns rather
-//! than failing a broker that cannot run share groups.
+//! Set KAFKA_PROXY_E2E_BROKER to a broker supporting KIP-932.
+//! Every open and delivery failure is fatal on this leg.
 
 use kafka_native::client::KafkaConfig;
 use kafka_service::KafkaService;
@@ -99,25 +95,9 @@ async fn kafka_share_group_accept_and_release() {
         })
         .await
         .expect("open share group");
-    if opened.error_code != 0 {
-        eprintln!(
-            "broker refused share group (error {}): KIP-932 unavailable here, skipping",
-            opened.error_code
-        );
-        return;
-    }
+    assert_eq!(opened.error_code, 0, "share open: {opened:?}");
     let session = opened.session_id.clone();
     assert!(!session.is_empty(), "{opened:?}");
-    // Assignment settles asynchronously (bounded in the
-    // service); it may still be empty here. Delivery below
-    // proves it arrived; no assignment + no delivery means
-    // the broker cannot initialize share state (skip there).
-    let assignment_empty = opened
-        .assignment
-        .as_ref()
-        .map(|a| a.partitions.is_empty())
-        .unwrap_or(true);
-
     // Initialize the share partition before producing: a
     // share partition's start offset is taken when it is
     // first fetched, so records produced before any fetch
@@ -149,15 +129,6 @@ async fn kafka_share_group_accept_and_release() {
 
     // First delivery of both records.
     let first = poll(&client, &session, 2).await;
-    if first.is_empty() && assignment_empty {
-        // The coordinator never assigned and nothing
-        // delivers: this broker cannot initialize share state
-        // (e.g. a combined-mode SASL fixture whose share
-        // persister cannot authenticate internally — the
-        // reference share consumer stalls identically there).
-        eprintln!("share assignment never delivered on this broker: skipping");
-        return;
-    }
     assert_eq!(first.len(), 2, "share delivery timed out: {first:?}");
     let values: Vec<String> = first
         .iter()

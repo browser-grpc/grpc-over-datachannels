@@ -19,13 +19,8 @@ public final class DeleteGroupOffsetsRequest implements grpcdc.Marshaler, grpcdc
         KafkaPb.Writer pbW = new KafkaPb.Writer();
         pbW.stringField(1, groupId);
         pbW.stringField(2, topic);
-        if (partitions != null && !partitions.isEmpty()) {
-            KafkaPb.Writer pbPayload = new KafkaPb.Writer();
-            for (Integer pbX : partitions) pbPayload.varint(pbX);
-            pbW.bytesField(3, pbPayload.toBytes());
-        }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        pbW.packed(3, partitions, (pbOut, pbX) -> pbOut.varint(pbX));
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -34,28 +29,20 @@ public final class DeleteGroupOffsetsRequest implements grpcdc.Marshaler, grpcdc
         groupId = "";
         topic = "";
         partitions = new java.util.ArrayList<>();
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     groupId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     topic = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
-                    if (pbField.wire == 2) {
-                        KafkaPb.Reader pbSub = new KafkaPb.Reader(pbField.bytesValue);
-                        while (!pbSub.done()) {
-                            partitions.add((int) pbSub.varint());
-                        }
-                    } else {
-                        partitions.add((int) pbField.varintValue);
-                    }
+                case (3 << 3) | 0, (3 << 3) | 2 -> {
+                    pbField.numbers(0, pbValue -> partitions.add((int) pbValue));
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

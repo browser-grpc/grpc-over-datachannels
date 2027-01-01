@@ -18,49 +18,12 @@ mod test_stub;
 mod orca_stub;
 
 use async_trait::async_trait;
-use bytes::Bytes;
-use futures_util::{Stream, StreamExt, TryStreamExt};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use futures_util::TryStreamExt;
 use grpc_dc::{
     CallCtx, DcTransport, Metadata, RequestStream, ResponseStream, Server, Status,
 };
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-struct StdioDc {
-    tx: tokio::sync::Mutex<tokio::io::Stdout>,
-    rx: tokio::sync::Mutex<tokio::io::Stdin>,
-}
-
-#[async_trait]
-impl DcTransport for StdioDc {
-    async fn send(&self, msg: Bytes) -> Result<(), Status> {
-        let mut tx = self.tx.lock().await;
-        tx.write_u32(msg.len() as u32)
-            .await
-            .map_err(|e| Status::unavailable(format!("stdio write: {e}")))?;
-        tx.write_all(&msg)
-            .await
-            .map_err(|e| Status::unavailable(format!("stdio write: {e}")))?;
-        tx.flush()
-            .await
-            .map_err(|e| Status::unavailable(format!("stdio write: {e}")))?;
-        Ok(())
-    }
-
-    async fn next(&self) -> Option<Result<Bytes, Status>> {
-        let mut rx = self.rx.lock().await;
-        let len = match rx.read_u32().await {
-            Ok(n) => n as usize,
-            Err(_) => return None,
-        };
-        let mut buf = vec![0u8; len];
-        match rx.read_exact(&mut buf).await {
-            Ok(_) => Some(Ok(Bytes::from(buf))),
-            Err(e) => Some(Err(Status::unavailable(format!("stdio read: {e}")))),
-        }
-    }
-}
 
 fn maybe_fail(status: &Option<Box<pb::EchoStatus>>) -> Result<(), Status> {
     if let Some(s) = status {
@@ -88,7 +51,7 @@ fn set_orca_trailer(ctx: &CallCtx, report: &pb::OrcaLoadReport) {
     let mut md = Metadata::new();
     md.insert(
         "endpoint-load-metrics-bin".into(),
-        pb::base64_encode(&pb::OrcaLoadReport::encode(report)),
+        STANDARD.encode(pb::OrcaLoadReport::encode(report)),
     );
     ctx.set_trailers(md);
 }
@@ -121,29 +84,41 @@ fn unary_response(req: &pb::SimpleRequest) -> Result<pb::SimpleResponse, Status>
     Ok(pb::SimpleResponse {
         payload: Some(Box::new(pb::Payload {
             r#type: req.response_type,
-            body: vec![0u8; req.response_size.max(0) as usize],
+            body: response_body(req.response_size)?,
             ..Default::default()
         })),
         ..Default::default()
     })
 }
 
+fn response_body(size: i32) -> Result<Vec<u8>, Status> {
+    let n = size.max(0) as usize;
+    if n > grpc_dc::codec::MAX_DATA_PAYLOAD {
+        return Err(Status::new(grpc_dc::Code::ResourceExhausted, "response exceeds message limit"));
+    }
+    Ok(vec![0; n])
+}
+
+// Retain only the response plan. Payloads are built on demand, even
+// for a half-duplex request that must finish before the first reply.
+fn plan(req: pb::StreamingOutputCallRequest) -> impl Iterator<Item = (pb::PayloadType, i32)> {
+    let kind = req.response_type;
+    req.response_parameters.into_iter().map(move |p| (kind, p.size))
+}
+
 fn response_stream(
-    req: &pb::StreamingOutputCallRequest,
-) -> Pin<Box<dyn Stream<Item = Result<pb::StreamingOutputCallResponse, Status>> + Send>> {
-    let responses: Vec<_> = req
-        .response_parameters
-        .iter()
-        .map(|p| pb::StreamingOutputCallResponse {
+    items: impl Iterator<Item = (pb::PayloadType, i32)> + Send + 'static,
+) -> ResponseStream<pb::StreamingOutputCallResponse> {
+    Box::pin(futures_util::stream::iter(items.map(|(kind, size)| {
+        Ok(pb::StreamingOutputCallResponse {
             payload: Some(Box::new(pb::Payload {
-                r#type: req.response_type,
-                body: vec![0u8; p.size.max(0) as usize],
+                r#type: kind,
+                body: response_body(size)?,
                 ..Default::default()
             })),
             ..Default::default()
         })
-        .collect();
-    Box::pin(futures_util::stream::iter(responses.into_iter().map(Ok)))
+    })))
 }
 
 struct TestServiceImpl {
@@ -201,7 +176,7 @@ impl test_stub::TestService for TestServiceImpl {
     ) -> Result<ResponseStream<pb::StreamingOutputCallResponse>, Status> {
         echo_metadata(&ctx);
         maybe_fail(&req.response_status)?;
-        Ok(response_stream(&req))
+        Ok(response_stream(plan(req)))
     }
 
     async fn streaming_input_call(
@@ -237,44 +212,21 @@ impl test_stub::TestService for TestServiceImpl {
     ) -> Result<ResponseStream<pb::StreamingOutputCallResponse>, Status> {
         echo_metadata(&ctx);
         let oob = self.oob.clone();
-        let stream = futures_util::stream::unfold(
-            (reqs, std::collections::VecDeque::new(), false),
-            move |(mut reqs, mut pending, mut done)| {
-                let oob = oob.clone();
-                async move {
-                    loop {
-                        if let Some(item) = pending.pop_front() {
-                            return Some((item, (reqs, pending, done)));
-                        }
-                        if done {
-                            return None;
-                        }
-                        match reqs.next().await {
-                            Some(Ok(req)) => {
-                                if let Some(r) = &req.orca_oob_report {
-                                    *oob.lock().unwrap() = Some(pb::OrcaLoadReport {
-                                        cpu_utilization: r.cpu_utilization,
-                                        mem_utilization: r.memory_utilization,
-                                        utilization: r.utilization.clone(),
-                                        ..Default::default()
-                                    });
-                                }
-                                match maybe_fail(&req.response_status) {
-                                    Ok(()) => {
-                                        let responses: Vec<_> =
-                                            response_stream(&req).collect().await;
-                                        pending.extend(responses);
-                                    }
-                                    Err(s) => return Some((Err(s), (reqs, pending, true))),
-                                }
-                            }
-                            Some(Err(s)) => return Some((Err(s), (reqs, pending, true))),
-                            None => return None,
-                        }
-                    }
-                }
-            },
-        );
+        let stream = reqs.map_ok(move |req| {
+            if let Some(r) = &req.orca_oob_report {
+                *oob.lock().unwrap() = Some(pb::OrcaLoadReport {
+                    cpu_utilization: r.cpu_utilization,
+                    mem_utilization: r.memory_utilization,
+                    utilization: r.utilization.clone(),
+                    ..Default::default()
+                });
+            }
+            if let Err(status) = maybe_fail(&req.response_status) {
+                return Box::pin(futures_util::stream::iter([Err(status)]))
+                    as ResponseStream<pb::StreamingOutputCallResponse>;
+            }
+            response_stream(plan(req))
+        }).try_flatten();
         Ok(Box::pin(stream))
     }
 
@@ -284,20 +236,16 @@ impl test_stub::TestService for TestServiceImpl {
         ctx: CallCtx,
     ) -> Result<ResponseStream<pb::StreamingOutputCallResponse>, Status> {
         echo_metadata(&ctx);
-        let reqs: Vec<_> = reqs.try_collect().await?;
-        let mut out = Vec::new();
-        for req in &reqs {
+        let mut reqs = reqs;
+        let mut items = Vec::new();
+        while let Some(req) = reqs.try_next().await? {
             maybe_fail(&req.response_status)?;
-            out.extend(req.response_parameters.iter().map(|p| pb::StreamingOutputCallResponse {
-                payload: Some(Box::new(pb::Payload {
-                    r#type: req.response_type,
-                    body: vec![0u8; p.size.max(0) as usize],
-                    ..Default::default()
-                })),
-                ..Default::default()
-            }));
+            if req.response_parameters.len() > grpc_dc::endpoint::MAX_QUEUED_FRAMES - items.len() {
+                return Err(Status::new(grpc_dc::Code::ResourceExhausted, "too many pending responses"));
+            }
+            items.extend(plan(req));
         }
-        Ok(Box::pin(futures_util::stream::iter(out.into_iter().map(Ok))))
+        Ok(response_stream(items.into_iter()))
     }
 
     async fn unimplemented_call(
@@ -336,10 +284,7 @@ impl orca_stub::OpenRcaService for OpenRcaServiceImpl {
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() {
     let oob = Arc::new(Mutex::new(None));
-    let transport: Arc<dyn DcTransport> = Arc::new(StdioDc {
-        tx: tokio::sync::Mutex::new(tokio::io::stdout()),
-        rx: tokio::sync::Mutex::new(tokio::io::stdin()),
-    });
+    let transport: Arc<dyn DcTransport> = Arc::new(grpc_dc::stdio_dc());
     Server::serve(
         transport,
         vec![

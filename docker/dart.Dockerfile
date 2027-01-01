@@ -5,9 +5,19 @@
 # docker/interop.Dockerfile for cross-language runs.
 #   docker build -f docker/dart.Dockerfile -t grpc-dc-dart .
 #   docker run --rm grpc-dc-dart
+FROM rust:1-bookworm AS runtime
+WORKDIR /src
+COPY rust ./rust
+COPY crates/dc-connect ./crates/dc-connect
+COPY webrtc/rust ./webrtc/rust
+COPY crates/kafka-native ./crates/kafka-native
+COPY crates/kafka-service ./crates/kafka-service
+RUN cd rust && cargo build --release --locked --lib
 FROM dart:stable
 WORKDIR /src
-RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs git && rm -rf /var/lib/apt/lists/*
+COPY --from=runtime /src/rust/target/release/libgrpc_dc.so ./rust/target/release/libgrpc_dc.so
+ENV GRPCDC_STRUCTDC_LIB=/src/rust/target/release/libgrpc_dc.so
 COPY dart ./dart
 COPY fixtures ./fixtures
 COPY bin ./bin
@@ -16,4 +26,4 @@ COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
 RUN mkdir -p dart/build && dart compile exe dart/tests/main.dart -o dart/build/tests && dart compile exe dart/examples/EchoServerStdio/main.dart -o dart/build/echo_server_stdio && dart compile exe dart/examples/EchoClientStdio/main.dart -o dart/build/echo_client_stdio && dart compile exe dart/examples/DynamicEchoServerStdio/main.dart -o dart/build/dynamic_echo_server_stdio
-CMD ["sh", "-c", "cd dart && ./build/tests TestCodec && ./build/tests TestClientInterceptors && ./build/tests TestEcho && ./build/tests TestBdd && ./build/tests TestBddSchemas && ./build/tests TestPbMessages"]
+CMD ["sh", "-c", "cd dart && ./build/tests TestCodec && ./build/tests TestClientInterceptors && ./build/tests TestStructCodec && ./build/tests TestEcho && ./build/tests TestBdd && ./build/tests TestDeadline && ./build/tests TestTracing && ./build/tests TestEventBus && ./build/tests TestBddSchemas && ./build/tests TestPbMessages"]

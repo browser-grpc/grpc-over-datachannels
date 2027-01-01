@@ -4,109 +4,10 @@
 
 """Generated protobuf messages (dependency-free wire format)."""
 
-import struct as _struct
-
-
-def _append_varint(out, value):
-    v = value & 0xFFFFFFFFFFFFFFFF
-    while v > 0x7F:
-        out.append((v & 0x7F) | 0x80)
-        v >>= 7
-    out.append(v)
-    return out
-
-
-def _append_tag(out, field, wire):
-    return _append_varint(out, (field << 3) | wire)
-
-
-def _append_varint_field(out, field, value):
-    if value == 0:
-        return out
-    out = _append_tag(out, field, 0)
-    return _append_varint(out, value)
-
-
-def _append_bytes_field(out, field, data):
-    out = _append_tag(out, field, 2)
-    out = _append_varint(out, len(data))
-    out.extend(data)
-    return out
-
-
-def _append_string_field(out, field, value):
-    if value == "":
-        return out
-    return _append_bytes_field(out, field, value.encode("utf-8"))
-
-
-def _append_fixed_field(out, field, payload):
-    out = _append_tag(out, field, 1 if len(payload) == 8 else 5)
-    out.extend(payload)
-    return out
-
-
-class _Reader:
-    def __init__(self, buf):
-        self.buf = bytes(buf)
-        self.pos = 0
-
-    def varint(self):
-        result = 0
-        shift = 0
-        while True:
-            if self.pos >= len(self.buf):
-                raise ValueError("truncated varint")
-            b = self.buf[self.pos]
-            self.pos += 1
-            result |= (b & 0x7F) << shift
-            if not (b & 0x80):
-                return result
-            shift += 7
-            if shift >= 64:
-                raise ValueError("varint too long")
-
-    def take(self, n):
-        if self.pos + n > len(self.buf):
-            raise ValueError("truncated field")
-        value = self.buf[self.pos:self.pos + n]
-        self.pos += n
-        return value
-
-    def field(self):
-        if self.pos >= len(self.buf):
-            return None
-        start = self.pos
-        tag = self.varint()
-        num, wire = tag >> 3, tag & 7
-        if wire == 0:
-            return num, wire, self.varint(), self.buf[start:self.pos]
-        if wire == 2:
-            return num, wire, self.take(self.varint()), self.buf[start:self.pos]
-        if wire == 1:
-            return num, wire, self.take(8), self.buf[start:self.pos]
-        if wire == 5:
-            return num, wire, self.take(4), self.buf[start:self.pos]
-        raise ValueError("bad wire type")
-
-
-def _as_int32(value):
-    return ((value & 0xFFFFFFFF) ^ 0x80000000) - 0x80000000
-
-
-def _as_int64(value):
-    return ((value & 0xFFFFFFFFFFFFFFFF) ^ 0x8000000000000000) - 0x8000000000000000
-
-
-def _unzz32(value):
-    v = value & 0xFFFFFFFF
-    return (v >> 1) ^ -(v & 1)
-
-
-def _unzz64(value):
-    v = value & 0xFFFFFFFFFFFFFFFF
-    return (v >> 1) ^ -(v & 1)
-
+if __package__:
+    from .grpc_dc_support import _struct, _pb_core, _append_varint, _append_tag, _append_varint_field, _append_bytes_field, _append_string_field, _append_fixed_field, _Reader, _as_int32, _as_int64, _unzz32, _unzz64
+else:
+    from grpc_dc_support import _struct, _pb_core, _append_varint, _append_tag, _append_varint_field, _append_bytes_field, _append_string_field, _append_fixed_field, _Reader, _as_int32, _as_int64, _unzz32, _unzz64
 
 class Compression:
     """Enum grpcdc.kafka.v1.Compression."""
@@ -157,21 +58,23 @@ class Header:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.key = ""
         self.value = b""
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.key = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.value = bytes(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, Header) and self.__dict__ == other.__dict__
@@ -203,7 +106,7 @@ class Record:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.key = b""
         self.value = b""
         self.headers = []
@@ -213,23 +116,25 @@ class Record:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.key = bytes(value)
-            elif num == 2:
+            elif tag == 18:
                 self.value = bytes(value)
-            elif num == 3:
+            elif tag == 26:
                 tmp = Header()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.headers.append(tmp2)
-            elif num == 4:
+            elif tag == 32:
                 self.timestamp_ms = _as_int64(value)
-            elif num == 5:
+            elif tag == 40:
                 self.null_key = (value != 0)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, Record) and self.__dict__ == other.__dict__
@@ -263,7 +168,7 @@ class FetchedRecord:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.offset = 0
         self.timestamp_ms = 0
         self.key = b""
@@ -274,25 +179,27 @@ class FetchedRecord:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.offset = _as_int64(value)
-            elif num == 2:
+            elif tag == 16:
                 self.timestamp_ms = _as_int64(value)
-            elif num == 3:
+            elif tag == 26:
                 self.key = bytes(value)
-            elif num == 4:
+            elif tag == 34:
                 self.value = bytes(value)
-            elif num == 5:
+            elif tag == 42:
                 tmp = Header()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.headers.append(tmp2)
-            elif num == 6:
+            elif tag == 48:
                 self.key_null = (value != 0)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, FetchedRecord) and self.__dict__ == other.__dict__
@@ -317,21 +224,23 @@ class TopicPartition:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topic = ""
         self.partition = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topic = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.partition = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, TopicPartition) and self.__dict__ == other.__dict__
@@ -357,21 +266,23 @@ class MetadataRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topics = []
         self.allow_auto_topic_creation = False
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topics.append(value.decode("utf-8"))
-            elif num == 2:
+            elif tag == 16:
                 self.allow_auto_topic_creation = (value != 0)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, MetadataRequest) and self.__dict__ == other.__dict__
@@ -400,7 +311,7 @@ class BrokerMetadata:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.node_id = 0
         self.host = ""
         self.port = 0
@@ -409,18 +320,20 @@ class BrokerMetadata:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.node_id = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 self.host = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24:
                 self.port = _as_int32(value)
-            elif num == 4:
+            elif tag == 34:
                 self.rack = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, BrokerMetadata) and self.__dict__ == other.__dict__
@@ -461,7 +374,7 @@ class PartitionMetadata:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.id = 0
         self.leader_id = 0
         self.leader_epoch = 0
@@ -472,32 +385,34 @@ class PartitionMetadata:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.id = _as_int32(value)
-            elif num == 2:
+            elif tag == 16:
                 self.leader_id = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.leader_epoch = _as_int32(value)
-            elif num == 4:
+            elif tag == 32 or tag == 34:
                 if wire == 2:
                     sub = _Reader(value)
                     while sub.pos < len(sub.buf):
                         self.replicas.append(_as_int32(sub.varint()))
                 else:
                     self.replicas.append(_as_int32(value))
-            elif num == 5:
+            elif tag == 40 or tag == 42:
                 if wire == 2:
                     sub = _Reader(value)
                     while sub.pos < len(sub.buf):
                         self.isr.append(_as_int32(sub.varint()))
                 else:
                     self.isr.append(_as_int32(value))
-            elif num == 6:
+            elif tag == 48:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, PartitionMetadata) and self.__dict__ == other.__dict__
@@ -527,7 +442,7 @@ class TopicMetadata:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.name = ""
         self.is_internal = False
         self.error_code = 0
@@ -536,21 +451,23 @@ class TopicMetadata:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.name = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.is_internal = (value != 0)
-            elif num == 3:
+            elif tag == 24:
                 self.error_code = _as_int32(value)
-            elif num == 4:
+            elif tag == 34:
                 tmp = PartitionMetadata()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.partitions.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, TopicMetadata) and self.__dict__ == other.__dict__
@@ -583,7 +500,7 @@ class MetadataResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.throttle_time_ms = 0
         self.brokers = []
         self.cluster_id = ""
@@ -593,26 +510,28 @@ class MetadataResponse:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.throttle_time_ms = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 tmp = BrokerMetadata()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.brokers.append(tmp2)
-            elif num == 3:
+            elif tag == 26:
                 self.cluster_id = value.decode("utf-8")
-            elif num == 4:
+            elif tag == 32:
                 self.controller_id = _as_int32(value)
-            elif num == 5:
+            elif tag == 42:
                 tmp = TopicMetadata()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.topics.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, MetadataResponse) and self.__dict__ == other.__dict__
@@ -637,21 +556,23 @@ class OpenProducerRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.transactional_id = ""
         self.transaction_timeout_ms = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.transactional_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.transaction_timeout_ms = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, OpenProducerRequest) and self.__dict__ == other.__dict__
@@ -680,7 +601,7 @@ class OpenProducerResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.session_id = ""
         self.producer_id = 0
         self.producer_epoch = 0
@@ -689,18 +610,20 @@ class OpenProducerResponse:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.session_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.producer_id = _as_int64(value)
-            elif num == 3:
+            elif tag == 24:
                 self.producer_epoch = _as_int32(value)
-            elif num == 4:
+            elif tag == 32:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, OpenProducerResponse) and self.__dict__ == other.__dict__
@@ -723,18 +646,20 @@ class CloseProducerRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.session_id = ""
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.session_id = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, CloseProducerRequest) and self.__dict__ == other.__dict__
@@ -757,18 +682,20 @@ class CloseProducerResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_code = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, CloseProducerResponse) and self.__dict__ == other.__dict__
@@ -793,21 +720,23 @@ class EndTransactionRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.session_id = ""
         self.commit = False
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.session_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.commit = (value != 0)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, EndTransactionRequest) and self.__dict__ == other.__dict__
@@ -830,18 +759,20 @@ class EndTransactionResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_code = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, EndTransactionResponse) and self.__dict__ == other.__dict__
@@ -879,7 +810,7 @@ class ProduceRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topic = ""
         self.partition = 0
         self.records = []
@@ -892,29 +823,31 @@ class ProduceRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topic = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.partition = _as_int32(value)
-            elif num == 3:
+            elif tag == 26:
                 tmp = Record()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.records.append(tmp2)
-            elif num == 4:
+            elif tag == 32:
                 self.acks = _as_int32(value)
-            elif num == 5:
+            elif tag == 40:
                 self.timeout_ms = _as_int32(value)
-            elif num == 6:
+            elif tag == 48:
                 self.compression = _as_int32(value)
-            elif num == 7:
+            elif tag == 58:
                 self.session_id = value.decode("utf-8")
-            elif num == 8:
+            elif tag == 66:
                 self.transactional_id = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ProduceRequest) and self.__dict__ == other.__dict__
@@ -943,7 +876,7 @@ class ProduceResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.partition = 0
         self.base_offset = 0
         self.log_append_time_ms = 0
@@ -952,18 +885,20 @@ class ProduceResponse:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.partition = _as_int32(value)
-            elif num == 2:
+            elif tag == 16:
                 self.base_offset = _as_int64(value)
-            elif num == 3:
+            elif tag == 24:
                 self.log_append_time_ms = _as_int64(value)
-            elif num == 4:
+            elif tag == 32:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ProduceResponse) and self.__dict__ == other.__dict__
@@ -998,7 +933,7 @@ class ConsumeRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topic = ""
         self.partition = 0
         self.offset = 0
@@ -1010,24 +945,26 @@ class ConsumeRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topic = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.partition = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.offset = _as_int64(value)
-            elif num == 4:
+            elif tag == 32:
                 self.max_records = _as_int32(value)
-            elif num == 5:
+            elif tag == 40:
                 self.max_wait_ms = _as_int32(value)
-            elif num == 6:
+            elif tag == 48:
                 self.min_bytes = _as_int32(value)
-            elif num == 7:
+            elif tag == 56:
                 self.read_committed = (value != 0)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ConsumeRequest) and self.__dict__ == other.__dict__
@@ -1059,7 +996,7 @@ class ConsumeResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topic = ""
         self.partition = 0
         self.high_watermark = 0
@@ -1069,23 +1006,25 @@ class ConsumeResponse:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topic = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.partition = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.high_watermark = _as_int64(value)
-            elif num == 4:
+            elif tag == 32:
                 self.error_code = _as_int32(value)
-            elif num == 5:
+            elif tag == 42:
                 tmp = FetchedRecord()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.records.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ConsumeResponse) and self.__dict__ == other.__dict__
@@ -1123,7 +1062,7 @@ class GroupSubscribeRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.group_id = ""
         self.topics = []
         self.group_instance_id = ""
@@ -1136,26 +1075,28 @@ class GroupSubscribeRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.group_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.topics.append(value.decode("utf-8"))
-            elif num == 3:
+            elif tag == 26:
                 self.group_instance_id = value.decode("utf-8")
-            elif num == 4:
+            elif tag == 32:
                 self.session_timeout_ms = _as_int32(value)
-            elif num == 5:
+            elif tag == 40:
                 self.max_poll_records = _as_int32(value)
-            elif num == 6:
+            elif tag == 50:
                 self.auto_offset_reset = value.decode("utf-8")
-            elif num == 7:
+            elif tag == 56:
                 self.read_committed = (value != 0)
-            elif num == 8:
+            elif tag == 66:
                 self.group_protocol = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, GroupSubscribeRequest) and self.__dict__ == other.__dict__
@@ -1186,7 +1127,7 @@ class GroupSubscribeResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.assignment = None
         self.batch = None
         self.group_error = None
@@ -1194,28 +1135,30 @@ class GroupSubscribeResponse:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.batch = None
                 self.group_error = None
                 tmp = Assignment()
                 tmp.unmarshal_dc(value)
                 self.assignment = tmp
-            elif num == 2:
+            elif tag == 18:
                 self.assignment = None
                 self.group_error = None
                 tmp = RecordBatch()
                 tmp.unmarshal_dc(value)
                 self.batch = tmp
-            elif num == 3:
+            elif tag == 26:
                 self.assignment = None
                 self.batch = None
                 tmp = GroupError()
                 tmp.unmarshal_dc(value)
                 self.group_error = tmp
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, GroupSubscribeResponse) and self.__dict__ == other.__dict__
@@ -1243,7 +1186,7 @@ class Assignment:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.generation_id = 0
         self.member_id = ""
         self.partitions = []
@@ -1251,19 +1194,21 @@ class Assignment:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.generation_id = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 self.member_id = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 26:
                 tmp = TopicPartition()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.partitions.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, Assignment) and self.__dict__ == other.__dict__
@@ -1293,7 +1238,7 @@ class RecordBatch:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topic = ""
         self.partition = 0
         self.high_watermark = 0
@@ -1302,21 +1247,23 @@ class RecordBatch:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topic = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.partition = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.high_watermark = _as_int64(value)
-            elif num == 4:
+            elif tag == 34:
                 tmp = FetchedRecord()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.records.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, RecordBatch) and self.__dict__ == other.__dict__
@@ -1341,21 +1288,23 @@ class GroupError:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_code = 0
         self.message = ""
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.error_code = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 self.message = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, GroupError) and self.__dict__ == other.__dict__
@@ -1384,7 +1333,7 @@ class ListOffsetsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topic = ""
         self.partition = 0
         self.timestamp = 0
@@ -1393,18 +1342,20 @@ class ListOffsetsRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topic = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.partition = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.timestamp = _as_int64(value)
-            elif num == 4:
+            elif tag == 32:
                 self.read_committed = (value != 0)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ListOffsetsRequest) and self.__dict__ == other.__dict__
@@ -1431,7 +1382,7 @@ class ListOffsetsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.offset = 0
         self.timestamp_ms = 0
         self.error_code = 0
@@ -1439,16 +1390,18 @@ class ListOffsetsResponse:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.offset = _as_int64(value)
-            elif num == 2:
+            elif tag == 16:
                 self.timestamp_ms = _as_int64(value)
-            elif num == 3:
+            elif tag == 24:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ListOffsetsResponse) and self.__dict__ == other.__dict__
@@ -1481,7 +1434,7 @@ class CommitOffsetRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.group_id = ""
         self.topic = ""
         self.partition = 0
@@ -1492,22 +1445,24 @@ class CommitOffsetRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.group_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.topic = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24:
                 self.partition = _as_int32(value)
-            elif num == 4:
+            elif tag == 32:
                 self.committed_offset = _as_int64(value)
-            elif num == 5:
+            elif tag == 42:
                 self.metadata = value.decode("utf-8")
-            elif num == 6:
+            elif tag == 50:
                 self.session_id = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, CommitOffsetRequest) and self.__dict__ == other.__dict__
@@ -1530,18 +1485,20 @@ class CommitOffsetResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_code = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, CommitOffsetResponse) and self.__dict__ == other.__dict__
@@ -1568,7 +1525,7 @@ class FetchOffsetRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.group_id = ""
         self.topic = ""
         self.partition = 0
@@ -1576,16 +1533,18 @@ class FetchOffsetRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.group_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.topic = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24:
                 self.partition = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, FetchOffsetRequest) and self.__dict__ == other.__dict__
@@ -1612,7 +1571,7 @@ class FetchOffsetResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.committed_offset = 0
         self.metadata = ""
         self.error_code = 0
@@ -1620,16 +1579,18 @@ class FetchOffsetResponse:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.committed_offset = _as_int64(value)
-            elif num == 2:
+            elif tag == 18:
                 self.metadata = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, FetchOffsetResponse) and self.__dict__ == other.__dict__
@@ -1656,7 +1617,7 @@ class NewTopic:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.name = ""
         self.num_partitions = 0
         self.replication_factor = 0
@@ -1664,16 +1625,18 @@ class NewTopic:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.name = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.num_partitions = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.replication_factor = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, NewTopic) and self.__dict__ == other.__dict__
@@ -1701,7 +1664,7 @@ class CreateTopicsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topics = []
         self.timeout_ms = 0
         self.validate_only = False
@@ -1709,19 +1672,21 @@ class CreateTopicsRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = NewTopic()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.topics.append(tmp2)
-            elif num == 2:
+            elif tag == 16:
                 self.timeout_ms = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.validate_only = (value != 0)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, CreateTopicsRequest) and self.__dict__ == other.__dict__
@@ -1746,21 +1711,23 @@ class TopicError:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.name = ""
         self.error_code = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.name = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, TopicError) and self.__dict__ == other.__dict__
@@ -1784,21 +1751,23 @@ class CreateTopicsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.results = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = TopicError()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.results.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, CreateTopicsResponse) and self.__dict__ == other.__dict__
@@ -1824,21 +1793,23 @@ class DeleteTopicsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topics = []
         self.timeout_ms = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topics.append(value.decode("utf-8"))
-            elif num == 2:
+            elif tag == 16:
                 self.timeout_ms = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DeleteTopicsRequest) and self.__dict__ == other.__dict__
@@ -1862,21 +1833,23 @@ class DeleteTopicsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.results = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = TopicError()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.results.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DeleteTopicsResponse) and self.__dict__ == other.__dict__
@@ -1901,21 +1874,23 @@ class ConfigEntry:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.name = ""
         self.value = ""
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.name = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.value = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ConfigEntry) and self.__dict__ == other.__dict__
@@ -1942,7 +1917,7 @@ class AlterConfigEntry:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.name = ""
         self.value = ""
         self.op = 0
@@ -1950,16 +1925,18 @@ class AlterConfigEntry:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.name = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.value = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24:
                 self.op = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, AlterConfigEntry) and self.__dict__ == other.__dict__
@@ -1989,7 +1966,7 @@ class DescribeConfigsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.resource_type = 0
         self.resource_name = ""
         self.config_keys = []
@@ -1998,18 +1975,20 @@ class DescribeConfigsRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.resource_type = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 self.resource_name = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 26:
                 self.config_keys.append(value.decode("utf-8"))
-            elif num == 4:
+            elif tag == 32:
                 self.include_synonyms = (value != 0)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DescribeConfigsRequest) and self.__dict__ == other.__dict__
@@ -2040,7 +2019,7 @@ class ConfigValue:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.name = ""
         self.value = ""
         self.read_only = False
@@ -2050,20 +2029,22 @@ class ConfigValue:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.name = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.value = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24:
                 self.read_only = (value != 0)
-            elif num == 4:
+            elif tag == 32:
                 self.source = _as_int32(value)
-            elif num == 5:
+            elif tag == 40:
                 self.is_sensitive = (value != 0)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ConfigValue) and self.__dict__ == other.__dict__
@@ -2089,24 +2070,26 @@ class DescribeConfigsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_code = 0
         self.values = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.error_code = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 tmp = ConfigValue()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.values.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DescribeConfigsResponse) and self.__dict__ == other.__dict__
@@ -2136,7 +2119,7 @@ class AlterConfigsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.resource_type = 0
         self.resource_name = ""
         self.entries = []
@@ -2145,21 +2128,23 @@ class AlterConfigsRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.resource_type = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 self.resource_name = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 26:
                 tmp = AlterConfigEntry()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.entries.append(tmp2)
-            elif num == 4:
+            elif tag == 32:
                 self.validate_only = (value != 0)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, AlterConfigsRequest) and self.__dict__ == other.__dict__
@@ -2182,18 +2167,20 @@ class AlterConfigsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_code = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, AlterConfigsResponse) and self.__dict__ == other.__dict__
@@ -2222,7 +2209,7 @@ class CreatePartitionsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topic = ""
         self.total_count = 0
         self.validate_only = False
@@ -2231,18 +2218,20 @@ class CreatePartitionsRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topic = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.total_count = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.validate_only = (value != 0)
-            elif num == 4:
+            elif tag == 32:
                 self.timeout_ms = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, CreatePartitionsRequest) and self.__dict__ == other.__dict__
@@ -2265,18 +2254,20 @@ class CreatePartitionsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_code = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, CreatePartitionsResponse) and self.__dict__ == other.__dict__
@@ -2303,7 +2294,7 @@ class DeleteRecordsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topic = ""
         self.partition = 0
         self.before_offset = 0
@@ -2311,16 +2302,18 @@ class DeleteRecordsRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topic = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.partition = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.before_offset = _as_int64(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DeleteRecordsRequest) and self.__dict__ == other.__dict__
@@ -2345,21 +2338,23 @@ class DeleteRecordsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.low_watermark = 0
         self.error_code = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.low_watermark = _as_int64(value)
-            elif num == 2:
+            elif tag == 16:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DeleteRecordsResponse) and self.__dict__ == other.__dict__
@@ -2380,13 +2375,15 @@ class ListGroupsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
+            unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ListGroupsRequest) and self.__dict__ == other.__dict__
@@ -2413,7 +2410,7 @@ class GroupListing:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.group_id = ""
         self.protocol_type = ""
         self.group_state = ""
@@ -2421,16 +2418,18 @@ class GroupListing:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.group_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.protocol_type = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 26:
                 self.group_state = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, GroupListing) and self.__dict__ == other.__dict__
@@ -2456,24 +2455,26 @@ class ListGroupsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_code = 0
         self.groups = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.error_code = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 tmp = GroupListing()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.groups.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ListGroupsResponse) and self.__dict__ == other.__dict__
@@ -2497,18 +2498,20 @@ class DescribeGroupsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.group_ids = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.group_ids.append(value.decode("utf-8"))
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DescribeGroupsRequest) and self.__dict__ == other.__dict__
@@ -2538,7 +2541,7 @@ class GroupMember:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.member_id = ""
         self.client_id = ""
         self.client_host = ""
@@ -2547,21 +2550,23 @@ class GroupMember:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.member_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.client_id = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 26:
                 self.client_host = value.decode("utf-8")
-            elif num == 4:
+            elif tag == 34:
                 tmp = TopicPartition()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.assignment.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, GroupMember) and self.__dict__ == other.__dict__
@@ -2595,7 +2600,7 @@ class DescribedGroup:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.group_id = ""
         self.error_code = 0
         self.group_state = ""
@@ -2606,25 +2611,27 @@ class DescribedGroup:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.group_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.error_code = _as_int32(value)
-            elif num == 3:
+            elif tag == 26:
                 self.group_state = value.decode("utf-8")
-            elif num == 4:
+            elif tag == 34:
                 self.protocol_type = value.decode("utf-8")
-            elif num == 5:
+            elif tag == 42:
                 self.protocol = value.decode("utf-8")
-            elif num == 6:
+            elif tag == 50:
                 tmp = GroupMember()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.members.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DescribedGroup) and self.__dict__ == other.__dict__
@@ -2648,21 +2655,23 @@ class DescribeGroupsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.groups = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = DescribedGroup()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.groups.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DescribeGroupsResponse) and self.__dict__ == other.__dict__
@@ -2686,18 +2695,20 @@ class DeleteGroupsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.group_ids = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.group_ids.append(value.decode("utf-8"))
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DeleteGroupsRequest) and self.__dict__ == other.__dict__
@@ -2722,21 +2733,23 @@ class GroupErrorResult:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.group_id = ""
         self.error_code = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.group_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, GroupErrorResult) and self.__dict__ == other.__dict__
@@ -2760,21 +2773,23 @@ class DeleteGroupsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.results = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = GroupErrorResult()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.results.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DeleteGroupsResponse) and self.__dict__ == other.__dict__
@@ -2805,7 +2820,7 @@ class DeleteGroupOffsetsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.group_id = ""
         self.topic = ""
         self.partitions = []
@@ -2813,13 +2828,15 @@ class DeleteGroupOffsetsRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.group_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.topic = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24 or tag == 26:
                 if wire == 2:
                     sub = _Reader(value)
                     while sub.pos < len(sub.buf):
@@ -2827,7 +2844,7 @@ class DeleteGroupOffsetsRequest:
                 else:
                     self.partitions.append(_as_int32(value))
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DeleteGroupOffsetsRequest) and self.__dict__ == other.__dict__
@@ -2850,18 +2867,20 @@ class DeleteGroupOffsetsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_code = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DeleteGroupOffsetsResponse) and self.__dict__ == other.__dict__
@@ -2896,7 +2915,7 @@ class Acl:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.resource_type = 0
         self.resource_name = ""
         self.pattern_type = 0
@@ -2908,24 +2927,26 @@ class Acl:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.resource_type = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 self.resource_name = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24:
                 self.pattern_type = _as_int32(value)
-            elif num == 4:
+            elif tag == 34:
                 self.principal = value.decode("utf-8")
-            elif num == 5:
+            elif tag == 42:
                 self.host = value.decode("utf-8")
-            elif num == 6:
+            elif tag == 48:
                 self.operation = _as_int32(value)
-            elif num == 7:
+            elif tag == 56:
                 self.permission_type = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, Acl) and self.__dict__ == other.__dict__
@@ -2948,20 +2969,22 @@ class DescribeAclsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.filter = None
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = Acl()
                 tmp.unmarshal_dc(value)
                 self.filter = tmp
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DescribeAclsRequest) and self.__dict__ == other.__dict__
@@ -2987,24 +3010,26 @@ class DescribeAclsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_code = 0
         self.acls = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.error_code = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 tmp = Acl()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.acls.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DescribeAclsResponse) and self.__dict__ == other.__dict__
@@ -3028,21 +3053,23 @@ class CreateAclsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.acls = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = Acl()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.acls.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, CreateAclsRequest) and self.__dict__ == other.__dict__
@@ -3069,15 +3096,17 @@ class CreateAclsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_codes = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8 or tag == 10:
                 if wire == 2:
                     sub = _Reader(value)
                     while sub.pos < len(sub.buf):
@@ -3085,7 +3114,7 @@ class CreateAclsResponse:
                 else:
                     self.error_codes.append(_as_int32(value))
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, CreateAclsResponse) and self.__dict__ == other.__dict__
@@ -3109,21 +3138,23 @@ class DeleteAclsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.filters = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = Acl()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.filters.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DeleteAclsRequest) and self.__dict__ == other.__dict__
@@ -3150,15 +3181,17 @@ class DeleteAclsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_codes = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8 or tag == 10:
                 if wire == 2:
                     sub = _Reader(value)
                     while sub.pos < len(sub.buf):
@@ -3166,7 +3199,7 @@ class DeleteAclsResponse:
                 else:
                     self.error_codes.append(_as_int32(value))
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DeleteAclsResponse) and self.__dict__ == other.__dict__
@@ -3187,13 +3220,15 @@ class ListTransactionsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
+            unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ListTransactionsRequest) and self.__dict__ == other.__dict__
@@ -3220,7 +3255,7 @@ class TransactionListing:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.transactional_id = ""
         self.producer_id = 0
         self.transaction_state = ""
@@ -3228,16 +3263,18 @@ class TransactionListing:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.transactional_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.producer_id = _as_int64(value)
-            elif num == 3:
+            elif tag == 26:
                 self.transaction_state = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, TransactionListing) and self.__dict__ == other.__dict__
@@ -3263,24 +3300,26 @@ class ListTransactionsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_code = 0
         self.transactions = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.error_code = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 tmp = TransactionListing()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.transactions.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ListTransactionsResponse) and self.__dict__ == other.__dict__
@@ -3304,18 +3343,20 @@ class DescribeTransactionsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.transactional_ids = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.transactional_ids.append(value.decode("utf-8"))
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DescribeTransactionsRequest) and self.__dict__ == other.__dict__
@@ -3348,7 +3389,7 @@ class DescribedTransaction:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.transactional_id = ""
         self.error_code = 0
         self.producer_id = 0
@@ -3359,22 +3400,24 @@ class DescribedTransaction:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.transactional_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.error_code = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.producer_id = _as_int64(value)
-            elif num == 4:
+            elif tag == 32:
                 self.producer_epoch = _as_int32(value)
-            elif num == 5:
+            elif tag == 42:
                 self.transaction_state = value.decode("utf-8")
-            elif num == 6:
+            elif tag == 48:
                 self.last_update_timestamp_ms = _as_int64(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DescribedTransaction) and self.__dict__ == other.__dict__
@@ -3398,21 +3441,23 @@ class DescribeTransactionsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.transactions = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = DescribedTransaction()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.transactions.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DescribeTransactionsResponse) and self.__dict__ == other.__dict__
@@ -3442,7 +3487,7 @@ class OpenShareGroupRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.group_id = ""
         self.topics = []
         self.group_instance_id = ""
@@ -3451,18 +3496,20 @@ class OpenShareGroupRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.group_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.topics.append(value.decode("utf-8"))
-            elif num == 3:
+            elif tag == 26:
                 self.group_instance_id = value.decode("utf-8")
-            elif num == 4:
+            elif tag == 32:
                 self.session_timeout_ms = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, OpenShareGroupRequest) and self.__dict__ == other.__dict__
@@ -3489,7 +3536,7 @@ class OpenShareGroupResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.session_id = ""
         self.error_code = 0
         self.assignment = None
@@ -3497,18 +3544,20 @@ class OpenShareGroupResponse:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.session_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.error_code = _as_int32(value)
-            elif num == 3:
+            elif tag == 26:
                 tmp = Assignment()
                 tmp.unmarshal_dc(value)
                 self.assignment = tmp
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, OpenShareGroupResponse) and self.__dict__ == other.__dict__
@@ -3535,7 +3584,7 @@ class SharePollRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.session_id = ""
         self.max_records = 0
         self.max_wait_ms = 0
@@ -3543,16 +3592,18 @@ class SharePollRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.session_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.max_records = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.max_wait_ms = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, SharePollRequest) and self.__dict__ == other.__dict__
@@ -3592,7 +3643,7 @@ class SharePollRecord:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topic = ""
         self.partition = 0
         self.offset = 0
@@ -3606,31 +3657,33 @@ class SharePollRecord:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topic = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.partition = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.offset = _as_int64(value)
-            elif num == 4:
+            elif tag == 34:
                 self.key = bytes(value)
-            elif num == 5:
+            elif tag == 42:
                 self.value = bytes(value)
-            elif num == 6:
+            elif tag == 50:
                 tmp = Header()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.headers.append(tmp2)
-            elif num == 7:
+            elif tag == 56:
                 self.timestamp_ms = _as_int64(value)
-            elif num == 8:
+            elif tag == 64:
                 self.delivery_count = _as_int32(value)
-            elif num == 9:
+            elif tag == 72:
                 self.null_key = (value != 0)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, SharePollRecord) and self.__dict__ == other.__dict__
@@ -3656,24 +3709,26 @@ class SharePollResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.records = []
         self.error_code = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = SharePollRecord()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.records.append(tmp2)
-            elif num == 2:
+            elif tag == 16:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, SharePollResponse) and self.__dict__ == other.__dict__
@@ -3702,7 +3757,7 @@ class ShareAckEntry:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topic = ""
         self.partition = 0
         self.offset = 0
@@ -3711,18 +3766,20 @@ class ShareAckEntry:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topic = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.partition = _as_int32(value)
-            elif num == 3:
+            elif tag == 24:
                 self.offset = _as_int64(value)
-            elif num == 4:
+            elif tag == 32:
                 self.ack_type = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ShareAckEntry) and self.__dict__ == other.__dict__
@@ -3748,24 +3805,26 @@ class ShareAckRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.session_id = ""
         self.entries = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.session_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 tmp = ShareAckEntry()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.entries.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ShareAckRequest) and self.__dict__ == other.__dict__
@@ -3788,18 +3847,20 @@ class ShareAckResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_code = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ShareAckResponse) and self.__dict__ == other.__dict__
@@ -3822,18 +3883,20 @@ class CloseShareGroupRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.session_id = ""
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.session_id = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, CloseShareGroupRequest) and self.__dict__ == other.__dict__
@@ -3856,18 +3919,20 @@ class CloseShareGroupResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.error_code = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, CloseShareGroupResponse) and self.__dict__ == other.__dict__
@@ -3902,7 +3967,7 @@ class ShareGroupMember:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.member_id = ""
         self.member_epoch = 0
         self.client_id = ""
@@ -3913,25 +3978,27 @@ class ShareGroupMember:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.member_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.member_epoch = _as_int32(value)
-            elif num == 3:
+            elif tag == 26:
                 self.client_id = value.decode("utf-8")
-            elif num == 4:
+            elif tag == 34:
                 self.client_host = value.decode("utf-8")
-            elif num == 5:
+            elif tag == 42:
                 self.subscribed_topics.append(value.decode("utf-8"))
-            elif num == 6:
+            elif tag == 50:
                 tmp = TopicPartition()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.assignment.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ShareGroupMember) and self.__dict__ == other.__dict__
@@ -3965,7 +4032,7 @@ class ShareGroupDescription:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.group_id = ""
         self.error_code = 0
         self.state = ""
@@ -3976,25 +4043,27 @@ class ShareGroupDescription:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.group_id = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.error_code = _as_int32(value)
-            elif num == 3:
+            elif tag == 26:
                 self.state = value.decode("utf-8")
-            elif num == 4:
+            elif tag == 32:
                 self.group_epoch = _as_int32(value)
-            elif num == 5:
+            elif tag == 40:
                 self.assignment_epoch = _as_int32(value)
-            elif num == 6:
+            elif tag == 50:
                 tmp = ShareGroupMember()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.members.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ShareGroupDescription) and self.__dict__ == other.__dict__
@@ -4018,18 +4087,20 @@ class DescribeShareGroupsRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.group_ids = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.group_ids.append(value.decode("utf-8"))
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DescribeShareGroupsRequest) and self.__dict__ == other.__dict__
@@ -4055,24 +4126,26 @@ class DescribeShareGroupsResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.groups = []
         self.error_code = 0
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = ShareGroupDescription()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.groups.append(tmp2)
-            elif num == 2:
+            elif tag == 16:
                 self.error_code = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DescribeShareGroupsResponse) and self.__dict__ == other.__dict__

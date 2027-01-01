@@ -3,10 +3,9 @@
 // driven through the JS host adapter (js/rust-bridge.mjs) at
 // exactly the facade boundary (paths + protobuf bytes).
 //
-// Prereq: wasm-pack build --release --target web --out-dir pkg
+// Prereq: make wasm-bridge-gen (or wasm-pack build --release --target web)
 // Run:    node test/smoke.mjs
-import { readFileSync } from "node:fs";
-import init, { BridgeCore, BridgeServer } from "../pkg/dc_bridge_wasm.js";
+import { existsSync, readFileSync } from "node:fs";
 import {
   createRustGrpcDcBridge,
   createRustGrpcDcServerBridge,
@@ -16,7 +15,10 @@ import { memoryDataChannelPair } from "../../../js/src/loopback.js";
 import { EchoRequest, EchoResponse } from "../../../js/examples/echo_pb.js";
 import { createEchoService } from "../../../js/examples/echo_grpc_dc.js";
 
-await init(readFileSync(new URL("../pkg/dc_bridge_wasm_bg.wasm", import.meta.url)));
+const generated = new URL("../../../browser-test/dc_bridge_gen/", import.meta.url);
+const pkg = existsSync(new URL("dc_bridge_wasm.js", generated)) ? generated : new URL("../pkg/", import.meta.url);
+const {default:init, BridgeCore, BridgeServer} = await import(new URL("dc_bridge_wasm.js",pkg));
+await init({module_or_path:readFileSync(new URL("dc_bridge_wasm_bg.wasm", pkg))});
 
 const [a, b] = memoryDataChannelPair();
 const server = new Server();

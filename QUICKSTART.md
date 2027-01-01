@@ -53,7 +53,8 @@ Expect `unary: echo: hello`, ticks 0,1,2 and replies x,y. The WebSocket
 exchanges connection details. The calls use a real WebRTC DataChannel.
 If 8080 is busy, set PORT to another port. Stop the server with Ctrl+C.
 
-For an automated browser check on Linux with Playwright dependencies installed:
+The Playwright tests use Node.js 24.22.0 and its bundled npm.
+On Linux with the Playwright dependencies installed, run the automated check.
 
     (cd browser-test && npm ci && npx playwright install chromium)
     node browser-test/native_step2.mjs chromium

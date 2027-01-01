@@ -1,3 +1,5 @@
+import { sendWasmFrame } from "./worker-mailbox.mjs";
+
 // Worker host for the native Swift gRPC client (real grpcdc
 // runtime compiled as Embedded Swift to
 // wasm32-unknown-none-wasm). Same SharedArrayBuffer mailbox
@@ -20,7 +22,7 @@ const env = {
     return performance.now();
   },
   js_dc_send(ptr, len) {
-    postMessage({ t: "send", bytes: mem().slice(ptr, ptr + len) });
+    sendWasmFrame(instance, ptr, len);
   },
   // Returns message length, -1 on timeout, -2 when closed.
   js_dc_recv(ptr, cap, timeoutMs) {
@@ -80,6 +82,6 @@ onmessage = async (event) => {
     // run_echo_client only returns after reporting via
     // on_result/on_error (or never, if the peer stalls).
   } catch (err) {
-    postMessage({ t: "error", message: String(err?.message ?? err) });
+    postMessage({ t: "error", message: String(err?.stack ?? err?.message ?? err) });
   }
 };

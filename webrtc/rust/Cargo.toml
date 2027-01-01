@@ -16,6 +16,12 @@ std = []
 
 [dependencies]
 
+# These tests run the full DTLS handshake against real timers. With no
+# optimization, concurrent handshakes can spend the retransmission window
+# on CPU alone. Keep the test profile's debug assertions and overflow checks.
+[profile.test]
+opt-level = 1
+
 [[bin]]
 name = "dc-relay"
 path = "src/bin/dc-relay.rs"

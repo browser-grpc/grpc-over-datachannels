@@ -17,7 +17,7 @@ Run commands from the repository root. For a guided first run with Docker Compos
 
 ## Use it in your project
 
-npm install grpc-dc — or copy this directory; there are no dependencies. TypeScript types ship in `index.d.ts`.
+npm install grpc-dc — or copy this directory; there are no dependencies. The root and all public subpaths include generated TypeScript declarations. Load the optional Rust/WASM backend with `grpc-dc/rust`.
 
 ## Regenerate stubs for your schema
 

@@ -5,7 +5,7 @@ import {pathToFileURL} from "node:url";
 const dir = process.env.CONNECT_REPORT_DIR;
 if (!dir) throw Error("Set CONNECT_REPORT_DIR to the matrix results directory");
 const app = existsSync("webapp/compatibility.mjs") ? "webapp" : "docs/app";
-const {report} = await import(pathToFileURL(join(app, "compatibility.mjs")));
+const viewer = await import(pathToFileURL(join(app, "compatibility.mjs")));
 const files = new Map();
 for (const sub of ["", "chromium", "firefox", "webkit"]) {
   if (!existsSync(join(dir, sub))) continue;
@@ -14,8 +14,16 @@ for (const sub of ["", "chromium", "firefox", "webkit"]) {
     files.set(sub ? sub + "/" + name : name, JSON.parse(readFileSync(join(dir, sub, name), "utf8")));
   }
 }
-const result = report(files, process.argv.includes("--browser-only"));
-const head = readFileSync(join(app, "compatibility.html"), "utf8").split("<!-- interactive -->")[0];
-writeFileSync(join(dir, "compatibility.html"), head + result.html);
-console.log(result.summary);
-if (!result.ok) process.exitCode = 1;
+if (process.argv.includes("--linked")) {
+  const {linkedReport} = await import("../browser-test/linked-report.mjs");
+  const summary = linkedReport(files, viewer, process.env.CONNECT_BROWSER || "chromium",
+    process.env.MATRIX_PAIRING || "cycle");
+  console.log(JSON.stringify(summary, null, 2));
+} else {
+  const codecEngine = process.argv.includes("--codecs") ? process.env.CONNECT_BROWSER || "chromium" : null;
+  const result = viewer.report(files, process.argv.includes("--browser-only"), codecEngine);
+  const head = readFileSync(join(app, "compatibility.html"), "utf8").split("<!-- interactive -->")[0];
+  writeFileSync(join(dir, codecEngine ? "codecs-" + codecEngine + ".html" : "compatibility.html"), head + result.html);
+  console.log(result.summary);
+  if (!result.ok) process.exitCode = 1;
+}

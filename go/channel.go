@@ -262,7 +262,7 @@ func (ch *Channel) open(ctx context.Context, path string, metadata map[string]st
 		metadata = merged
 	}
 	id, in := ch.ep.openStream()
-	frame, err := headersFrame(id, &path, metadata)
+	frame, err := HeadersFrame(id, &path, metadata)
 	if err == nil {
 		err = ch.ep.SendFrame(frame)
 	}

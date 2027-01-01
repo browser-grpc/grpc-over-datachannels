@@ -111,8 +111,19 @@ local function formatTraceparent(traceId, spanId, sampled)
   return "00-" .. traceId .. "-" .. spanId .. (sampled == false and "-00" or "-01")
 end
 
+local control
+local function useRustControl()
+  control = require("dc_session")
+  return control
+end
+
 local function parseTraceparent(value)
   if type(value) ~= "string" then return nil end
+  if control then
+    local sampled = control.traceparent(value)
+    if sampled < 0 then return nil end
+    return {traceId=value:sub(4,35), spanId=value:sub(37,52), sampled=sampled == 1}
+  end
   local version, traceId, spanId, flags = value:match("^([0-9a-f][0-9a-f])%-([0-9a-f]+)%-([0-9a-f]+)%-([0-9a-f][0-9a-f])")
   if not version or version == "ff" or #traceId ~= 32 or #spanId ~= 16 then return nil end
   if #value > 55 and (version == "00" or value:sub(56, 56) ~= "-") then return nil end
@@ -173,6 +184,8 @@ return {
   setTracer = setTracer,
   setTraceFilter = setTraceFilter,
   tracer = getTracer,
+  useRustControl = useRustControl,
+  rustControl = function() return control end,
   formatTraceparent = formatTraceparent,
   parseTraceparent = parseTraceparent,
   traceStart = traceStart,

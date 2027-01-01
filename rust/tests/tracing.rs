@@ -5,108 +5,23 @@
 #[path = "../gen/echo_pb.rs"]
 mod pb;
 
-#[path = "../examples/echo_demo/pb_message_impl.rs"]
-mod pb_message_impl;
-
 #[path = "../gen/echo_grpc_dc.rs"]
 mod stub;
 
-use futures_util::{StreamExt, TryStreamExt};
 use grpc_dc::{
-    loopback_pair, CallCtx, Channel, Code, DcTransport, Message, Metadata, RequestStream,
+    loopback_pair, CallCtx, Channel, Code, DcTransport, Metadata, RequestStream,
     ResponseStream, Server, Status,
 };
 use std::sync::Arc;
 use stub::{echo_service, Echo, EchoClient};
 
-struct EchoService;
+#[path = "support/echo_service.rs"]
+pub mod fixture;
+use fixture::{req, TestEcho};
 
-#[grpc_dc::async_trait]
-impl Echo for EchoService {
-    async fn unary(&self, req: pb::EchoRequest, ctx: CallCtx) -> Result<pb::EchoResponse, Status> {
-        if req.message == "fail" {
-            return Err(Status::invalid_argument("asked to fail"));
-        }
-        let suffix = ctx.metadata.get("x-echo").map(|v| format!(" [{v}]")).unwrap_or_default();
-        if let Some(v) = ctx.metadata.get("x-echo") {
-            let mut h = Metadata::new();
-            h.insert("x-echo-header".into(), v.clone());
-            ctx.set_headers(h);
-            let mut t = Metadata::new();
-            t.insert("x-echo-trailer".into(), v.clone());
-            ctx.set_trailers(t);
-        }
-        Ok(pb::EchoResponse { message: format!("echo: {}{}", req.message, suffix), index: 0 , ..Default::default() })
-    }
-
-    async fn server_stream(
-        &self,
-        req: pb::EchoRequest,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        if req.message == "fail" {
-            return Err(Status::invalid_argument("asked to fail"));
-        }
-        let responses =
-            (0..req.count.max(0)).map(move |i| Ok(pb::EchoResponse { message: req.message.clone(), index: i , ..Default::default() }));
-        Ok(Box::pin(futures_util::stream::iter(responses)))
-    }
-
-    async fn client_stream(
-        &self,
-        reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<pb::EchoResponse, Status> {
-        let parts: Vec<String> = reqs.map_ok(|r| r.message).try_collect().await?;
-        Ok(pb::EchoResponse { message: parts.join("+"), index: parts.len() as i32 , ..Default::default() })
-    }
-
-    async fn bidi(
-        &self,
-        reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        let stream = futures_util::stream::unfold((reqs, 0i32), |(mut reqs, mut index)| async move {
-            match reqs.next().await {
-                Some(Ok(req)) => {
-                    let resp = pb::EchoResponse { message: req.message, index , ..Default::default() };
-                    index += 1;
-                    Some((Ok(resp), (reqs, index)))
-                }
-                Some(Err(e)) => Some((Err(e), (reqs, index))),
-                None => None,
-            }
-        });
-        Ok(Box::pin(stream))
-    }
-}
-
-fn req(message: &str, count: i32) -> pb::EchoRequest {
-    pb::EchoRequest { message: message.into(), count, delay_ms: 0, ..Default::default() }
-}
-
-async fn setup() -> EchoClient {
-    let (a, b) = loopback_pair();
-    let server_transport: Arc<dyn DcTransport> = Arc::new(b);
-    tokio::spawn(Server::serve(server_transport, vec![echo_service(Arc::new(EchoService))]));
-    let client_transport: Arc<dyn DcTransport> = Arc::new(a);
-    EchoClient::new(Channel::new(client_transport))
-}
-
-#[derive(Default)]
-struct Recorder {
-    starts: std::sync::Mutex<Vec<(String, String, String, String, String)>>,
-    ends: std::sync::Mutex<Vec<(String, String, String, String, String, f64)>>,
-}
-
-impl grpc_dc::status::Tracer for Recorder {
-    fn on_start(&self, kind: &str, method: &str, trace_id: &str, span_id: &str, parent_span_id: &str) {
-        self.starts.lock().unwrap().push((kind.into(), method.into(), trace_id.into(), span_id.into(), parent_span_id.into()));
-    }
-    fn on_end(&self, kind: &str, method: &str, trace_id: &str, span_id: &str, status: &str, duration_ms: f64) {
-        self.ends.lock().unwrap().push((kind.into(), method.into(), trace_id.into(), span_id.into(), status.into(), duration_ms));
-    }
-}
+#[path = "oracle_support/trace.rs"]
+mod trace;
+use trace::Recorder;
 
 #[test]
 fn traceparent_validation() {
@@ -134,7 +49,7 @@ async fn tracing_parented_spans() {
     // This test owns the process-wide observer. Exercise unwinding on both
     // sides of an RPC before replacing it with the recording observer.
     grpc_dc::status::set_tracer(Some(Arc::new(Panicking)));
-    assert_eq!(setup().await.unary(req("ok", 0)).await.unwrap().message, "echo: ok");
+    assert_eq!(TestEcho::ReflectMetadata.client().unary(req("ok", 0)).await.unwrap().message, "echo: ok");
     let first = Arc::new(Recorder::default());
     grpc_dc::status::set_tracer(Some(first.clone()));
     let root = grpc_dc::status::new_trace_context("internal", "rotation").unwrap();
@@ -146,7 +61,7 @@ async fn tracing_parented_spans() {
     grpc_dc::status::set_tracer(Some(recorder.clone()));
     let (a, b) = loopback_pair();
     let ep = grpc_dc::Endpoint::new(Arc::new(b), grpc_dc::StreamIdParity::Even);
-    let server = Server::from_endpoint(ep.clone()).add_service(echo_service(Arc::new(EchoService)));
+    let server = Server::from_endpoint(ep.clone()).add_service(echo_service(Arc::new(TestEcho::ReflectMetadata)));
     let events = Arc::new(std::sync::Mutex::new(Vec::new()));
     let lines = events.clone();
     server.set_monitor(Some(grpc_dc::endpoint::monitor_to(Arc::new(move |line| {
@@ -180,9 +95,8 @@ async fn tracing_parented_spans() {
         "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-00"
     );
 
-    recorder.starts.lock().unwrap().clear();
-    recorder.ends.lock().unwrap().clear();
-    let client = setup().await;
+    recorder.clear();
+    let client = TestEcho::ReflectMetadata.client();
     let mut metadata = Metadata::new();
     metadata.insert(
         "traceparent".into(),
@@ -210,9 +124,8 @@ async fn tracing_parented_spans() {
 
     // Nested: the front callee's handler makes an outbound call
     // parented to its server span via CallCtx::trace_context.
-    recorder.starts.lock().unwrap().clear();
-    recorder.ends.lock().unwrap().clear();
-    let downstream = setup().await;
+    recorder.clear();
+    let downstream = TestEcho::ReflectMetadata.client();
     let seen = Arc::new(std::sync::Mutex::new(None::<String>));
     let front_service = FrontService { downstream, seen: seen.clone() };
     let (a, b) = loopback_pair();
@@ -237,11 +150,53 @@ async fn tracing_parented_spans() {
         assert_eq!(recorder.ends.lock().unwrap().len(), 4);
     }
 
+    // Exhaust the local stream table. No headers leave this endpoint,
+    // yet the original client observer must still see a final status.
+    recorder.clear();
+    let (a, _b) = loopback_pair();
+    let channel = Channel::new(Arc::new(a));
+    let ep = channel.endpoint();
+    let slots: Vec<_> = (0..grpc_dc::endpoint::MAX_ACTIVE_STREAMS)
+        .map(|_| ep.try_open_stream().unwrap()).collect();
+    let err = EchoClient::new(channel).unary(req("busy", 0)).await.unwrap_err();
+    assert_eq!(err.code, Code::ResourceExhausted);
+    {
+        let starts = recorder.starts.lock().unwrap();
+        let ends = recorder.ends.lock().unwrap();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].0, "client");
+        assert_eq!(ends[0].3, starts[0].3);
+        assert_eq!(ends[0].4, err.code.name());
+    }
+    for (id, _) in slots { ep.close_stream(id); }
+
+    // A local encode failure after HEADERS must not be reported as
+    // user cancellation, even with no peer reading the channel.
+    recorder.clear();
+    let (a, _b) = loopback_pair();
+    let channel = Channel::new(Arc::new(a));
+    channel.set_struct_codec(true);
+    struct NoStructCodec;
+    impl grpc_dc::Message for NoStructCodec {
+        fn encode(&self) -> Vec<u8> { Vec::new() }
+        fn decode(_: &[u8]) -> Result<Self, Status> { Ok(Self) }
+    }
+    let err = tokio::time::timeout(std::time::Duration::from_secs(2),
+        channel.unary::<NoStructCodec, bytes::Bytes>("/test.Encode/Unary", NoStructCodec))
+        .await.expect("local encode must fail before reading").unwrap_err();
+    assert_eq!(err.code, Code::Internal);
+    assert_eq!(recorder.starts.lock().unwrap().len(), 1);
+    {
+        let ends = recorder.ends.lock().unwrap();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].4, err.code.name());
+    }
+
     // Root context groups several client calls under one trace.
-    recorder.starts.lock().unwrap().clear();
-    recorder.ends.lock().unwrap().clear();
+    recorder.clear();
     let root = grpc_dc::status::new_trace_context("internal", "workflow").unwrap();
-    let client = setup().await;
+    let client = TestEcho::ReflectMetadata.client();
     for msg in ["one", "two"] {
         client
             .unary_with_options(

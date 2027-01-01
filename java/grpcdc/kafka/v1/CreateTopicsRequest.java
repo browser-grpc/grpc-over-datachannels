@@ -20,8 +20,7 @@ public final class CreateTopicsRequest implements grpcdc.Marshaler, grpcdc.Unmar
         if (topics != null) for (NewTopic pbX : topics) pbW.bytesField(1, pbX.marshalDc());
         if (timeoutMs != 0) { pbW.tag(2, 0); pbW.varint(timeoutMs); }
         if (validateOnly) { pbW.tag(3, 0); pbW.varint((validateOnly ? 1 : 0)); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -30,23 +29,22 @@ public final class CreateTopicsRequest implements grpcdc.Marshaler, grpcdc.Unmar
         topics = new java.util.ArrayList<>();
         timeoutMs = 0;
         validateOnly = false;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     NewTopic pbItem = new NewTopic();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     topics.add(pbItem);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     timeoutMs = (int) pbField.varintValue;
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     validateOnly = pbField.varintValue != 0;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

@@ -102,15 +102,15 @@ class Endpoint(private val transport: Transport, creator: Boolean) {
 
         /** Monotonic deadline (System.nanoTime), or -1 when unbounded. */
         val deadlineNanos: Long = Codec.parseTimeout(metadata["grpc-timeout"])
-            ?.let { grpcdcNowNanos() + it } ?: -1L
+            ?.let { Codec.deadlineNanos(it) } ?: -1L
 
         /** Time left before the deadline, or null when unbounded. */
         fun timeRemaining(): Long? =
-            if (deadlineNanos < 0) null
+            if (deadlineNanos == -1L) null
             else maxOf(0L, deadlineNanos - grpcdcNowNanos())
 
         fun deadlineExceeded(): Boolean =
-            deadlineNanos >= 0 && grpcdcNowNanos() - deadlineNanos >= 0
+            deadlineNanos != -1L && grpcdcNowNanos() - deadlineNanos >= 0
     }
 
     /** Server-side call handler installed by Server.

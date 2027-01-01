@@ -14,38 +14,91 @@ import net from "node:net";
 import { Duplex } from "node:stream";
 import { Channel } from "./channel.js";
 
+import { HEADER_LEN, MAX_DATA_PAYLOAD, asUint8Array } from "./codec.js";
+
 /** DataChannel-shaped IPC endpoint over a Duplex stream. */
 export class StreamDataChannel extends EventTarget {
-  #inbox = Buffer.alloc(0);
+  #prefix = Buffer.alloc(4);
+  #frame = null;
+  #offset = 0;
   #stream;
+  #closed = false;
+  #detach;
 
   constructor(stream) {
     super();
     this.#stream = stream;
-    stream.on("data", (chunk) => {
-      this.#inbox = Buffer.concat([this.#inbox, chunk]);
-      for (;;) {
-        if (this.#inbox.length < 4) return;
-        const len = this.#inbox.readUInt32BE(0);
-        if (this.#inbox.length < 4 + len) return;
-        const frame = this.#inbox.subarray(4, 4 + len);
-        this.#inbox = this.#inbox.subarray(4 + len);
-        this.dispatchEvent(new MessageEvent("message", { data: frame }));
+    const read = chunk => this.#read(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const drain = () => this.dispatchEvent(new Event("bufferedamountlow"));
+    const fail = error => this.#finish(error);
+    const end = () => this.#finish(this.#offset || this.#frame ? Error("truncated IPC frame") : null);
+    this.#detach = () => {
+      stream.off("data",read);
+      stream.off("drain",drain);
+      stream.off("end",end);
+      stream.off("close",end);
+    };
+    stream.on("error",fail);
+    stream.once("close",() => stream.off("error",fail));
+    stream.on("drain",drain);
+    stream.on("end",end);
+    stream.on("close",end);
+    stream.on("data",read);
+  }
+
+  get readyState() { return this.#closed ? "closed" : "open"; }
+  get bufferedAmount() { return this.#stream.writableLength ?? 0; }
+
+  #read(chunk) {
+    // Copy each byte once, even if the host splits the four-byte prefix
+    // across reads or coalesces many messages into a single chunk.
+    let pos = 0;
+    while (!this.#closed && pos < chunk.length) {
+      const buf = this.#frame ?? this.#prefix;
+      const count = Math.min(buf.length - this.#offset,chunk.length-pos);
+      chunk.copy(buf,this.#offset,pos,pos+count);
+      pos += count;
+      this.#offset += count;
+      if (this.#offset !== buf.length) return;
+      this.#offset = 0;
+      if (!this.#frame) {
+        const size = buf.readUInt32BE();
+        if (size > MAX_DATA_PAYLOAD + HEADER_LEN) {
+          this.#finish(new RangeError("IPC frame too large"));
+          this.#stream.destroy();
+          return;
+        }
+        this.#frame = Buffer.allocUnsafe(size);
+        if (size) continue;
       }
-    });
-    stream.on("error", (err) => {
-      this.dispatchEvent(Object.assign(new Event("error"), { error: err }));
-    });
+      const data = this.#frame;
+      this.#frame = null;
+      this.dispatchEvent(new MessageEvent("message",{data}));
+    }
   }
 
   send(frameBytes) {
-    const frame = Buffer.isBuffer(frameBytes) ? frameBytes : Buffer.from(frameBytes);
-    const prefix = Buffer.alloc(4);
-    prefix.writeUInt32BE(frame.length, 0);
-    this.#stream.write(Buffer.concat([prefix, frame]));
+    if (this.#closed) throw Error("IPC channel closed");
+    const frame = asUint8Array(frameBytes);
+    if (frame.byteLength > MAX_DATA_PAYLOAD + HEADER_LEN) throw new RangeError("IPC frame too large");
+    const packet = Buffer.allocUnsafe(4+frame.byteLength);
+    packet.writeUInt32BE(frame.byteLength);
+    packet.set(frame,4);
+    this.#stream.write(packet);
+  }
+
+  #finish(error) {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#frame = null;
+    this.#detach();
+    if (error) this.dispatchEvent(Object.assign(new Event("error"),{error}));
+    this.dispatchEvent(new Event("close"));
   }
 
   close() {
+    if (this.#closed) return;
+    this.#finish();
     this.#stream.end();
   }
 }

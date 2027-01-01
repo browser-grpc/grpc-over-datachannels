@@ -56,27 +56,11 @@ pub struct RendezvousClaims {
     pub jti: String,
 }
 
-fn push_varint(out: &mut Vec<u8>, mut v: u64) {
-    loop {
-        let b = (v & 0x7f) as u8;
-        v >>= 7;
-        if v == 0 {
-            out.push(b);
-            return;
-        }
-        out.push(b | 0x80);
-    }
-}
+use crate::protobuf::pb_append_bytes_field as push_len_field;
 
-fn push_len_field(out: &mut Vec<u8>, field: u64, payload: &[u8]) {
-    push_varint(out, (field << 3) | 2);
-    push_varint(out, payload.len() as u64);
-    out.extend_from_slice(payload);
-}
-
-fn push_varint_field(out: &mut Vec<u8>, field: u64, v: i64) {
-    push_varint(out, (field << 3) | 0);
-    push_varint(out, v as u64);
+fn push_varint_field(out: &mut Vec<u8>, field: u32, v: i64) {
+    crate::protobuf::pb_append_tag(out, field, 0);
+    crate::protobuf::pb_append_varint(out, v as u64);
 }
 
 /// Serialize rendezvous claims to protobuf wire bytes.
@@ -112,35 +96,12 @@ pub fn encode_rendezvous_claims(claims: &RendezvousClaims) -> Vec<u8> {
 /// Parse rendezvous claims from protobuf wire bytes.
 pub fn decode_rendezvous_claims(data: &[u8]) -> Result<RendezvousClaims, Status> {
     let mut claims = RendezvousClaims::default();
-    let mut pos = 0usize;
-    fn read_varint(data: &[u8], pos: &mut usize) -> Result<u64, Status> {
-        let mut v: u64 = 0;
-        let mut shift = 0u32;
-        loop {
-            if *pos >= data.len() {
-                return Err(Status::invalid_argument("truncated varint"));
-            }
-            let b = data[*pos];
-            *pos += 1;
-            v |= ((b & 0x7f) as u64) << shift;
-            if b & 0x80 == 0 {
-                return Ok(v);
-            }
-            shift += 7;
-        }
-    }
-    while pos < data.len() {
-        let tag = read_varint(data, &mut pos)?;
-        let field = tag >> 3;
-        match tag & 7 {
+    let mut fields = crate::protobuf::PbReader::new(data);
+    while let Some(value) = fields.next().map_err(Status::invalid_argument)? {
+        let field = value.number;
+        match value.wire {
             2 => {
-                let len = read_varint(data, &mut pos)? as usize;
-                if pos + len > data.len() {
-                    return Err(Status::invalid_argument("truncated length-delimited field"));
-                }
-                let slice = &data[pos..pos + len];
-                pos += len;
-                let text = String::from_utf8_lossy(slice).into_owned();
+                let text = String::from_utf8_lossy(value.bytes_value).into_owned();
                 match field {
                     1 => claims.sub = text,
                     2 => claims.iss = text,
@@ -151,7 +112,7 @@ pub fn decode_rendezvous_claims(data: &[u8]) -> Result<RendezvousClaims, Status>
                 }
             }
             0 => {
-                let v = read_varint(data, &mut pos)? as i64;
+                let v = value.varint_value as i64;
                 match field {
                     4 => claims.exp = v,
                     5 => claims.nbf = v,
@@ -176,7 +137,7 @@ const SHA256_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-fn sha256(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
@@ -353,8 +314,8 @@ impl RendezvousAuth {
             .map_err(|_| Status::new(Code::Unauthenticated, "malformed rendezvous token"))?;
         let expected = hmac_sha256(&self.secret, &body);
         let mut diff = (sig.len() != expected.len()) as u8;
-        for i in 0..expected.len() {
-            diff |= sig.get(i).copied().unwrap_or(0) ^ expected[i];
+        for (i, &byte) in expected.iter().enumerate() {
+            diff |= sig.get(i).copied().unwrap_or(0) ^ byte;
         }
         if diff != 0 {
             return Err(Status::new(Code::Unauthenticated, "bad rendezvous token signature"));
@@ -549,13 +510,16 @@ pub struct ResponseSink {
     meta: SharedMeta,
 }
 
+/// Async sender for unframed response messages on a custom transport.
+pub type ResponseSender = Arc<dyn Fn(Vec<u8>) -> BoxFuture<'static, Result<(), Status>> + Send + Sync>;
+
 #[derive(Clone)]
 enum SinkKind {
     Endpoint(Arc<Endpoint>),
     /// Caller-supplied payload sender (generated non-gRPC
     /// servers such as Connect mux): payloads are raw
     /// response messages, framing is the caller's job.
-    Custom(Arc<dyn Fn(Vec<u8>) -> BoxFuture<'static, Result<(), Status>> + Send + Sync>),
+    Custom(ResponseSender),
 }
 
 impl ResponseSink {
@@ -570,7 +534,7 @@ impl ResponseSink {
     pub fn from_fn(
         stream_id: u32,
         meta: SharedMeta,
-        send: Arc<dyn Fn(Vec<u8>) -> BoxFuture<'static, Result<(), Status>> + Send + Sync>,
+        send: ResponseSender,
     ) -> Self {
         Self { kind: SinkKind::Custom(send), stream_id, meta }
     }
@@ -684,13 +648,14 @@ pub const REGISTRY_DESCRIPTOR_SET: &[u8] = &[10,185,3,10,14,114,101,103,105,115,
 /// from the host endpoint's live registrations (plus any
 /// descriptor-only names registered here); GetDescriptor
 /// returns the bytes registered for a name.
+#[derive(Default)]
 pub struct Registry {
     descriptors: std::sync::RwLock<std::collections::BTreeMap<String, Vec<u8>>>,
 }
 
 impl Registry {
     pub fn new() -> Self {
-        Self { descriptors: std::sync::RwLock::new(std::collections::BTreeMap::new()) }
+        Self::default()
     }
 
     /// Record the FileDescriptorSet bytes for a service
@@ -783,60 +748,40 @@ pub fn route_prefix(
     }));
 }
 
-async fn route_call(mut call: ServerCall, target: Arc<crate::endpoint::Endpoint>) -> Result<(), Status> {
-    use futures_util::StreamExt;
-    let (target_id, mut target_rx) = target.open_stream();
-    target
-        .send_frame(crate::codec::Frame::headers(
-            target_id,
-            &crate::codec::Headers {
-                path: Some(call.ctx.path.clone()),
-                metadata: call.ctx.metadata.clone(),
-            },
-        )?)
-        .await?;
-    // Request pump: caller DATA -> target DATA, then half-close.
-    let pump_target = target.clone();
-    let mut requests = call.requests;
-    crate::spawn_task(async move {
+async fn route_call(call: ServerCall, target: Arc<crate::endpoint::Endpoint>) -> Result<(), Status> {
+    use crate::codec::{Frame, Headers};
+    use crate::endpoint::StreamEvent;
+    use futures_util::{future::{select, Either}, StreamExt};
+    let (id, mut events) = target.try_open_stream()?;
+    let _guard = crate::channel::CancelOnDrop { ep: target.clone(), id };
+    let ServerCall { ctx, mut requests, sink } = call;
+    let headers = Headers { path: Some(ctx.path.clone()), metadata: ctx.metadata.clone() };
+    target.send_request(Frame::headers(id, &headers)?).await?;
+    // Own both halves in this task. Early replies, cancellation and shutdown
+    // all release the opposite half, including an idle request iterator.
+    let inputs = Box::pin(async move {
         while let Some(item) = requests.next().await {
-            match item {
-                Ok(payload) => {
-                    if pump_target
-                        .send_frame(crate::codec::Frame::data(target_id, payload))
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-                Err(_) => break,
-            }
+            target.send_request(Frame::data(id, item?)).await?;
         }
-        let _ = pump_target.send_frame(crate::codec::Frame::half_close(target_id)).await;
+        target.send_request(Frame::half_close(id)).await
     });
-    let mut status_out = Status::ok();
-    while let Some(event) = target_rx.next().await {
-        match event {
-            crate::endpoint::StreamEvent::Headers(headers) => {
-                for (k, v) in &headers.metadata {
-                    call.ctx.set_headers([(k.clone(), v.clone())].into_iter().collect());
+    let replies = Box::pin(async move {
+        while let Some(event) = events.next().await {
+            match event {
+                StreamEvent::Headers(headers) => ctx.set_headers(headers.metadata),
+                StreamEvent::Data(payload) => sink.send(payload.to_vec()).await?,
+                StreamEvent::Trailers(status) | StreamEvent::Rst(status) => {
+                    ctx.set_trailers(status.trailers.clone());
+                    return if status.is_ok() { Ok(()) } else { Err(status) };
                 }
+                StreamEvent::HalfClose => {}
             }
-            crate::endpoint::StreamEvent::Data(payload) => {
-                call.sink.send(payload.to_vec()).await?;
-            }
-            crate::endpoint::StreamEvent::Trailers(status) | crate::endpoint::StreamEvent::Rst(status) => {
-                status_out = status;
-                break;
-            }
-            crate::endpoint::StreamEvent::HalfClose => {}
         }
-    }
-    if status_out.code == crate::status::Code::Ok {
-        Ok(())
-    } else {
-        Err(status_out)
+        Err(Status::unavailable("routed connection closed"))
+    });
+    match select(inputs, replies).await {
+        Either::Left((result, replies)) => { result?; replies.await }
+        Either::Right((result, _)) => result,
     }
 }
 

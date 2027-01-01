@@ -437,10 +437,10 @@ inline bool EncodeValue(Bytes& out, const FieldM& f, const Value& v,
     case 0:
       if (f.type == kSint32) {
         std::int32_t sv = (std::int32_t)AsU64(v);
-        EncodeVarint(out, (std::uint32_t)((sv << 1) ^ (sv >> 31)));
+        EncodeVarint(out, (((std::uint32_t)(sv) << 1) ^ ((std::uint32_t)0 - ((std::uint32_t)(sv) >> 31))));
       } else if (f.type == kSint64) {
         std::int64_t sv = (std::int64_t)AsU64(v);
-        EncodeVarint(out, (std::uint64_t)((sv << 1) ^ (sv >> 63)));
+        EncodeVarint(out, (((std::uint64_t)(sv) << 1) ^ ((std::uint64_t)0 - ((std::uint64_t)(sv) >> 63))));
       } else if (f.type == kBool) {
         EncodeVarint(out, AsU64(v) != 0 ? 1 : 0);
       } else {
@@ -512,7 +512,9 @@ inline std::uint64_t Fingerprint(const std::string& fullName) {
 inline bool IsFixed32(const FieldM& f) {
   return f.type == kFloat || f.type == kFixed32 || f.type == kSfixed32;
 }
-inline int SlotSize(const FieldM& f) { return IsFixed32(f) ? 4 : 8; }
+inline int ScalarSize(const FieldM& f) { return IsFixed32(f) ? 4 : 8; }
+
+inline int SlotSize(const FieldM& f) { return f.repeated ? 8 : ScalarSize(f); }
 
 inline bool BytesOf(const FieldM& f, const Value& v, Bytes& out, std::string& err) {
   if (auto p = std::get_if<std::string>(&v)) { out = Bts(*p); return true; }
@@ -785,7 +787,7 @@ inline bool EncodeStruct(const MsgM& model, const Generic& msg, FileM& fm,
             vp += vs;
           }
         } else {
-          for (auto& v : values) { WriteScalar(buf, vp, f, v); vp += (size_t)SlotSize(f); }
+          for (auto& v : values) { WriteScalar(buf, vp, f, v); vp += (size_t)ScalarSize(f); }
         }
       }
     } else if (f.type == kString || f.type == kBytes || f.type == kMessage) {
@@ -948,10 +950,10 @@ inline bool DecodeStruct(const MsgM& model, const Bytes& data, FileM& fm,
       } else {
         for (std::uint64_t j = 0; j < nU; j++) {
           Value v;
-          if (!ReadScalar(data, base + (size_t)j * (size_t)SlotSize(f), f, v, err)) return false;
+          if (!ReadScalar(data, base + (size_t)j * (size_t)ScalarSize(f), f, v, err)) return false;
           msg.Add(f.number, v);
         }
-        vend = std::max(vend, base + (size_t)nU * (size_t)SlotSize(f));
+        vend = std::max(vend, base + (size_t)nU * (size_t)ScalarSize(f));
       }
     } else if (f.type == kString || f.type == kBytes || f.type == kMessage) {
       std::uint64_t baseU, lenU;

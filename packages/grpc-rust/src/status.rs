@@ -65,10 +65,17 @@ impl std::error::Error for Status {}
 // Dormant until a tracer is registered; generated code stays
 // dependency-free (sampling and export are the app's problem).
 
-/// Span observer (kind is "client" or "server").
+/// Span observer (kind is "client", "server", "internal" or "proxy").
 pub trait Tracer: Send + Sync {
     fn on_start(&self, kind: &str, method: &str, trace_id: &str, span_id: &str, parent_span_id: &str);
     fn on_end(&self, kind: &str, method: &str, trace_id: &str, span_id: &str, status: &str, duration_ms: f64);
+
+    /// Immediately before a sampled proxy span ends. Invoke `snapshot` to
+    /// read cumulative link counters and current queue depths. Concurrent
+    /// calls share the link, so these numbers are not per-request totals.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_proxy_link(&self, _trace_id: &str, _span_id: &str,
+        _snapshot: &dyn Fn() -> crate::http2::ProxyLinkStats) {}
 }
 
 #[derive(Clone)]
@@ -82,7 +89,7 @@ impl std::fmt::Debug for SpanObserver {
 
 // Invoke application code outside the registry lock. Unwinding observers
 // must not abort RPCs or prevent stream cleanup.
-fn observe(callback: impl FnOnce()) {
+pub(crate) fn observe(callback: impl FnOnce()) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
 }
 
@@ -97,13 +104,7 @@ pub struct TraceContext {
     pub start: crate::platform_time::Instant,
 }
 
-/// Parsed traceparent parent.
-#[derive(Clone, Debug)]
-pub struct TraceParent {
-    pub trace_id: String,
-    pub span_id: String,
-    pub sampled: bool,
-}
+pub use crate::control::{format_traceparent, TraceParent};
 
 static TRACER: std::sync::OnceLock<std::sync::RwLock<Option<std::sync::Arc<dyn Tracer>>>> =
     std::sync::OnceLock::new();
@@ -160,16 +161,7 @@ pub(crate) fn check_anonymous_metadata(path: &str, metadata: &Metadata) -> Resul
 
 fn trace_allowed(method: &str) -> bool {
     let filter = trace_filter_slot().read().unwrap();
-    if filter.is_empty() {
-        return true;
-    }
-    filter.iter().any(|p| {
-        if let Some(prefix) = p.strip_suffix('*') {
-            method.starts_with(prefix)
-        } else {
-            method == p
-        }
-    })
+    crate::control::trace_allowed(method, &filter)
 }
 
 fn random_hex(bytes_len: usize) -> String {
@@ -203,27 +195,8 @@ fn random_hex(bytes_len: usize) -> String {
     out
 }
 
-pub fn format_traceparent(trace_id: &str, span_id: &str, sampled: bool) -> String {
-    format!("00-{trace_id}-{span_id}-{}", if sampled { "01" } else { "00" })
-}
-
 pub fn parse_traceparent(value: Option<&String>) -> Option<TraceParent> {
-    let value = value?;
-    let parts: Vec<&str> = value.splitn(5, '-').collect();
-    if parts.len() < 4 || (parts[0] == "00" && parts.len() != 4)
-        || parts[0].len() != 2 || parts[0] == "ff" || parts[3].len() != 2
-        || parts[1].len() != 32 || parts[2].len() != 16
-        || parts[1] == "00000000000000000000000000000000" || parts[2] == "0000000000000000"
-        || !parts[..4].iter().all(|s| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-    {
-        return None;
-    }
-    let flags = u8::from_str_radix(parts[3], 16).ok()?;
-    Some(TraceParent {
-        trace_id: parts[1].to_string(),
-        span_id: parts[2].to_string(),
-        sampled: flags & 1 == 1,
-    })
+    crate::control::parse_traceparent(value?)
 }
 
 /// Begin a span; returns None when tracing is dormant.
@@ -249,6 +222,13 @@ pub fn trace_start(kind: &str, method: &str, parent: Option<TraceParent>) -> Opt
     }
     observe(|| ctx.observer.0.on_start(kind, method, &ctx.trace_id, &ctx.span_id, &ctx.parent_span_id));
     Some(ctx)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn trace_proxy_link(ctx: &TraceContext, snapshot: impl Fn() -> crate::http2::ProxyLinkStats) {
+    if ctx.sampled {
+        observe(|| ctx.observer.0.on_proxy_link(&ctx.trace_id, &ctx.span_id, &snapshot));
+    }
 }
 
 /// End a span started with trace_start.

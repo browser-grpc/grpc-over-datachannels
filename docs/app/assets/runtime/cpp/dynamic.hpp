@@ -251,7 +251,7 @@ inline void EncodeVarint(Bytes& out, std::uint64_t v) {
 }
 
 inline std::uint64_t ZigzagEncode(std::int64_t v) {
-  return static_cast<std::uint64_t>((v << 1) ^ (v >> 63));
+  return (((std::uint64_t)(v) << 1) ^ ((std::uint64_t)0 - ((std::uint64_t)(v) >> 63)));
 }
 inline std::int64_t ZigzagDecode(std::uint64_t v) {
   return static_cast<std::int64_t>(v >> 1) ^ -static_cast<std::int64_t>(v & 1);

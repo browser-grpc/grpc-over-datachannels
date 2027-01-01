@@ -8,6 +8,24 @@ use MsgsPb\Inner;
 use MsgsPb\Hue;
 use Msgs2Pb\P2;
 
+if (getenv("GRPC_DC_CORPUS_LINKED") === "1") {
+    require_once __DIR__ . "/../grpcdc/codec.php";
+    \Grpcdc\RustControl::enable();
+} elseif (($argv[5] ?? "") === "wasm") {
+    require_once __DIR__ . "/../grpcdc/codec.php";
+    \Grpcdc\RustControl::enableBrowser();
+}
+
+$empty = new Inner();
+$empty->unmarshalStruct($empty->marshalStruct());
+if ($empty->marshalDc() !== "") throw new Exception("empty protobuf");
+try {
+    $empty->unmarshalStruct("DCS1");
+    throw new Exception("accepted truncated DCS1");
+} catch (\Grpcdc\StatusError $e) {
+    if ($e->statusCode !== 3 || $e->statusMessage === "") throw $e;
+}
+
 $goldenHex = $argv[1];
 $golden = hex2bin($goldenHex);
 
@@ -65,4 +83,20 @@ if (bin2hex($back2->marshalStruct()) !== $golden2Hex) {
     echo "P2_ROUNDTRIP_MISMATCH\n";
     exit(1);
 }
+
+foreach ([[$argv[3], Inner::class], [$argv[4], MsgsPb\WireSample::class]] as [$path, $model]) {
+    foreach (file($path, FILE_IGNORE_NEW_LINES) as $i => $line) {
+        [$src, $want] = explode(" ", $line);
+        try {
+            $message = (new $model())->unmarshalDc(hex2bin($src));
+        } catch (InvalidArgumentException $e) {
+            if ($want !== "-") throw $e;
+            continue;
+        }
+        if (bin2hex($message->marshalDc()) !== $want) {
+            throw new RuntimeException("$model vector " . ($i + 1));
+        }
+    }
+}
+
 echo "DECODE_OK\n";

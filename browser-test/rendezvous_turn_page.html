@@ -2,6 +2,7 @@
 <meta charset="utf-8">
 <title>grpc-dc rendezvous-over-TURN browser test</title>
 <script type="module">
+import { selectedPair, testRelay } from "./rtc-fixtures.generated.mjs";
 import { rendezvousChannel } from "/js/index.js";
 import { EchoRequest } from "/js/examples/echo_pb.js";
 import { EchoClient } from "/js/examples/echo_grpc_dc.js";
@@ -14,30 +15,17 @@ import { EchoClient } from "/js/examples/echo_grpc_dc.js";
 // address like any other dialer's).
 window.__runRendezvousTurn = async (options) => {
   const descriptor = await (await fetch("/rendezvous.json")).json();
-  const turn = new URLSearchParams(location.search).get("turn");
-  const channel = await rendezvousChannel(descriptor, options ?? {
-    iceServers: [{ urls: `turn:${turn}`, username: "dcuser", credential: "dcpass" }],
-    iceTransportPolicy: "relay",
-  });
+  const channel = await rendezvousChannel(descriptor, options ?? testRelay());
   try {
-    const stats = await channel.peerConnection.getStats();
-    let pair = null;
-    for (const [, s] of stats) {
-      if (s.type === "candidate-pair" && s.nominated) {
-        pair = { local: s.localCandidateId, remote: s.remoteCandidateId, state: s.state };
-      }
-    }
-    const byId = {};
-    for (const [, s] of stats) {
-      if (s.type === "local-candidate" || s.type === "remote-candidate") byId[s.id] = s;
-    }
     const client = new EchoClient(channel);
     const unary = await client.unary(new EchoRequest({ message: "hello-turn", count: 0 }));
+    const pair = await selectedPair(channel.peerConnection);
     return {
       route: channel.route,
       unary: unary.message,
-      localType: pair ? byId[pair.local]?.candidateType : null,
-      remoteType: pair ? byId[pair.remote]?.candidateType : null,
+      localType: pair?.local,
+      remoteType: pair?.remote,
+      relayProtocol: pair?.relayProtocol,
     };
   } finally {
     channel.closeRendezvous();

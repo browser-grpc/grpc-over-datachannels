@@ -4,124 +4,11 @@
 // Cross-file message types resolve to crate::<base>_pb modules.
 #![allow(dead_code, clippy::all)]
 
-fn pb_append_varint(out: &mut Vec<u8>, value: u64) {
-    let mut v = value;
-    while v > 0x7f {
-        out.push(((v & 0x7f) as u8) | 0x80);
-        v >>= 7;
-    }
-    out.push(v as u8);
-}
+use ::grpc_dc::protobuf::*;
 
-fn pb_append_tag(out: &mut Vec<u8>, field: u32, wire: u32) {
-    pb_append_varint(out, ((field << 3) | wire) as u64);
-}
+use ::grpc_dc::structdc::layout as __dcs1;
 
-fn pb_append_bytes_field(out: &mut Vec<u8>, field: u32, payload: &[u8]) {
-    pb_append_tag(out, field, 2);
-    pb_append_varint(out, payload.len() as u64);
-    out.extend_from_slice(payload);
-}
-
-fn pb_append_string_field(out: &mut Vec<u8>, field: u32, value: &str) {
-    if !value.is_empty() {
-        pb_append_bytes_field(out, field, value.as_bytes());
-    }
-}
-
-fn pb_append_fixed32(out: &mut Vec<u8>, value: u32) {
-    out.extend_from_slice(&value.to_le_bytes());
-}
-
-fn pb_append_fixed64(out: &mut Vec<u8>, value: u64) {
-    out.extend_from_slice(&value.to_le_bytes());
-}
-
-#[derive(Clone, Debug, Default)]
-struct PbField {
-    number: u32,
-    wire: u32,
-    varint_value: u64,
-    bytes_value: Vec<u8>,
-    fixed_value: u64,
-    raw_value: Vec<u8>,
-}
-
-struct PbReader<'a> {
-    buf: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> PbReader<'a> {
-    fn new(buf: &'a [u8]) -> Self {
-        PbReader { buf, pos: 0 }
-    }
-
-    fn done(&self) -> bool {
-        self.pos >= self.buf.len()
-    }
-
-    fn varint(&mut self) -> Result<u64, String> {
-        let mut result: u64 = 0;
-        let mut shift = 0;
-        loop {
-            if self.pos >= self.buf.len() {
-                return Err("truncated varint".to_string());
-            }
-            let b = self.buf[self.pos];
-            self.pos += 1;
-            result |= ((b & 0x7f) as u64) << shift;
-            if b & 0x80 == 0 {
-                return Ok(result);
-            }
-            shift += 7;
-            if shift >= 70 {
-                return Err("varint too long".to_string());
-            }
-        }
-    }
-
-    fn take(&mut self, n: usize) -> Result<Vec<u8>, String> {
-        if self.pos + n > self.buf.len() {
-            return Err("truncated field".to_string());
-        }
-        let v = self.buf[self.pos..self.pos + n].to_vec();
-        self.pos += n;
-        Ok(v)
-    }
-
-    fn next(&mut self) -> Result<Option<PbField>, String> {
-        if self.done() {
-            return Ok(None);
-        }
-        let start = self.pos;
-        let tag = self.varint()?;
-        let mut field = PbField {
-            number: (tag >> 3) as u32,
-            wire: (tag & 7) as u32,
-            ..Default::default()
-        };
-        match field.wire {
-            0 => field.varint_value = self.varint()?,
-            2 => {
-                let n = self.varint()? as usize;
-                field.bytes_value = self.take(n)?;
-            }
-            1 => {
-                field.bytes_value = self.take(8)?;
-                field.fixed_value = u64::from_le_bytes(field.bytes_value[..8].try_into().unwrap());
-            }
-            5 => {
-                field.bytes_value = self.take(4)?;
-                field.fixed_value = u32::from_le_bytes(field.bytes_value[..4].try_into().unwrap()) as u64;
-            }
-            _ => return Err("bad wire type".to_string()),
-        }
-        field.raw_value = self.buf[start..self.pos].to_vec();
-        Ok(Some(field))
-    }
-}
-
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrcaLoadReport {
     pub cpu_utilization: f64,
@@ -161,26 +48,26 @@ impl OrcaLoadReport {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
+            match (field.number << 3) | field.wire {
+                9 => {
                     msg.cpu_utilization = f64::from_bits(field.fixed_value);
                 }
-                2 => {
+                17 => {
                     msg.mem_utilization = f64::from_bits(field.fixed_value);
                 }
-                3 => {
+                25 => {
                     msg.rps_fractional = f64::from_bits(field.fixed_value);
                 }
-                4 => {
-                    let (kk, vv) = pb_decode_OrcaLoadReport_RequestCostEntry(&field.bytes_value)?;
+                34 => {
+                    let (kk, vv) = pb_decode_OrcaLoadReport_RequestCostEntry(field.bytes_value)?;
                     msg.request_cost.insert(kk, vv);
                 }
-                5 => {
-                    let (kk, vv) = pb_decode_OrcaLoadReport_UtilizationEntry(&field.bytes_value)?;
+                42 => {
+                    let (kk, vv) = pb_decode_OrcaLoadReport_UtilizationEntry(field.bytes_value)?;
                     msg.utilization.insert(kk, vv);
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -188,6 +75,9 @@ impl OrcaLoadReport {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(OrcaLoadReport, struct_codec);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrcaLoadReport_RequestCostEntry {
     pub key: String,
@@ -218,15 +108,15 @@ impl OrcaLoadReport_RequestCostEntry {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.key = String::from_utf8_lossy(&field.bytes_value).into_owned();
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.key = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                2 => {
+                17 => {
                     msg.value = f64::from_bits(field.fixed_value);
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -234,6 +124,9 @@ impl OrcaLoadReport_RequestCostEntry {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(OrcaLoadReport_RequestCostEntry, struct_codec);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrcaLoadReport_UtilizationEntry {
     pub key: String,
@@ -264,15 +157,15 @@ impl OrcaLoadReport_UtilizationEntry {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.key = String::from_utf8_lossy(&field.bytes_value).into_owned();
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.key = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                2 => {
+                17 => {
                     msg.value = f64::from_bits(field.fixed_value);
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -280,128 +173,121 @@ impl OrcaLoadReport_UtilizationEntry {
     }
 }
 
-fn struct_check(bytes: &[u8], off: usize, n: usize) -> Result<(), String> {
-    if off.checked_add(n).map_or(true, |end| end > bytes.len()) { return Err("struct codec: out of bounds".to_string()); }
-    Ok(())
-}
+::grpc_dc::impl_message_via_pb!(OrcaLoadReport_UtilizationEntry, struct_codec);
 
 impl OrcaLoadReport {
     pub const STRUCT_FINGERPRINT: u32 = 0xf7803c0d;
 
-    fn struct_size(&self) -> usize {
+    pub(crate) fn struct_size(&self) -> usize {
         let mut size = 56;
-        for (k, v) in &self.request_cost { size += 8 + k.len() + 8; }
-        for (k, v) in &self.utilization { size += 8 + k.len() + 8; }
+        for (k, _) in &self.request_cost { size += 8 + k.len() + 8; }
+        for (k, _) in &self.utilization { size += 8 + k.len() + 8; }
         size += self.unknown_fields.len();
         size
     }
 
     pub fn marshal_struct(&self) -> Vec<u8> {
-        let size = self.struct_size();
-        let mut buf = vec![0u8; size];
-        buf[0..4].copy_from_slice(b"DCS1");
-        buf[4..8].copy_from_slice(&(size as u32).to_le_bytes());
-        buf[8..12].copy_from_slice(&Self::STRUCT_FINGERPRINT.to_le_bytes());
-        let mut presence0: u32 = 0;
-        if self.cpu_utilization != 0.0 { presence0 |= 1 << 0; }
-        if self.mem_utilization != 0.0 { presence0 |= 1 << 1; }
-        if self.rps_fractional != 0.0 { presence0 |= 1 << 2; }
-        if !self.request_cost.is_empty() { presence0 |= 1 << 3; }
-        if !self.utilization.is_empty() { presence0 |= 1 << 4; }
-        buf[12..16].copy_from_slice(&presence0.to_le_bytes());
+        let mut buf = vec![0u8; self.struct_size()];
+        let written = self.__write_struct(&mut buf);
+        debug_assert_eq!(written, buf.len());
+        buf
+    }
+
+    pub(crate) fn __write_struct(&self, buf: &mut [u8]) -> usize {
+        __dcs1::start(buf, Self::STRUCT_FINGERPRINT);
+        if self.cpu_utilization != 0.0 { __dcs1::mark(buf, 0); }
+        if self.mem_utilization != 0.0 { __dcs1::mark(buf, 1); }
+        if self.rps_fractional != 0.0 { __dcs1::mark(buf, 2); }
+        if !self.request_cost.is_empty() { __dcs1::mark(buf, 3); }
+        if !self.utilization.is_empty() { __dcs1::mark(buf, 4); }
         let mut vp = 56;
         { let off = 16; buf[off..off + 8].copy_from_slice(&self.cpu_utilization.to_bits().to_le_bytes()); }
         { let off = 24; buf[off..off + 8].copy_from_slice(&self.mem_utilization.to_bits().to_le_bytes()); }
         { let off = 32; buf[off..off + 8].copy_from_slice(&self.rps_fractional.to_bits().to_le_bytes()); }
         if !self.request_cost.is_empty() {
-            buf[40..44].copy_from_slice(&(vp as u32).to_le_bytes());
-            buf[44..48].copy_from_slice(&(self.request_cost.len() as u32).to_le_bytes());
+            __dcs1::put_pair(buf, 40, vp, self.request_cost.len());
             let mut keys: Vec<&String> = self.request_cost.keys().collect();
             keys.sort();
             for k in keys {
                 let v = &self.request_cost[k];
-                buf[vp..vp + 4].copy_from_slice(&(k.len() as u32).to_le_bytes());
-                buf[vp + 4..vp + 8].copy_from_slice(&(8 as u32).to_le_bytes());
+                let lens = vp;
                 vp += 8;
-                buf[vp..vp + k.len()].copy_from_slice(&k.as_bytes()); vp += k.len();
+                buf[vp..vp + k.len()].copy_from_slice(k.as_bytes()); vp += k.len();
+                let val = vp;
                 buf[vp..vp + 8].copy_from_slice(&(*v).to_bits().to_le_bytes()); vp += 8;
+                __dcs1::put_pair(buf, lens, val - lens - 8, vp - val);
             }
         }
         if !self.utilization.is_empty() {
-            buf[48..52].copy_from_slice(&(vp as u32).to_le_bytes());
-            buf[52..56].copy_from_slice(&(self.utilization.len() as u32).to_le_bytes());
+            __dcs1::put_pair(buf, 48, vp, self.utilization.len());
             let mut keys: Vec<&String> = self.utilization.keys().collect();
             keys.sort();
             for k in keys {
                 let v = &self.utilization[k];
-                buf[vp..vp + 4].copy_from_slice(&(k.len() as u32).to_le_bytes());
-                buf[vp + 4..vp + 8].copy_from_slice(&(8 as u32).to_le_bytes());
+                let lens = vp;
                 vp += 8;
-                buf[vp..vp + k.len()].copy_from_slice(&k.as_bytes()); vp += k.len();
+                buf[vp..vp + k.len()].copy_from_slice(k.as_bytes()); vp += k.len();
+                let val = vp;
                 buf[vp..vp + 8].copy_from_slice(&(*v).to_bits().to_le_bytes()); vp += 8;
+                __dcs1::put_pair(buf, lens, val - lens - 8, vp - val);
             }
         }
-        buf[vp..vp + self.unknown_fields.len()].copy_from_slice(&self.unknown_fields);
-        buf
+        let end = vp + self.unknown_fields.len();
+        buf[vp..end].copy_from_slice(&self.unknown_fields);
+        __dcs1::finish(buf, end);
+        end
     }
 
     pub fn unmarshal_struct(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < 16 || &bytes[0..4] != b"DCS1" { return Err("struct codec: bad header".to_string()); }
-        if u32::from_le_bytes(bytes[8..12].try_into().unwrap()) != Self::STRUCT_FINGERPRINT { return Err("struct codec: schema fingerprint mismatch".to_string()); }
-        if u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize != bytes.len() { return Err("struct codec: length mismatch".to_string()); }
+        Self::__read_struct(bytes, 0)
+    }
+
+    pub(crate) fn __read_struct(bytes: &[u8], depth: usize) -> Result<Self, String> {
+        if depth >= __dcs1::MAX_DEPTH { return Err("message nesting limit".to_string()); }
+        __dcs1::header(bytes, 56, Self::STRUCT_FINGERPRINT)?;
         let mut msg = Self::default();
         let mut vend = 56;
-        if u32::from_le_bytes(bytes[12..16].try_into().unwrap()) & (1 << 0) != 0 {
+        if __dcs1::present(bytes, 0) {
             let off = 16;
             msg.cpu_utilization = f64::from_bits(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()));
         }
-        if u32::from_le_bytes(bytes[12..16].try_into().unwrap()) & (1 << 1) != 0 {
+        if __dcs1::present(bytes, 1) {
             let off = 24;
             msg.mem_utilization = f64::from_bits(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()));
         }
-        if u32::from_le_bytes(bytes[12..16].try_into().unwrap()) & (1 << 2) != 0 {
+        if __dcs1::present(bytes, 2) {
             let off = 32;
             msg.rps_fractional = f64::from_bits(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()));
         }
-        if u32::from_le_bytes(bytes[12..16].try_into().unwrap()) & (1 << 3) != 0 {
-            let off = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
-            let n = u32::from_le_bytes(bytes[44..48].try_into().unwrap()) as usize;
-            let mut p = off;
+        if __dcs1::present(bytes, 3) {
+            let (mut p, n) = __dcs1::slot(bytes, 40, vend)?;
             for _ in 0..n {
-                struct_check(bytes, p, 8)?;
-                let kl = u32::from_le_bytes(bytes[p..p + 4].try_into().unwrap()) as usize;
-                let vl = u32::from_le_bytes(bytes[p + 4..p + 8].try_into().unwrap()) as usize;
-                p += 8;
-                struct_check(bytes, p, kl + vl)?;
-                let mut k: String = Default::default();
-                { let off = p; k = String::from_utf8_lossy(&bytes[off..off + kl]).into_owned(); }
-                let mut v: f64 = Default::default();
-                { let off = p + kl; v = f64::from_bits(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())); }
+                let (ko, kl, vo, vl) = __dcs1::entry(bytes, &mut p)?;
+                let k: String;
+                { let off = ko; k = String::from_utf8(bytes[off..off + kl].to_vec()).map_err(|_| "invalid utf-8".to_string())?; }
+                let v: f64;
+                { let off = vo; if vl != 8 { return Err("struct codec: scalar width mismatch".to_string()); } v = f64::from_bits(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())); }
                 msg.request_cost.insert(k, v);
-                p += kl + vl;
             }
-            if p > vend { vend = p; }
+            vend = p;
         }
-        if u32::from_le_bytes(bytes[12..16].try_into().unwrap()) & (1 << 4) != 0 {
-            let off = u32::from_le_bytes(bytes[48..52].try_into().unwrap()) as usize;
-            let n = u32::from_le_bytes(bytes[52..56].try_into().unwrap()) as usize;
-            let mut p = off;
+        if __dcs1::present(bytes, 4) {
+            let (mut p, n) = __dcs1::slot(bytes, 48, vend)?;
             for _ in 0..n {
-                struct_check(bytes, p, 8)?;
-                let kl = u32::from_le_bytes(bytes[p..p + 4].try_into().unwrap()) as usize;
-                let vl = u32::from_le_bytes(bytes[p + 4..p + 8].try_into().unwrap()) as usize;
-                p += 8;
-                struct_check(bytes, p, kl + vl)?;
-                let mut k: String = Default::default();
-                { let off = p; k = String::from_utf8_lossy(&bytes[off..off + kl]).into_owned(); }
-                let mut v: f64 = Default::default();
-                { let off = p + kl; v = f64::from_bits(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())); }
+                let (ko, kl, vo, vl) = __dcs1::entry(bytes, &mut p)?;
+                let k: String;
+                { let off = ko; k = String::from_utf8(bytes[off..off + kl].to_vec()).map_err(|_| "invalid utf-8".to_string())?; }
+                let v: f64;
+                { let off = vo; if vl != 8 { return Err("struct codec: scalar width mismatch".to_string()); } v = f64::from_bits(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())); }
                 msg.utilization.insert(k, v);
-                p += kl + vl;
             }
-            if p > vend { vend = p; }
+            vend = p;
         }
-        if vend < bytes.len() { msg.unknown_fields = bytes[vend..].to_vec(); }
+        if vend < bytes.len() {
+            let tail = &bytes[vend..];
+            __dcs1::check_tail(tail, |n| matches!(n, 1 | 2 | 3 | 4 | 5))?;
+            msg.unknown_fields = tail.to_vec();
+        }
         Ok(msg)
     }
 }
@@ -409,7 +295,7 @@ impl OrcaLoadReport {
 impl OrcaLoadReport_RequestCostEntry {
     pub const STRUCT_FINGERPRINT: u32 = 0x861cb029;
 
-    fn struct_size(&self) -> usize {
+    pub(crate) fn struct_size(&self) -> usize {
         let mut size = 32;
         size += self.key.len();
         size += self.unknown_fields.len();
@@ -417,45 +303,47 @@ impl OrcaLoadReport_RequestCostEntry {
     }
 
     pub fn marshal_struct(&self) -> Vec<u8> {
-        let size = self.struct_size();
-        let mut buf = vec![0u8; size];
-        buf[0..4].copy_from_slice(b"DCS1");
-        buf[4..8].copy_from_slice(&(size as u32).to_le_bytes());
-        buf[8..12].copy_from_slice(&Self::STRUCT_FINGERPRINT.to_le_bytes());
-        let mut presence0: u32 = 0;
-        if !self.key.is_empty() { presence0 |= 1 << 0; }
-        if self.value != 0.0 { presence0 |= 1 << 1; }
-        buf[12..16].copy_from_slice(&presence0.to_le_bytes());
-        let mut vp = 32;
-        if !self.key.is_empty() {
-            buf[16..20].copy_from_slice(&(vp as u32).to_le_bytes());
-            buf[20..24].copy_from_slice(&(self.key.len() as u32).to_le_bytes());
-            buf[vp..vp + self.key.len()].copy_from_slice(&self.key.as_bytes());
-            vp += self.key.len();
-        }
-        { let off = 24; buf[off..off + 8].copy_from_slice(&self.value.to_bits().to_le_bytes()); }
-        buf[vp..vp + self.unknown_fields.len()].copy_from_slice(&self.unknown_fields);
+        let mut buf = vec![0u8; self.struct_size()];
+        let written = self.__write_struct(&mut buf);
+        debug_assert_eq!(written, buf.len());
         buf
     }
 
+    pub(crate) fn __write_struct(&self, buf: &mut [u8]) -> usize {
+        __dcs1::start(buf, Self::STRUCT_FINGERPRINT);
+        if !self.key.is_empty() { __dcs1::mark(buf, 0); }
+        if self.value != 0.0 { __dcs1::mark(buf, 1); }
+        let mut vp = 32;
+        if !self.key.is_empty() { __dcs1::put_bytes(buf, 16, &mut vp, self.key.as_bytes()); }
+        { let off = 24; buf[off..off + 8].copy_from_slice(&self.value.to_bits().to_le_bytes()); }
+        let end = vp + self.unknown_fields.len();
+        buf[vp..end].copy_from_slice(&self.unknown_fields);
+        __dcs1::finish(buf, end);
+        end
+    }
+
     pub fn unmarshal_struct(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < 16 || &bytes[0..4] != b"DCS1" { return Err("struct codec: bad header".to_string()); }
-        if u32::from_le_bytes(bytes[8..12].try_into().unwrap()) != Self::STRUCT_FINGERPRINT { return Err("struct codec: schema fingerprint mismatch".to_string()); }
-        if u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize != bytes.len() { return Err("struct codec: length mismatch".to_string()); }
+        Self::__read_struct(bytes, 0)
+    }
+
+    pub(crate) fn __read_struct(bytes: &[u8], depth: usize) -> Result<Self, String> {
+        if depth >= __dcs1::MAX_DEPTH { return Err("message nesting limit".to_string()); }
+        __dcs1::header(bytes, 32, Self::STRUCT_FINGERPRINT)?;
         let mut msg = Self::default();
         let mut vend = 32;
-        if u32::from_le_bytes(bytes[12..16].try_into().unwrap()) & (1 << 0) != 0 {
-            let off = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
-            let el = u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
-            struct_check(bytes, off, el)?;
-            msg.key = String::from_utf8_lossy(&bytes[off..off + el]).into_owned();
-            if off + el > vend { vend = off + el; }
+        if __dcs1::present(bytes, 0) {
+            let (off, end) = __dcs1::region(bytes, 16, &mut vend, 1)?;
+            msg.key = String::from_utf8(bytes[off..end].to_vec()).map_err(|_| "invalid utf-8".to_string())?;
         }
-        if u32::from_le_bytes(bytes[12..16].try_into().unwrap()) & (1 << 1) != 0 {
+        if __dcs1::present(bytes, 1) {
             let off = 24;
             msg.value = f64::from_bits(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()));
         }
-        if vend < bytes.len() { msg.unknown_fields = bytes[vend..].to_vec(); }
+        if vend < bytes.len() {
+            let tail = &bytes[vend..];
+            __dcs1::check_tail(tail, |n| matches!(n, 1 | 2))?;
+            msg.unknown_fields = tail.to_vec();
+        }
         Ok(msg)
     }
 }
@@ -463,7 +351,7 @@ impl OrcaLoadReport_RequestCostEntry {
 impl OrcaLoadReport_UtilizationEntry {
     pub const STRUCT_FINGERPRINT: u32 = 0x57687c5;
 
-    fn struct_size(&self) -> usize {
+    pub(crate) fn struct_size(&self) -> usize {
         let mut size = 32;
         size += self.key.len();
         size += self.unknown_fields.len();
@@ -471,49 +359,52 @@ impl OrcaLoadReport_UtilizationEntry {
     }
 
     pub fn marshal_struct(&self) -> Vec<u8> {
-        let size = self.struct_size();
-        let mut buf = vec![0u8; size];
-        buf[0..4].copy_from_slice(b"DCS1");
-        buf[4..8].copy_from_slice(&(size as u32).to_le_bytes());
-        buf[8..12].copy_from_slice(&Self::STRUCT_FINGERPRINT.to_le_bytes());
-        let mut presence0: u32 = 0;
-        if !self.key.is_empty() { presence0 |= 1 << 0; }
-        if self.value != 0.0 { presence0 |= 1 << 1; }
-        buf[12..16].copy_from_slice(&presence0.to_le_bytes());
-        let mut vp = 32;
-        if !self.key.is_empty() {
-            buf[16..20].copy_from_slice(&(vp as u32).to_le_bytes());
-            buf[20..24].copy_from_slice(&(self.key.len() as u32).to_le_bytes());
-            buf[vp..vp + self.key.len()].copy_from_slice(&self.key.as_bytes());
-            vp += self.key.len();
-        }
-        { let off = 24; buf[off..off + 8].copy_from_slice(&self.value.to_bits().to_le_bytes()); }
-        buf[vp..vp + self.unknown_fields.len()].copy_from_slice(&self.unknown_fields);
+        let mut buf = vec![0u8; self.struct_size()];
+        let written = self.__write_struct(&mut buf);
+        debug_assert_eq!(written, buf.len());
         buf
     }
 
+    pub(crate) fn __write_struct(&self, buf: &mut [u8]) -> usize {
+        __dcs1::start(buf, Self::STRUCT_FINGERPRINT);
+        if !self.key.is_empty() { __dcs1::mark(buf, 0); }
+        if self.value != 0.0 { __dcs1::mark(buf, 1); }
+        let mut vp = 32;
+        if !self.key.is_empty() { __dcs1::put_bytes(buf, 16, &mut vp, self.key.as_bytes()); }
+        { let off = 24; buf[off..off + 8].copy_from_slice(&self.value.to_bits().to_le_bytes()); }
+        let end = vp + self.unknown_fields.len();
+        buf[vp..end].copy_from_slice(&self.unknown_fields);
+        __dcs1::finish(buf, end);
+        end
+    }
+
     pub fn unmarshal_struct(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < 16 || &bytes[0..4] != b"DCS1" { return Err("struct codec: bad header".to_string()); }
-        if u32::from_le_bytes(bytes[8..12].try_into().unwrap()) != Self::STRUCT_FINGERPRINT { return Err("struct codec: schema fingerprint mismatch".to_string()); }
-        if u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize != bytes.len() { return Err("struct codec: length mismatch".to_string()); }
+        Self::__read_struct(bytes, 0)
+    }
+
+    pub(crate) fn __read_struct(bytes: &[u8], depth: usize) -> Result<Self, String> {
+        if depth >= __dcs1::MAX_DEPTH { return Err("message nesting limit".to_string()); }
+        __dcs1::header(bytes, 32, Self::STRUCT_FINGERPRINT)?;
         let mut msg = Self::default();
         let mut vend = 32;
-        if u32::from_le_bytes(bytes[12..16].try_into().unwrap()) & (1 << 0) != 0 {
-            let off = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
-            let el = u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
-            struct_check(bytes, off, el)?;
-            msg.key = String::from_utf8_lossy(&bytes[off..off + el]).into_owned();
-            if off + el > vend { vend = off + el; }
+        if __dcs1::present(bytes, 0) {
+            let (off, end) = __dcs1::region(bytes, 16, &mut vend, 1)?;
+            msg.key = String::from_utf8(bytes[off..end].to_vec()).map_err(|_| "invalid utf-8".to_string())?;
         }
-        if u32::from_le_bytes(bytes[12..16].try_into().unwrap()) & (1 << 1) != 0 {
+        if __dcs1::present(bytes, 1) {
             let off = 24;
             msg.value = f64::from_bits(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()));
         }
-        if vend < bytes.len() { msg.unknown_fields = bytes[vend..].to_vec(); }
+        if vend < bytes.len() {
+            let tail = &bytes[vend..];
+            __dcs1::check_tail(tail, |n| matches!(n, 1 | 2))?;
+            msg.unknown_fields = tail.to_vec();
+        }
         Ok(msg)
     }
 }
 
+#[allow(non_snake_case)]
 fn pb_encode_OrcaLoadReport_RequestCostEntry(key: &String, value: &f64) -> Vec<u8> {
     let mut out = Vec::new();
     pb_append_string_field(&mut out, 1, &(*key));
@@ -521,16 +412,17 @@ fn pb_encode_OrcaLoadReport_RequestCostEntry(key: &String, value: &f64) -> Vec<u
     out
 }
 
+#[allow(non_snake_case)]
 fn pb_decode_OrcaLoadReport_RequestCostEntry(data: &[u8]) -> Result<(String, f64), String> {
     let mut key: String = String::new();
     let mut value: f64 = 0.0;
     let mut r = PbReader::new(data);
     while let Some(field) = r.next()? {
-        match field.number {
-            1 => {
-                key = String::from_utf8_lossy(&field.bytes_value).into_owned();
+        match (field.number << 3) | field.wire {
+            10 => {
+                key = String::from_utf8_lossy(field.bytes_value).into_owned();
             }
-            2 => {
+            17 => {
                 value = f64::from_bits(field.fixed_value);
             }
             _ => {}
@@ -539,6 +431,7 @@ fn pb_decode_OrcaLoadReport_RequestCostEntry(data: &[u8]) -> Result<(String, f64
     Ok((key, value))
 }
 
+#[allow(non_snake_case)]
 fn pb_encode_OrcaLoadReport_UtilizationEntry(key: &String, value: &f64) -> Vec<u8> {
     let mut out = Vec::new();
     pb_append_string_field(&mut out, 1, &(*key));
@@ -546,16 +439,17 @@ fn pb_encode_OrcaLoadReport_UtilizationEntry(key: &String, value: &f64) -> Vec<u
     out
 }
 
+#[allow(non_snake_case)]
 fn pb_decode_OrcaLoadReport_UtilizationEntry(data: &[u8]) -> Result<(String, f64), String> {
     let mut key: String = String::new();
     let mut value: f64 = 0.0;
     let mut r = PbReader::new(data);
     while let Some(field) = r.next()? {
-        match field.number {
-            1 => {
-                key = String::from_utf8_lossy(&field.bytes_value).into_owned();
+        match (field.number << 3) | field.wire {
+            10 => {
+                key = String::from_utf8_lossy(field.bytes_value).into_owned();
             }
-            2 => {
+            17 => {
                 value = f64::from_bits(field.fixed_value);
             }
             _ => {}

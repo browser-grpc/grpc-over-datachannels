@@ -11,7 +11,7 @@ downstream) is in [`../examples/tracing/`](../examples/tracing/).
 ## Enabling
 
 Register an observer with `grpc_dc::status::set_tracer(Some(tracer))`. The observer receives 
-`onStart`/`onEnd` callbacks with kind (`client`/`server`), 
+`on_start`/`on_end` callbacks with kind `client`, `server` or `proxy`,
 method, trace/span ids, terminal status, and span duration 
 in milliseconds. With no observer registered, tracing is 
 dormant: no `traceparent` header is written and no ids are 
@@ -23,6 +23,12 @@ stubs and may bake a `trace_methods` filter. The runtime
 capability itself is always present and dormant. Sampling 
 and export (OTLP or otherwise) are the application's 
 problem — see the `tracing_demo` and `otlp_tracer` examples.
+
+Native HTTP/2 proxies offer `Tracer::on_proxy_link` immediately before
+each sampled proxy span ends. Call the supplied snapshot closure to read
+the observed SCTP, TCP and HTTP/2 legs and queue depths. The counters
+are cumulative across calls. OS TCP leaves segment counts absent.
+The default callback skips the read.
 
 ## Observer lifetime and privacy
 
@@ -63,5 +69,6 @@ metadata.
 
 Run with `docker build -f docker/rust.Dockerfile -t grpc-dc-rust . && docker run --rm grpc-dc-rust` from the repository root. Tracing coverage:
 
+- [`trace.rs`](tests/oracle_support/trace.rs) — Shared trace assertions for the HTTP/2 and WebRTC proxy tests
 - [`tracing.rs`](tests/tracing.rs) — Tracing: traceparent propagation, span observers, nested calls
 - [`tracing_proxy.rs`](tests/tracing_proxy.rs) — Tracing: traceparent propagation, span observers, nested calls

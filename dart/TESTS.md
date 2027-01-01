@@ -72,7 +72,6 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`orca_load_report_grpc_dc.dart`](examples/orca_load_report_grpc_dc.dart) — Generated suite/example
 - [`orca_load_report_messages.dart`](examples/orca_load_report_messages.dart) — Generated suite/example
 - [`orca_messages.dart`](examples/orca_messages.dart) — Generated suite/example
-- [`pb.dart`](examples/pb.dart) — Generated suite/example
 - [`stdio_transport.dart`](examples/stdio_transport.dart) — Generated suite/example
 - [`test_grpc_dc.dart`](examples/test_grpc_dc.dart) — Generated suite/example
 
@@ -81,7 +80,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

@@ -1,0 +1,9 @@
+syntax = "proto3";
+package bench;
+
+import "msgs.proto";
+
+// Reuse the cross-language corpus for both encode and decode costs.
+service Shapes {
+  rpc Mirror(shapes.Outer) returns (shapes.Outer);
+}

@@ -54,7 +54,8 @@ pub const RequestStream = struct {
         switch (self.recvRaw()) {
             .message => |payload| {
                 defer self.alloc.free(payload);
-                codec_mod.unmarshalForCodec(self.struct_codec, self.alloc, payload, req);
+                codec_mod.unmarshalForCodecChecked(self.struct_codec, self.alloc, payload, req) catch
+                    return .{ .status = Status.init(wire.codeInternal, "invalid request") };
                 return .message;
             },
             .end => return .end,

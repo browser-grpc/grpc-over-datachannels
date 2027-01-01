@@ -5,148 +5,27 @@
 package example
 
 import (
-	"encoding/binary"
-	"errors"
-	"math"
+	pbwire "github.com/browser-grpc/grpc-over-datachannels/go/protobuf"
 )
 
-func VaultPbBoolToUint64(b bool) uint64 {
-	if b {
-		return 1
-	}
-	return 0
-}
+type VaultPbReader = pbwire.Reader
+type VaultPbValue = pbwire.Value
 
-func VaultPbFixed32Bytes(v uint32) []byte {
-	var b [4]byte
-	binary.LittleEndian.PutUint32(b[:], v)
-	return b[:]
-}
-
-func VaultPbFixed64Bytes(v uint64) []byte {
-	var b [8]byte
-	binary.LittleEndian.PutUint64(b[:], v)
-	return b[:]
-}
-
-func VaultPbFloat32Bits(f float32) uint32 { return math.Float32bits(f) }
-
-func VaultPbFloat32FromBits(u uint32) float32 { return math.Float32frombits(u) }
-
-func VaultPbFloat64Bits(f float64) uint64 { return math.Float64bits(f) }
-
-func VaultPbFloat64FromBits(u uint64) float64 { return math.Float64frombits(u) }
-
-func VaultPbAppendVarint(out []byte, v uint64) []byte {
-	for v > 0x7f {
-		out = append(out, byte(v&0x7f)|0x80)
-		v >>= 7
-	}
-	return append(out, byte(v))
-}
-
-func VaultPbAppendTag(out []byte, field int, wire int) []byte {
-	return VaultPbAppendVarint(out, uint64(field<<3|wire))
-}
-
-func VaultPbAppendBytesField(out []byte, field int, payload []byte) []byte {
-	out = VaultPbAppendTag(out, field, 2)
-	out = VaultPbAppendVarint(out, uint64(len(payload)))
-	return append(out, payload...)
-}
-
-func VaultPbAppendStringField(out []byte, field int, value string) []byte {
-	if value == "" {
-		return out
-	}
-	return VaultPbAppendBytesField(out, field, []byte(value))
-}
-
-func VaultPbZz32(v int32) uint64 { return uint64(uint32((v << 1) ^ (v >> 31))) }
-
-func VaultPbZz64(v int64) uint64 { return uint64((v << 1) ^ (v >> 63)) }
-
-func VaultPbUnzz32(v uint64) int32 { return int32(uint32(v>>1) ^ uint32(-int32(v&1))) }
-
-func VaultPbUnzz64(v uint64) int64 { return int64(v>>1) ^ -int64(v&1) }
-
-type VaultPbReader struct {
-	buf []byte
-	pos int
-}
-
-func (r *VaultPbReader) varint() (uint64, error) {
-	var result uint64
-	var shift uint
-	for {
-		if r.pos >= len(r.buf) {
-			return 0, errors.New("truncated varint")
-		}
-		b := r.buf[r.pos]
-		r.pos++
-		if shift == 63 && b > 1 {
-			return 0, errors.New("varint overflow")
-		}
-		result |= uint64(b&0x7f) << shift
-		if b&0x80 == 0 {
-			return result, nil
-		}
-		shift += 7
-		if shift >= 64 {
-			return 0, errors.New("varint too long")
-		}
-	}
-}
-
-func (r *VaultPbReader) take(n int) ([]byte, error) {
-	if n < 0 || n > len(r.buf)-r.pos {
-		return nil, errors.New("truncated field")
-	}
-	v := r.buf[r.pos : r.pos+n]
-	r.pos += n
-	return v, nil
-}
-
-// field returns (number, value, done, error); value is uint64 for
-// varints and []byte for length-delimited/fixed fields.
-type VaultPbValue struct {
-	integer uint64
-	data []byte
-}
-
-func (r *VaultPbReader) field() (int, int, VaultPbValue, []byte, bool, error) {
-	var value VaultPbValue
-	if r.pos >= len(r.buf) {
-		return 0, 0, value, nil, true, nil
-	}
-	start := r.pos
-	tag, err := r.varint()
-	if err != nil {
-		return 0, 0, value, nil, false, err
-	}
-	num := int(tag >> 3)
-	wire := int(tag & 7)
-	switch wire {
-	case 0:
-		value.integer, err = r.varint()
-	case 2:
-		var n uint64
-		n, err = r.varint()
-		if err == nil {
-			if n > uint64(len(r.buf)-r.pos) {
-				return 0, 0, value, nil, false, errors.New("truncated field")
-			}
-			value.data, err = r.take(int(n))
-		}
-	case 1:
-		value.data, err = r.take(8)
-	case 5:
-		value.data, err = r.take(4)
-	default:
-		err = errors.New("bad wire type")
-	}
-	return num, wire, value, r.buf[start:r.pos], false, err
-}
+func VaultPbBoolToUint64(b bool) uint64 { return pbwire.BoolToUint64(b) }
+func VaultPbFixed32Bytes(v uint32) []byte { return pbwire.Fixed32Bytes(v) }
+func VaultPbFixed64Bytes(v uint64) []byte { return pbwire.Fixed64Bytes(v) }
+func VaultPbFloat32Bits(f float32) uint32 { return pbwire.Float32Bits(f) }
+func VaultPbFloat32FromBits(u uint32) float32 { return pbwire.Float32FromBits(u) }
+func VaultPbFloat64Bits(f float64) uint64 { return pbwire.Float64Bits(f) }
+func VaultPbFloat64FromBits(u uint64) float64 { return pbwire.Float64FromBits(u) }
+func VaultPbAppendVarint(out []byte, v uint64) []byte { return pbwire.AppendVarint(out, v) }
+func VaultPbAppendTag(out []byte, field int, wire int) []byte { return pbwire.AppendTag(out, field, wire) }
+func VaultPbAppendBytesField(out []byte, field int, payload []byte) []byte { return pbwire.AppendBytesField(out, field, payload) }
+func VaultPbAppendStringField(out []byte, field int, value string) []byte { return pbwire.AppendStringField(out, field, value) }
+func VaultPbZz32(v int32) uint64 { return pbwire.Zz32(v) }
+func VaultPbZz64(v int64) uint64 { return pbwire.Zz64(v) }
+func VaultPbUnzz32(v uint64) int32 { return pbwire.Unzz32(v) }
+func VaultPbUnzz64(v uint64) int64 { return pbwire.Unzz64(v) }
 
 type Request struct {
 	Message string
@@ -168,20 +47,18 @@ func (m *Request) MarshalDC() []byte {
 
 func (m *Request) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &VaultPbReader{buf: data}
+	r := &VaultPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Message = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Message = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -208,20 +85,18 @@ func (m *Reply) MarshalDC() []byte {
 
 func (m *Reply) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &VaultPbReader{buf: data}
+	r := &VaultPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Message = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Message = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}

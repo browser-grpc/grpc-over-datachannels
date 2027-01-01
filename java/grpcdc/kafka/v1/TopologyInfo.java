@@ -38,15 +38,10 @@ public final class TopologyInfo implements grpcdc.Marshaler, grpcdc.Unmarshaler 
         pbW.stringField(5, state);
         if (recordsProcessed != 0) { pbW.tag(6, 0); pbW.varint(recordsProcessed); }
         pbW.stringField(7, error);
-        if (assignedPartitions != null && !assignedPartitions.isEmpty()) {
-            Kafka_streamsPb.Writer pbPayload = new Kafka_streamsPb.Writer();
-            for (Integer pbX : assignedPartitions) pbPayload.varint(pbX);
-            pbW.bytesField(8, pbPayload.toBytes());
-        }
+        pbW.packed(8, assignedPartitions, (pbOut, pbX) -> pbOut.varint(pbX));
         if (generationId != 0) { pbW.tag(9, 0); pbW.varint(generationId); }
         pbW.stringField(10, role);
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -62,49 +57,41 @@ public final class TopologyInfo implements grpcdc.Marshaler, grpcdc.Unmarshaler 
         assignedPartitions = new java.util.ArrayList<>();
         generationId = 0;
         role = "";
-        Kafka_streamsPb.Reader pbR = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streamsPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     name = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     applicationId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     sourceTopic = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 4 -> {
+                case (4 << 3) | 2 -> {
                     sinkTopic = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 5 -> {
+                case (5 << 3) | 2 -> {
                     state = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 6 -> {
+                case (6 << 3) | 0 -> {
                     recordsProcessed = pbField.varintValue;
                 }
-                case 7 -> {
+                case (7 << 3) | 2 -> {
                     error = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 8 -> {
-                    if (pbField.wire == 2) {
-                        Kafka_streamsPb.Reader pbSub = new Kafka_streamsPb.Reader(pbField.bytesValue);
-                        while (!pbSub.done()) {
-                            assignedPartitions.add((int) pbSub.varint());
-                        }
-                    } else {
-                        assignedPartitions.add((int) pbField.varintValue);
-                    }
+                case (8 << 3) | 0, (8 << 3) | 2 -> {
+                    pbField.numbers(0, pbValue -> assignedPartitions.add((int) pbValue));
                 }
-                case 9 -> {
+                case (9 << 3) | 0 -> {
                     generationId = (int) pbField.varintValue;
                 }
-                case 10 -> {
+                case (10 << 3) | 2 -> {
                     role = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                default -> { unknownFields = Kafka_streamsPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

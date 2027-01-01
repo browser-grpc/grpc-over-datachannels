@@ -24,8 +24,7 @@ public sealed class TestOrcaReport : IMarshaler, IUnmarshaler {
         if (MemoryUtilization != 0) { w.Tag(2, 1); w.FixedDouble(MemoryUtilization); }
         if (RequestCost != null) foreach (var e in RequestCost) w.BytesField(3, MessagesPb.TestOrcaReportRequestCostEntryEncode(e.Key, e.Value));
         if (Utilization != null) foreach (var e in Utilization) w.BytesField(4, MessagesPb.TestOrcaReportUtilizationEntryEncode(e.Key, e.Value));
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -33,31 +32,30 @@ public sealed class TestOrcaReport : IMarshaler, IUnmarshaler {
         MemoryUtilization = 0;
         RequestCost = new System.Collections.Generic.Dictionary<string, double>();
         Utilization = new System.Collections.Generic.Dictionary<string, double>();
-        var r = new MessagesPb.Reader(data);
-        MessagesPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = MessagesPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 1: {
                     CpuUtilization = BitConverter.Int64BitsToDouble(field.FixedValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 1: {
                     MemoryUtilization = BitConverter.Int64BitsToDouble(field.FixedValue);
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     var kv = MessagesPb.TestOrcaReportRequestCostEntryDecode(field.BytesValue);
                     RequestCost[(string) kv[0]] = (double) kv[1];
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 2: {
                     var kv = MessagesPb.TestOrcaReportUtilizationEntryDecode(field.BytesValue);
                     Utilization[(string) kv[0]] = (double) kv[1];
                     break;
                 }
-                default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
     public sealed class RequestCostEntry : IMarshaler, IUnmarshaler {
         public string Key = "";
@@ -72,28 +70,26 @@ public sealed class TestOrcaReport : IMarshaler, IUnmarshaler {
             var w = new MessagesPb.Writer();
         w.StringField(1, Key);
         if (Value != 0) { w.Tag(2, 1); w.FixedDouble(Value); }
-            w.Raw(UnknownFields);
-            return w.ToBytes();
+            return w.Finish(UnknownFields);
         }
         public void UnmarshalDc(byte[] data) {
             UnknownFields = new byte[0];
             Key = "";
             Value = 0;
-            var r = new MessagesPb.Reader(data);
-            MessagesPb.Field field;
-            while ((field = r.Next()) != null) {
-                switch (field.Number) {
-                case 1: {
+            UnknownFields = MessagesPb.ReadFields(data, field => {
+                switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Key = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 1: {
                     Value = BitConverter.Int64BitsToDouble(field.FixedValue);
                     break;
                 }
-                    default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                    default: return false;
                 }
-            }
+                return true;
+            });
         }
     }
     public sealed class UtilizationEntry : IMarshaler, IUnmarshaler {
@@ -109,28 +105,26 @@ public sealed class TestOrcaReport : IMarshaler, IUnmarshaler {
             var w = new MessagesPb.Writer();
         w.StringField(1, Key);
         if (Value != 0) { w.Tag(2, 1); w.FixedDouble(Value); }
-            w.Raw(UnknownFields);
-            return w.ToBytes();
+            return w.Finish(UnknownFields);
         }
         public void UnmarshalDc(byte[] data) {
             UnknownFields = new byte[0];
             Key = "";
             Value = 0;
-            var r = new MessagesPb.Reader(data);
-            MessagesPb.Field field;
-            while ((field = r.Next()) != null) {
-                switch (field.Number) {
-                case 1: {
+            UnknownFields = MessagesPb.ReadFields(data, field => {
+                switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Key = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 1: {
                     Value = BitConverter.Int64BitsToDouble(field.FixedValue);
                     break;
                 }
-                    default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                    default: return false;
                 }
-            }
+                return true;
+            });
         }
     }
 }

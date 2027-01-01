@@ -26,8 +26,7 @@ public final class OrcaLoadReport implements grpcdc.Marshaler, grpcdc.Unmarshale
         if (rpsFractional != 0) { pbW.tag(3, 1); pbW.fixedDouble(rpsFractional); }
         if (requestCost != null) for (java.util.Map.Entry<String, Double> pbE : requestCost.entrySet()) pbW.bytesField(4, Orca_load_reportPb.OrcaLoadReportRequestCostEntryEncode(pbE.getKey(), pbE.getValue()));
         if (utilization != null) for (java.util.Map.Entry<String, Double> pbE : utilization.entrySet()) pbW.bytesField(5, Orca_load_reportPb.OrcaLoadReportUtilizationEntryEncode(pbE.getKey(), pbE.getValue()));
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -38,30 +37,29 @@ public final class OrcaLoadReport implements grpcdc.Marshaler, grpcdc.Unmarshale
         rpsFractional = 0;
         requestCost = new java.util.LinkedHashMap<>();
         utilization = new java.util.LinkedHashMap<>();
-        Orca_load_reportPb.Reader pbR = new Orca_load_reportPb.Reader(data);
-        Orca_load_reportPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Orca_load_reportPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 1 -> {
                     cpuUtilization = Double.longBitsToDouble(pbField.fixedValue);
                 }
-                case 2 -> {
+                case (2 << 3) | 1 -> {
                     memUtilization = Double.longBitsToDouble(pbField.fixedValue);
                 }
-                case 3 -> {
+                case (3 << 3) | 1 -> {
                     rpsFractional = Double.longBitsToDouble(pbField.fixedValue);
                 }
-                case 4 -> {
+                case (4 << 3) | 2 -> {
                     Object[] pbKv = Orca_load_reportPb.OrcaLoadReportRequestCostEntryDecode(pbField.bytesValue);
                     requestCost.put((String) pbKv[0], (Double) pbKv[1]);
                 }
-                case 5 -> {
+                case (5 << 3) | 2 -> {
                     Object[] pbKv = Orca_load_reportPb.OrcaLoadReportUtilizationEntryDecode(pbField.bytesValue);
                     utilization.put((String) pbKv[0], (Double) pbKv[1]);
                 }
-                default -> { unknownFields = Orca_load_reportPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
     public static final class RequestCostEntry implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         public String key = "";
@@ -78,8 +76,7 @@ public final class OrcaLoadReport implements grpcdc.Marshaler, grpcdc.Unmarshale
             Orca_load_reportPb.Writer pbW = new Orca_load_reportPb.Writer();
         pbW.stringField(1, key);
         if (value != 0) { pbW.tag(2, 1); pbW.fixedDouble(value); }
-            pbW.raw(unknownFields);
-            return pbW.toBytes();
+            return pbW.finish(unknownFields);
         }
 
         @Override
@@ -87,19 +84,18 @@ public final class OrcaLoadReport implements grpcdc.Marshaler, grpcdc.Unmarshale
             unknownFields = new byte[0];
             key = "";
             value = 0;
-            Orca_load_reportPb.Reader pbR = new Orca_load_reportPb.Reader(data);
-            Orca_load_reportPb.Field pbField;
-            while ((pbField = pbR.next()) != null) {
-                switch (pbField.number) {
-                case 1 -> {
+            unknownFields = Orca_load_reportPb.readFields(data, pbField -> {
+                switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 1 -> {
                     value = Double.longBitsToDouble(pbField.fixedValue);
                 }
-                    default -> { unknownFields = Orca_load_reportPb.concatBytes(unknownFields, pbField.rawValue); }
+                    default -> { return false; }
                 }
-            }
+                return true;
+            });
         }
     }
     public static final class UtilizationEntry implements grpcdc.Marshaler, grpcdc.Unmarshaler {
@@ -117,8 +113,7 @@ public final class OrcaLoadReport implements grpcdc.Marshaler, grpcdc.Unmarshale
             Orca_load_reportPb.Writer pbW = new Orca_load_reportPb.Writer();
         pbW.stringField(1, key);
         if (value != 0) { pbW.tag(2, 1); pbW.fixedDouble(value); }
-            pbW.raw(unknownFields);
-            return pbW.toBytes();
+            return pbW.finish(unknownFields);
         }
 
         @Override
@@ -126,19 +121,18 @@ public final class OrcaLoadReport implements grpcdc.Marshaler, grpcdc.Unmarshale
             unknownFields = new byte[0];
             key = "";
             value = 0;
-            Orca_load_reportPb.Reader pbR = new Orca_load_reportPb.Reader(data);
-            Orca_load_reportPb.Field pbField;
-            while ((pbField = pbR.next()) != null) {
-                switch (pbField.number) {
-                case 1 -> {
+            unknownFields = Orca_load_reportPb.readFields(data, pbField -> {
+                switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 1 -> {
                     value = Double.longBitsToDouble(pbField.fixedValue);
                 }
-                    default -> { unknownFields = Orca_load_reportPb.concatBytes(unknownFields, pbField.rawValue); }
+                    default -> { return false; }
                 }
-            }
+                return true;
+            });
         }
     }
 }

@@ -4,7 +4,7 @@ import {execFileSync} from "node:child_process";
 import {existsSync,readFileSync,readdirSync,writeFileSync,renameSync} from "node:fs";
 import {basename,join} from "node:path";
 import {pathToFileURL} from "node:url";
-import {requireConnection} from "../browser-test/invite-gate.mjs";
+import {requireConnection,requireConnectEvidence,safariCases,loopbackCases} from "../browser-test/invite-gate.mjs";
 
 const versions=["18.5","27.3"];
 const current=versions.map(v=>"iOS "+v);
@@ -38,8 +38,39 @@ function networkEvidence(direct) {
   }};
 }
 
+function checkSession(r) {
+  requireConnection(r,{},false);
+  assert.equal(r.attempts,r.scenario==="fallback"?4:2,"Unexpected retry");
+  assert.ok(ms(r.setupMs) && ms(r.recoveryMs) && ms(r.elapsedMs) && r.elapsedMs>=r.setupMs);
+  if(r.scenario==="connect" || r.scenario==="connect-dcs1")
+    requireConnectEvidence(r,r.scenario==="connect-dcs1");
+}
+
+// Run on the Mac itself. A passing IPv6 loopback is independent of any
+// physical route, STUN mapping or LAN timing in the normal Safari run.
+export function summarizeLoopback(records) {
+  assert.equal(records.length,current.length*loopbackCases.length,"Missing IPv6 loopback cases");
+  return current.map(target=>{
+    const all=records.filter(r=>r.target===target);
+    assert.equal(all.length,loopbackCases.length,target);
+    for(const [index,r] of all.entries()) {
+      assert.equal(r.round,index+1);
+      assert.equal(r.rounds,loopbackCases.length);
+      assert.equal(r.scenario,loopbackCases[index]);
+      checkSession(r);
+      assert.equal(r.lanPorts,undefined,"Unexpected LAN probe in loopback results");
+      assert.equal(r.loopback6?.local,true,"Missing local ICE probe");
+      for(const key of ["authenticated","dtls"])
+        assert.ok(Number.isSafeInteger(r.loopback6[key]) && r.loopback6[key]>=2,"Missing IPv6 "+key);
+    }
+    return {target,sessions:all.length,spans:all.filter(r=>r.scenario.startsWith("connect")).reduce((n,r)=>n+r.spans,0)};
+  });
+}
+
 export function summarize(invitations,mesh,proofs,{history=false}={}) {
-  assert.equal(invitations.length,46,"Expected 20 fresh dials and three scenarios per runtime");
+  const cases=history && invitations.length===46?safariCases.slice(0,3):safariCases;
+  const sessions=20+cases.length;
+  assert.equal(invitations.length,2*sessions,"Missing Safari scenarios");
   assert.equal(mesh.length,2);
   assert.equal(proofs.length,3);
   const paired=proofs.find(r=>r.pair);
@@ -51,22 +82,18 @@ export function summarize(invitations,mesh,proofs,{history=false}={}) {
     assert.equal(paired[key],count,key);
   return targets.map(target=>{
     const all=invitations.filter(r=>r.target===target);
-    assert.equal(all.length,23,target);
+    assert.equal(all.length,sessions,target);
     const direct=all.slice(0,20);
-    const [fallback,connect,nat]=all.slice(20);
+    const [fallback,connect,nat,checked]=all.slice(20);
     for(const [i,r] of all.entries()) {
       assert.equal(r.round,i+1);
       assert.equal(r.rounds,20);
-      assert.equal(r.scenario,i<20?"direct":["fallback","connect","nat"][i-20]);
-      requireConnection(r,{},false);
-      assert.equal(r.attempts,r.scenario==="fallback"?4:2,"Unexpected retry");
-      assert.ok(ms(r.setupMs) && ms(r.recoveryMs) && ms(r.elapsedMs) && r.elapsedMs>=r.setupMs);
+      assert.equal(r.scenario,i<20?"direct":cases[i-20]);
+      checkSession(r);
+      assert.equal(r.loopback6,undefined,"Loopback is not a LAN session");
       assert.ok(["none","partial","observed"].includes(r.lanPorts?.reuse),"Incomplete UDP observations");
     }
     assert.ok(fallback.dropped6>0,"No authenticated IPv6 check");
-    assert.equal(connect.denied,2);
-    assert.equal(connect.spans,8);
-    assert.deepEqual(connect.tracedModes,[4,4]);
     assert.ok(nat.primed && nat.translated && Number.isSafeInteger(nat.dropped) && nat.dropped>0 && ms(nat.delayMs) && nat.delayMs>=1500);
     const route=mesh.find(m=>m.target===target);
     assert.ok(route?.dataChannel && route.carried && route.online && route.topology);
@@ -76,12 +103,22 @@ export function summarize(invitations,mesh,proofs,{history=false}={}) {
     return {target,...networkEvidence(direct),connections:direct.length,setup:latency(direct.map(r=>r.setupMs)),
       recovery:latency(direct.map(r=>r.recoveryMs)),reuse,ipv6:direct[0].v6?.opened===true,
       fallbackMs:fallback.setupMs,resetMs:nat.recoveryMs,dropped:nat.dropped,
-      traced:connect.spans,proofs:proof.verified,mesh:true};
+      traced:connect.spans,...(checked?{dcs1Spans:checked.spans}:{}),proofs:proof.verified,mesh:true};
   });
 }
 
 function result(dir,options) {
-  return summarize(rows(dir,"invitation"),rows(dir,"mesh"),rows(dir,"mobile"),options);
+  const runtimes=summarize(rows(dir,"invitation"),rows(dir,"mesh"),rows(dir,"mobile"),options);
+  if(existsSync(join(dir,"loopback-results.jsonl"))) {
+    const local=summarizeLoopback(rows(dir,"loopback"));
+    for(const [i,r] of runtimes.entries()) {
+      assert.equal(r.target,local[i].target);
+      r.loopback6={sessions:local[i].sessions,spans:local[i].spans};
+    }
+  } else if(!options?.history && process.env.SAFARI_LOOPBACK_IPV6==="1") {
+    throw Error("Missing requested IPv6 loopback results");
+  }
+  return runtimes;
 }
 
 export function verify(dir,commit,options) {
@@ -116,10 +153,13 @@ function dashboard() {
 
 function main([mode,path]) {
   if(mode==="--versions") console.log(versions.join(","));
-  else if(mode==="--finish") {
+  else if(mode==="--loopback" || mode==="--finish") {
     const commit=basename(path).split(".")[0];
-    const runtimes=result(path);
-    writeFileSync(join(path,"safari.json"),JSON.stringify({commit,runtimes},null,2)+"\n",{mode:0o600});
+    assert.match(commit,/^[a-f0-9]{40}$/);
+    const loopback=mode==="--loopback";
+    const runtimes=loopback?summarizeLoopback(rows(path,"loopback")):result(path);
+    const name=loopback?"loopback.json":"safari.json";
+    writeFileSync(join(path,name),JSON.stringify({commit,runtimes},null,2)+"\n",{mode:0o600});
     console.log(JSON.stringify(runtimes));
   } else if(mode==="--dashboard") dashboard();
   else if(mode==="--check") {
@@ -129,7 +169,7 @@ function main([mode,path]) {
     assert.match(name,/^[a-f0-9]{40}\.[a-zA-Z0-9]{8}$/);
     verify(join(root,name),head);
     console.log("Safari simulator checks passed for",head);
-  } else throw Error("Use --versions, --finish DIR, --dashboard or --check [RELEASE.json]");
+  } else throw Error("Use --versions, --loopback DIR, --finish DIR, --dashboard or --check [RELEASE.json]");
 }
 if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
   try {main(process.argv.slice(2));}

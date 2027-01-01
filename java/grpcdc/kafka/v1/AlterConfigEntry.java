@@ -20,8 +20,7 @@ public final class AlterConfigEntry implements grpcdc.Marshaler, grpcdc.Unmarsha
         pbW.stringField(1, name);
         pbW.stringField(2, value);
         if (op != null && op.number != 0) { pbW.tag(3, 0); pbW.varint(op.number); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -30,21 +29,20 @@ public final class AlterConfigEntry implements grpcdc.Marshaler, grpcdc.Unmarsha
         name = "";
         value = "";
         op = ConfigOp.CONFIG_OP_SET;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     name = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     value = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     op = ConfigOp.fromNumber((int) pbField.varintValue);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

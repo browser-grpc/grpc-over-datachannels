@@ -167,6 +167,6 @@ class WasmIceAgent {
 }
 
 export async function loadIceWasm(wasmBytes) {
-  await init(wasmBytes);
+  await init({ module_or_path: wasmBytes });
   return { IceAgent: WasmIceAgent };
 }

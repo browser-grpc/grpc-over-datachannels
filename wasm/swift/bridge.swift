@@ -7,7 +7,7 @@
 // (wasm32-unknown-none-wasm): no Foundation, callback-shaped
 // because the browser thread cannot block.
 //
-// Pb.swift / EchoMessages.swift from swift/examples compile
+// The generated Echo messages and SDK codec compile
 // against the small leaf definitions below (StatusException,
 // Marshaler, Unmarshaler) plus swift/grpcdc/Wire.swift; the
 // threaded native endpoint/channel runtime stays native-only.
@@ -253,7 +253,7 @@ func ServerComplete(_ callId: UInt32) {
 }
 
 func ServerFail(_ callId: UInt32, _ status: StatusException) {
-    var message = Array(status.message.utf8)
+    let message = Array(status.message.utf8)
     message.withUnsafeBufferPointer { jsServerFail(callId, status.code, $0.baseAddress!, $0.count) }
 }
 

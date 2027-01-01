@@ -22,7 +22,8 @@ type wasmAssoc struct{}
 
 func newSctpAssoc(bool) sctpAssoc { return wasmAssoc{} }
 
-func (wasmAssoc) Connect(int64) []byte { panic(errWasmBackend) }
+func (wasmAssoc) SetChunkMessages(bool) { panic(errWasmBackend) }
+func (wasmAssoc) Connect(int64) []byte  { panic(errWasmBackend) }
 func (wasmAssoc) SendData(uint16, uint32, []byte, SendOptions, int64) [][]byte {
 	panic(errWasmBackend)
 }

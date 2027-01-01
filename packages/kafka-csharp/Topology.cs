@@ -40,11 +40,7 @@ public sealed class Topology : IMarshaler, IUnmarshaler {
         w.StringField(2, ApplicationId);
         w.StringField(3, SourceTopic);
         w.StringField(4, SinkTopic);
-        if (Operators != null && Operators.Count > 0) {
-            var payload = new Kafka_streamsPb.Writer();
-            foreach (var x in Operators) payload.Varint((int) x);
-            w.BytesField(5, payload.ToBytes());
-        }
+        w.Packed(5, Operators, (pbOut, pbX) => pbOut.Varint((int) pbX));
         if (Steps != null) foreach (var x in Steps) w.BytesField(6, x.MarshalDc());
         if ((int) ProcessingGuarantee != 0) { w.Tag(7, 0); w.Varint((int) ProcessingGuarantee); }
         w.StringField(8, TableTopic);
@@ -52,8 +48,7 @@ public sealed class Topology : IMarshaler, IUnmarshaler {
         w.StringField(10, StateDir);
         w.StringField(11, JoinTopic);
         if (StandbyReplicas != 0) { w.Tag(12, 0); w.Varint(StandbyReplicas); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -69,69 +64,61 @@ public sealed class Topology : IMarshaler, IUnmarshaler {
         StateDir = "";
         JoinTopic = "";
         StandbyReplicas = 0;
-        var r = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = Kafka_streamsPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Name = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     ApplicationId = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     SourceTopic = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 2: {
                     SinkTopic = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 5: {
-                    if (field.Wire == 2) {
-                        var sub = new Kafka_streamsPb.Reader(field.BytesValue);
-                        while (!sub.Done) {
-                            Operators.Add((Operator) (int) sub.Varint());
-                        }
-                    } else {
-                        Operators.Add((Operator) (int) field.VarintValue);
-                    }
+                case (5 << 3) | 0: case (5 << 3) | 2: {
+                    field.Numbers(0, pbValue => Operators.Add((Operator) (int) pbValue));
                     break;
                 }
-                case 6: {
+                case (6 << 3) | 2: {
                     var item = new Step();
                     item.UnmarshalDc(field.BytesValue);
                     Steps.Add(item);
                     break;
                 }
-                case 7: {
+                case (7 << 3) | 0: {
                     ProcessingGuarantee = (ProcessingGuarantee) (int) field.VarintValue;
                     break;
                 }
-                case 8: {
+                case (8 << 3) | 2: {
                     TableTopic = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 9: {
+                case (9 << 3) | 2: {
                     CogroupSources.Add(System.Text.Encoding.UTF8.GetString(field.BytesValue));
                     break;
                 }
-                case 10: {
+                case (10 << 3) | 2: {
                     StateDir = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 11: {
+                case (11 << 3) | 2: {
                     JoinTopic = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 12: {
+                case (12 << 3) | 0: {
                     StandbyReplicas = (int) field.VarintValue;
                     break;
                 }
-                default: UnknownFields = Kafka_streamsPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

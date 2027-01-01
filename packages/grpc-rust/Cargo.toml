@@ -1,10 +1,10 @@
 [package]
 name = "grpc-dc"
-version = "0.59.0"
+version = "0.60.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "gRPC over WebRTC DataChannels: dependency-free generated Rust runtime, client and server, all four call shapes, over a single RTCDataChannel."
-homepage = "https://github.com/browser-grpc/grpc-over-datachannels"
+description = "Rust client and server runtime for all four gRPC call shapes over a WebRTC DataChannel."
+homepage = "https://browser-grpc.github.io/grpc-over-datachannels/"
 repository = "https://github.com/browser-grpc/grpc-over-datachannels"
 readme = "README.md"
 keywords = ["grpc", "webrtc", "datachannel", "rpc"]
@@ -14,27 +14,54 @@ categories = ["network-programming", "asynchronous"]
 name = "grpc_dc"
 path = "src/lib.rs"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("connect", "webrtc"))'] }
+
+[[bin]]
+name = "grpc-dc-codec"
+path = "src/bin/grpc-dc-codec.rs"
+required-features = ["codec-stdio"]
+
 [features]
 default = []
+codec-stdio = ["dep:tokio"]
+# Optional prost crate and message implementation macro.
 prost = ["dep:prost"]
-kafka-tls = ["dep:tokio-rustls", "dep:rustls", "dep:rustls-pemfile"]
+# Instrument the actual typed codecs in linked Wasm tests only.
+
+wasm-coverage = []
+
+# Kafka owns the broker connection. This runtime supplies the TLS provider.
+kafka-tls = ["dep:rustls"]
+# Optional HTTP/2 TLS for native streams and the grpc_dc_proxy example.
+http2-tls = ["dep:tokio-rustls", "dep:rustls", "dep:rustls-pemfile"]
 
 [dependencies]
 async-trait = "0.1"
-bytes = "1"
+bytes = "1.10.1"
 futures-channel = "0.3"
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
 prost = { version = "0.14", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# A direct tokio/process feature would also activate mio on browser
+# targets. This second, optional edge only extends native Tokio for the CLI.
+[target.'cfg(all(not(target_arch = "wasm32"), any(unix, windows)))'.dependencies]
+tokio = { version = "1", features = ["process"], optional = true }
+
+# Native executor: Tokio (multi-thread). Dev/tests also use Tokio.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "io-util", "io-std", "net"] }
 tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring", "tls12"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = { version = "2", optional = true }
 
+# wasm32: the browser event loop replaces the Tokio executor (see
+# grpc_dc::spawn_task); tokio contributes only its sync primitives,
+# the subset tokio supports on wasm.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 tokio = { version = "1", features = ["sync", "rt"] }
 wasm-bindgen = "0.2"

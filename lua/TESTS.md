@@ -41,6 +41,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`test_kafka_native.lua`](tests/test_kafka_native.lua) — Kafka end-to-end (broker legs env-gated)
 - [`test_oracle.lua`](tests/test_oracle.lua) — Official-implementation oracle, via the proxy
 - [`test_pb_messages.lua`](tests/test_pb_messages.lua) — Generated suite/example
+- [`test_session.lua`](tests/test_session.lua) — Generated suite/example
 - [`test_sidecar.lua`](tests/test_sidecar.lua) — Sidecar transport
 - [`test_struct_codec.lua`](tests/test_struct_codec.lua) — Wire codec vectors
 - [`test_tracing.lua`](tests/test_tracing.lua) — Tracing: traceparent propagation, span observers, nested calls
@@ -62,6 +63,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`eventbus_server_stdio.lua`](examples/eventbus_server_stdio.lua) — Event bus end-to-end
 - [`events_grpc_dc.lua`](examples/events_grpc_dc.lua) — Event bus end-to-end
 - [`events_messages.lua`](examples/events_messages.lua) — Event bus end-to-end
+- [`grpc_dc_protobuf.lua`](examples/grpc_dc_protobuf.lua) — Generated suite/example
 - [`interop_server_stdio.lua`](examples/interop_server_stdio.lua) — Cross-language interop
 - [`interop_service_impl.lua`](examples/interop_service_impl.lua) — Cross-language interop
 - [`kafka_grpc_dc.lua`](examples/kafka_grpc_dc.lua) — Kafka end-to-end (broker legs env-gated)
@@ -85,7 +87,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

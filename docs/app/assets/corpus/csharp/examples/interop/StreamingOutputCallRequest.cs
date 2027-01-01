@@ -27,8 +27,7 @@ public sealed class StreamingOutputCallRequest : IMarshaler, IUnmarshaler {
         if (Payload != null) w.BytesField(3, Payload.MarshalDc());
         if (ResponseStatus != null) w.BytesField(7, ResponseStatus.MarshalDc());
         if (OrcaOobReport != null) w.BytesField(8, OrcaOobReport.MarshalDc());
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -37,37 +36,36 @@ public sealed class StreamingOutputCallRequest : IMarshaler, IUnmarshaler {
         Payload = null;
         ResponseStatus = null;
         OrcaOobReport = null;
-        var r = new MessagesPb.Reader(data);
-        MessagesPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = MessagesPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: {
                     ResponseType = (PayloadType) (int) field.VarintValue;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     var item = new ResponseParameters();
                     item.UnmarshalDc(field.BytesValue);
                     ResponseParameters.Add(item);
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     Payload = new Payload();
                     Payload.UnmarshalDc(field.BytesValue);
                     break;
                 }
-                case 7: {
+                case (7 << 3) | 2: {
                     ResponseStatus = new EchoStatus();
                     ResponseStatus.UnmarshalDc(field.BytesValue);
                     break;
                 }
-                case 8: {
+                case (8 << 3) | 2: {
                     OrcaOobReport = new TestOrcaReport();
                     OrcaOobReport.UnmarshalDc(field.BytesValue);
                     break;
                 }
-                default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

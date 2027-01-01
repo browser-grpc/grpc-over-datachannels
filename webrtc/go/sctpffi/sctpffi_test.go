@@ -1,29 +1,12 @@
-// Conformance through the cgo binding: the shared
-// fixtures/sctp_vectors.json scenarios, client and server
-// both living in the Rust core.
-//
-//go:build dc_sctp
+//go:build !js
 
 package sctpffi
 
 import (
-	"bytes"
-	"encoding/json"
-	"os"
 	"testing"
-)
 
-// fill in the fixtures is a one-char string ("a").
-type scenarioRaw struct {
-	Name     string `json:"name"`
-	Stream   uint16 `json:"stream"`
-	Messages []struct {
-		Size int    `json:"size"`
-		Fill string `json:"fill"`
-	} `json:"messages"`
-	Deliver []int `json:"deliver"`
-	Expect  []int `json:"expect"`
-}
+	"github.com/browser-grpc/grpc-over-datachannels/webrtc/go/internal/sctptest"
+)
 
 func handshake(t testing.TB, client, server *Association, now uint64) {
 	t.Helper()
@@ -56,65 +39,48 @@ func handshake(t testing.TB, client, server *Association, now uint64) {
 }
 
 func TestFFISctpVectors(t *testing.T) {
-	raw, err := os.ReadFile("../../../fixtures/sctp_vectors.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		Scenarios []scenarioRaw `json:"scenarios"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	const now = uint64(0)
-	for _, sc := range doc.Scenarios {
-		t.Run(sc.Name, func(t *testing.T) {
-			client := NewClient(5000, 5000)
-			defer client.Close()
-			server := NewServer(5000, 5000)
-			defer server.Close()
-			handshake(t, client, server, now)
-			var packets [][]byte
-			var want [][]byte
-			for _, m := range sc.Messages {
-				payload := bytes.Repeat([]byte(m.Fill), m.Size)
-				want = append(want, payload)
-				pkts, err := client.SendData(sc.Stream, 63, payload, Reliable, now)
-				if err != nil {
-					t.Fatal(err)
-				}
-				packets = append(packets, pkts...)
-			}
-			var got [][]byte
-			for _, idx := range sc.Deliver {
-				_, events, err := server.HandlePacket(packets[idx], now)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, ev := range events {
-					if ev.Kind == EventData {
-						if ev.Stream != sc.Stream {
-							t.Fatalf("stream %d, want %d", ev.Stream, sc.Stream)
-						}
-						got = append(got, ev.Payload)
-					}
-				}
-			}
-			if len(got) != len(sc.Expect) {
-				t.Fatalf("got %d messages, want %d", len(got), len(sc.Expect))
-			}
-			for i, wi := range sc.Expect {
-				if !bytes.Equal(got[i], want[wi]) {
-					t.Fatalf("message %d mismatch", i)
-				}
-			}
+	sctptest.Check(t, "../../../fixtures/sctp_vectors.json", func(t *testing.T, stream uint16, unordered bool) sctptest.Exchange {
+		client, server := NewClient(5000, 5000), NewServer(5000, 5000)
+		t.Cleanup(client.Close)
+		t.Cleanup(server.Close)
+		handshake(t, client, server, 0)
+		opts := Reliable
+		opts.Unordered = unordered
+		var delivered uint64
+		t.Cleanup(func() {
 			stats, err := server.Stats()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if stats[3] < uint64(len(got)) {
-				t.Fatalf("chunks_received %d < delivered %d", stats[3], len(got))
+			if stats[3] < delivered {
+				t.Fatalf("chunks_received %d < delivered %d", stats[3], delivered)
 			}
 		})
-	}
+		return sctptest.Exchange{
+			Send: func(data []byte) [][]byte {
+				packets, err := client.SendData(stream, 63, data, opts, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return packets
+			},
+			Receive: func(packet []byte) [][]byte {
+				_, events, err := server.HandlePacket(packet, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var data [][]byte
+				for _, ev := range events {
+					if ev.Kind == EventData {
+						if ev.Stream != stream {
+							t.Fatalf("stream %d, want %d", ev.Stream, stream)
+						}
+						data = append(data, ev.Payload)
+						delivered++
+					}
+				}
+				return data
+			},
+		}
+	})
 }

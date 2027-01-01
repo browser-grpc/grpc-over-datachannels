@@ -10,13 +10,19 @@ package grpcdc
  * (conformance/struct).
  */
 object StructDc {
+    internal interface Host {
+        fun struct(descriptor: ByteArray, type: String, input: ByteArray, encode: Boolean): ByteArray
+    }
+
     /** Protobuf bytes -> struct-layout bytes for `type`. */
     fun encode(descriptor: ByteArray, type: String, pb: ByteArray): ByteArray =
-        StructdcPure.transcode(descriptor, type, pb, true)
+        (Tracing.control as? Host)?.struct(descriptor, type, pb, true)
+            ?: StructdcPure.transcode(descriptor, type, pb, true)
 
     /** Struct-layout bytes -> protobuf bytes for `type`. */
     fun decode(descriptor: ByteArray, type: String, data: ByteArray): ByteArray =
-        StructdcPure.transcode(descriptor, type, data, false)
+        (Tracing.control as? Host)?.struct(descriptor, type, data, false)
+            ?: StructdcPure.transcode(descriptor, type, data, false)
 }
 
 private object StructdcPure {
@@ -414,7 +420,9 @@ private object StructdcPure {
     private fun isFixed32(f: FieldM): Boolean =
         f.ftype == T_FLOAT || f.ftype == T_FIXED32 || f.ftype == T_SFIXED32
 
-    private fun slotSize(f: FieldM): Int = if (isFixed32(f)) 4 else 8
+    private fun scalarSize(f: FieldM): Int = if (isFixed32(f)) 4 else 8
+
+    private fun slotSize(f: FieldM): Int = if (f.repeated) 8 else scalarSize(f)
 
     private fun s32(v: Long): Long {
         val x = v and 0xffffffffL
@@ -602,7 +610,7 @@ private object StructdcPure {
                         }
                         for (v in values) { writeValue(buf, vp, f, v, fm); vp += valueSize(f, v, fm) }
                     } else {
-                        for (v in values) { writeScalar(buf, vp, f, v); vp += slotSize(f) }
+                        for (v in values) { writeScalar(buf, vp, f, v); vp += scalarSize(f) }
                     }
                 }
             } else if (f.ftype == T_STRING || f.ftype == T_BYTES || f.ftype == T_MESSAGE) {
@@ -691,8 +699,8 @@ private object StructdcPure {
                         vend = maxOf(vend, eo + el)
                     }
                 } else {
-                    for (j in 0 until n) msg.add(f.number, readScalar(data, base + j * slotSize(f), f))
-                    vend = maxOf(vend, base + n * slotSize(f))
+                    for (j in 0 until n) msg.add(f.number, readScalar(data, base + j * scalarSize(f), f))
+                    vend = maxOf(vend, base + n * scalarSize(f))
                 }
             } else if (f.ftype == T_STRING || f.ftype == T_BYTES || f.ftype == T_MESSAGE) {
                 val base = u32(data, off).toInt(); val len = u32(data, off + 4).toInt()

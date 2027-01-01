@@ -144,9 +144,46 @@ fun testConnectServerGenerated() {
         check(ev.kind == ConnectMux.EVENT_END && String(ev.payload, Charsets.UTF_8) == "{}") { "bidi end" }
     }
 
-    val unknown = call("/echo.Echo/Nope", listOf())
+    // Unknown methods can fail on headers alone. Deliver that status
+    // before the writer half-closes, then reuse the same connection.
+    val rejected = client.openStream("{\"path\":\"/echo.Echo/Nope\",\"kind\":\"streaming\"}")
+    a.send(rejected.frame)
+    val unknown = collect(rejected.stream)
+    check(unknown.first.isEmpty()) { "unknown method returned data" }
     check(unknown.second.contains("\"code\":\"unimplemented\"")) { "unknown method: ${unknown.second}" }
+    a.send(client.halfClose(rejected.stream))
+    val recovered = call("/echo.Echo/Unary", listOf(EchoRequest("after", 0, 0)))
+    check(recovered.first.single().message == "echo: after" && recovered.second == "{}")
+    check(muxServer.activeCallCount == 0) { "retained completed Connect calls" }
 
+    // Use a real handler as the barrier so the reset and EOF reach a
+    // blocked request reader. No polling or timing guesses.
+    val started = LinkedBlockingQueue<String>()
+    val finished = LinkedBlockingQueue<String>()
+    server.monitor = { path ->
+        started.add(path)
+        val finish: (String) -> Unit = { status -> finished.add(status) }
+        finish
+    }
+    fun idle(): Int {
+        val opened = client.openStream("{\"path\":\"/echo.Echo/Bidi\",\"kind\":\"streaming\"}")
+        a.send(opened.frame)
+        check(started.poll(5, TimeUnit.SECONDS) == "/echo.Echo/Bidi")
+        check(muxServer.activeCallCount == 1)
+        return opened.stream
+    }
+    a.send(client.reset(idle(), 1, "stop"))
+    check(finished.poll(5, TimeUnit.SECONDS) != null) { "reset left a blocked handler" }
+    check(muxServer.activeCallCount == 0)
+    val live = idle()
+    b.close()
+    check(finished.poll(5, TimeUnit.SECONDS) != null) { "EOF left a blocked handler" }
+    a.close()
+    serverThread.join(5000)
+    reader.join(5000)
+    check(!serverThread.isAlive && !reader.isAlive)
+    check(muxServer.activeCallCount == 0)
+    check(client.onClose().contentEquals(intArrayOf(live)))
     client.close()
     println("TestConnectServerGenerated OK")
 }

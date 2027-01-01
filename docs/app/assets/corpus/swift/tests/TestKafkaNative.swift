@@ -57,11 +57,11 @@ struct KafkaNativeMain {
         let suffix = String(format: "%016x", UInt64.random(in: 0...UInt64.max))
         let topic = "swift-kafka-native-\(suffix)"
 
-        var newTopic = NewTopic()
+        let newTopic = NewTopic()
         newTopic.name = topic
         newTopic.numPartitions = 1
         newTopic.replicationFactor = 1
-        var createReq = CreateTopicsRequest()
+        let createReq = CreateTopicsRequest()
         createReq.topics = [newTopic]
         createReq.timeoutMs = 15000
         let created: CreateTopicsResponse = try unary(handle, "CreateTopics", createReq) { CreateTopicsResponse() }
@@ -69,7 +69,7 @@ struct KafkaNativeMain {
 
         let deadline = Date().addingTimeInterval(15)
         while true {
-            var metaReq = MetadataRequest()
+            let metaReq = MetadataRequest()
             metaReq.topics = [topic]
             let meta: MetadataResponse = try unary(handle, "Metadata", metaReq) { MetadataResponse() }
             if meta.topics.contains(where: { $0.name == topic && !$0.partitions.isEmpty }) { break }
@@ -77,18 +77,18 @@ struct KafkaNativeMain {
             Thread.sleep(forTimeInterval: 0.25)
         }
 
-        var produceReq = ProduceRequest()
+        let produceReq = ProduceRequest()
         produceReq.topic = topic
         produceReq.partition = 0
         produceReq.records = ["one", "two", "three"].map { v in
-            var r = Record()
+            let r = Record()
             r.value = [UInt8](v.utf8)
             return r
         }
         let produced: ProduceResponse = try unary(handle, "Produce", produceReq) { ProduceResponse() }
         try check(produced.errorCode == 0, "produce")
 
-        var consumeReq = ConsumeRequest()
+        let consumeReq = ConsumeRequest()
         consumeReq.topic = topic
         consumeReq.partition = 0
         consumeReq.offset = -2
@@ -111,7 +111,7 @@ struct KafkaNativeMain {
                 data = Array(UnsafeBufferPointer(start: out, count: outLen))
                 kafka_native_bytes_free(out, outLen)
             }
-            var chunk = ConsumeResponse()
+            let chunk = ConsumeResponse()
             chunk.UnmarshalDc(data)
             try check(chunk.errorCode == 0, "consume error")
             values += chunk.records.map { String(decoding: $0.value, as: UTF8.self) }
@@ -119,7 +119,7 @@ struct KafkaNativeMain {
         kafka_native_stream_free(stream)
         try check(values == ["one", "two", "three"], "roundtrip values: \(values)")
 
-        var offsetsReq = ListOffsetsRequest()
+        let offsetsReq = ListOffsetsRequest()
         offsetsReq.topic = topic
         offsetsReq.partition = 0
         offsetsReq.timestamp = -1

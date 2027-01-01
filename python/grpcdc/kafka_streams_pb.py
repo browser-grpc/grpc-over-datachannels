@@ -4,109 +4,10 @@
 
 """Generated protobuf messages (dependency-free wire format)."""
 
-import struct as _struct
-
-
-def _append_varint(out, value):
-    v = value & 0xFFFFFFFFFFFFFFFF
-    while v > 0x7F:
-        out.append((v & 0x7F) | 0x80)
-        v >>= 7
-    out.append(v)
-    return out
-
-
-def _append_tag(out, field, wire):
-    return _append_varint(out, (field << 3) | wire)
-
-
-def _append_varint_field(out, field, value):
-    if value == 0:
-        return out
-    out = _append_tag(out, field, 0)
-    return _append_varint(out, value)
-
-
-def _append_bytes_field(out, field, data):
-    out = _append_tag(out, field, 2)
-    out = _append_varint(out, len(data))
-    out.extend(data)
-    return out
-
-
-def _append_string_field(out, field, value):
-    if value == "":
-        return out
-    return _append_bytes_field(out, field, value.encode("utf-8"))
-
-
-def _append_fixed_field(out, field, payload):
-    out = _append_tag(out, field, 1 if len(payload) == 8 else 5)
-    out.extend(payload)
-    return out
-
-
-class _Reader:
-    def __init__(self, buf):
-        self.buf = bytes(buf)
-        self.pos = 0
-
-    def varint(self):
-        result = 0
-        shift = 0
-        while True:
-            if self.pos >= len(self.buf):
-                raise ValueError("truncated varint")
-            b = self.buf[self.pos]
-            self.pos += 1
-            result |= (b & 0x7F) << shift
-            if not (b & 0x80):
-                return result
-            shift += 7
-            if shift >= 64:
-                raise ValueError("varint too long")
-
-    def take(self, n):
-        if self.pos + n > len(self.buf):
-            raise ValueError("truncated field")
-        value = self.buf[self.pos:self.pos + n]
-        self.pos += n
-        return value
-
-    def field(self):
-        if self.pos >= len(self.buf):
-            return None
-        start = self.pos
-        tag = self.varint()
-        num, wire = tag >> 3, tag & 7
-        if wire == 0:
-            return num, wire, self.varint(), self.buf[start:self.pos]
-        if wire == 2:
-            return num, wire, self.take(self.varint()), self.buf[start:self.pos]
-        if wire == 1:
-            return num, wire, self.take(8), self.buf[start:self.pos]
-        if wire == 5:
-            return num, wire, self.take(4), self.buf[start:self.pos]
-        raise ValueError("bad wire type")
-
-
-def _as_int32(value):
-    return ((value & 0xFFFFFFFF) ^ 0x80000000) - 0x80000000
-
-
-def _as_int64(value):
-    return ((value & 0xFFFFFFFFFFFFFFFF) ^ 0x8000000000000000) - 0x8000000000000000
-
-
-def _unzz32(value):
-    v = value & 0xFFFFFFFF
-    return (v >> 1) ^ -(v & 1)
-
-
-def _unzz64(value):
-    v = value & 0xFFFFFFFFFFFFFFFF
-    return (v >> 1) ^ -(v & 1)
-
+if __package__:
+    from .grpc_dc_support import _struct, _pb_core, _append_varint, _append_tag, _append_varint_field, _append_bytes_field, _append_string_field, _append_fixed_field, _Reader, _as_int32, _as_int64, _unzz32, _unzz64
+else:
+    from grpc_dc_support import _struct, _pb_core, _append_varint, _append_tag, _append_varint_field, _append_bytes_field, _append_string_field, _append_fixed_field, _Reader, _as_int32, _as_int64, _unzz32, _unzz64
 
 class Operator:
     """Enum grpcdc.kafka.streams.v1.Operator."""
@@ -173,7 +74,7 @@ class Step:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.operator = 0
         self.param = ""
         self.aggregator = 0
@@ -185,24 +86,26 @@ class Step:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.operator = _as_int32(value)
-            elif num == 2:
+            elif tag == 18:
                 self.param = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24:
                 self.aggregator = _as_int32(value)
-            elif num == 4:
+            elif tag == 32:
                 self.window_size_ms = _as_int64(value)
-            elif num == 5:
+            elif tag == 40:
                 self.window_advance_ms = _as_int64(value)
-            elif num == 6:
+            elif tag == 48:
                 self.grace_ms = _as_int64(value)
-            elif num == 7:
+            elif tag == 56:
                 self.gap_ms = _as_int64(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, Step) and self.__dict__ == other.__dict__
@@ -253,7 +156,7 @@ class Topology:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.name = ""
         self.application_id = ""
         self.source_topic = ""
@@ -270,42 +173,44 @@ class Topology:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.name = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.application_id = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 26:
                 self.source_topic = value.decode("utf-8")
-            elif num == 4:
+            elif tag == 34:
                 self.sink_topic = value.decode("utf-8")
-            elif num == 5:
+            elif tag == 40 or tag == 42:
                 if wire == 2:
                     sub = _Reader(value)
                     while sub.pos < len(sub.buf):
                         self.operators.append(_as_int32(sub.varint()))
                 else:
                     self.operators.append(_as_int32(value))
-            elif num == 6:
+            elif tag == 50:
                 tmp = Step()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.steps.append(tmp2)
-            elif num == 7:
+            elif tag == 56:
                 self.processing_guarantee = _as_int32(value)
-            elif num == 8:
+            elif tag == 66:
                 self.table_topic = value.decode("utf-8")
-            elif num == 9:
+            elif tag == 74:
                 self.cogroup_sources.append(value.decode("utf-8"))
-            elif num == 10:
+            elif tag == 82:
                 self.state_dir = value.decode("utf-8")
-            elif num == 11:
+            elif tag == 90:
                 self.join_topic = value.decode("utf-8")
-            elif num == 12:
+            elif tag == 96:
                 self.standby_replicas = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, Topology) and self.__dict__ == other.__dict__
@@ -350,7 +255,7 @@ class TopologyInfo:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.name = ""
         self.application_id = ""
         self.source_topic = ""
@@ -365,35 +270,37 @@ class TopologyInfo:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.name = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.application_id = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 26:
                 self.source_topic = value.decode("utf-8")
-            elif num == 4:
+            elif tag == 34:
                 self.sink_topic = value.decode("utf-8")
-            elif num == 5:
+            elif tag == 42:
                 self.state = value.decode("utf-8")
-            elif num == 6:
+            elif tag == 48:
                 self.records_processed = _as_int64(value)
-            elif num == 7:
+            elif tag == 58:
                 self.error = value.decode("utf-8")
-            elif num == 8:
+            elif tag == 64 or tag == 66:
                 if wire == 2:
                     sub = _Reader(value)
                     while sub.pos < len(sub.buf):
                         self.assigned_partitions.append(_as_int32(sub.varint()))
                 else:
                     self.assigned_partitions.append(_as_int32(value))
-            elif num == 9:
+            elif tag == 72:
                 self.generation_id = _as_int32(value)
-            elif num == 10:
+            elif tag == 82:
                 self.role = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, TopologyInfo) and self.__dict__ == other.__dict__
@@ -416,20 +323,22 @@ class CreateTopologyRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topology = None
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = Topology()
                 tmp.unmarshal_dc(value)
                 self.topology = tmp
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, CreateTopologyRequest) and self.__dict__ == other.__dict__
@@ -452,18 +361,20 @@ class DescribeTopologyRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.name = ""
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.name = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DescribeTopologyRequest) and self.__dict__ == other.__dict__
@@ -484,13 +395,15 @@ class ListTopologiesRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
+            unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ListTopologiesRequest) and self.__dict__ == other.__dict__
@@ -514,21 +427,23 @@ class ListTopologiesResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topologies = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = TopologyInfo()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.topologies.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, ListTopologiesResponse) and self.__dict__ == other.__dict__
@@ -551,18 +466,20 @@ class DeleteTopologyRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.name = ""
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.name = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DeleteTopologyRequest) and self.__dict__ == other.__dict__
@@ -583,13 +500,15 @@ class DeleteTopologyResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
+            unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, DeleteTopologyResponse) and self.__dict__ == other.__dict__
@@ -614,21 +533,23 @@ class GetStoreValueRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topology = ""
         self.key = ""
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topology = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.key = value.decode("utf-8")
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, GetStoreValueRequest) and self.__dict__ == other.__dict__
@@ -655,7 +576,7 @@ class GetStoreValueResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.found = False
         self.key = ""
         self.value = 0
@@ -663,16 +584,18 @@ class GetStoreValueResponse:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.found = (value != 0)
-            elif num == 2:
+            elif tag == 18:
                 self.key = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24:
                 self.value = _as_int64(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, GetStoreValueResponse) and self.__dict__ == other.__dict__
@@ -701,7 +624,7 @@ class FetchWindowRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topology = ""
         self.key = ""
         self.window_start_ms = 0
@@ -710,18 +633,20 @@ class FetchWindowRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topology = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.key = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24:
                 self.window_start_ms = _as_int64(value)
-            elif num == 4:
+            elif tag == 32:
                 self.window_end_ms = _as_int64(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, FetchWindowRequest) and self.__dict__ == other.__dict__
@@ -752,7 +677,7 @@ class FetchWindowResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.found = False
         self.key = ""
         self.window_start_ms = 0
@@ -762,20 +687,22 @@ class FetchWindowResponse:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 8:
                 self.found = (value != 0)
-            elif num == 2:
+            elif tag == 18:
                 self.key = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24:
                 self.window_start_ms = _as_int64(value)
-            elif num == 4:
+            elif tag == 32:
                 self.window_end_ms = _as_int64(value)
-            elif num == 5:
+            elif tag == 40:
                 self.value = _as_int64(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, FetchWindowResponse) and self.__dict__ == other.__dict__
@@ -804,7 +731,7 @@ class StoreEntry:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.key = ""
         self.value = 0
         self.window_start_ms = 0
@@ -813,18 +740,20 @@ class StoreEntry:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.key = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 16:
                 self.value = _as_int64(value)
-            elif num == 3:
+            elif tag == 24:
                 self.window_start_ms = _as_int64(value)
-            elif num == 4:
+            elif tag == 32:
                 self.window_end_ms = _as_int64(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, StoreEntry) and self.__dict__ == other.__dict__
@@ -851,7 +780,7 @@ class FetchRangeRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topology = ""
         self.prefix = ""
         self.limit = 0
@@ -859,16 +788,18 @@ class FetchRangeRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topology = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.prefix = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24:
                 self.limit = _as_int32(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, FetchRangeRequest) and self.__dict__ == other.__dict__
@@ -892,21 +823,23 @@ class FetchRangeResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.entries = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = StoreEntry()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.entries.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, FetchRangeResponse) and self.__dict__ == other.__dict__
@@ -935,7 +868,7 @@ class FetchWindowRangeRequest:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.topology = ""
         self.key = ""
         self.from_ms = 0
@@ -944,18 +877,20 @@ class FetchWindowRangeRequest:
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 self.topology = value.decode("utf-8")
-            elif num == 2:
+            elif tag == 18:
                 self.key = value.decode("utf-8")
-            elif num == 3:
+            elif tag == 24:
                 self.from_ms = _as_int64(value)
-            elif num == 4:
+            elif tag == 32:
                 self.to_ms = _as_int64(value)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, FetchWindowRangeRequest) and self.__dict__ == other.__dict__
@@ -979,21 +914,23 @@ class FetchWindowRangeResponse:
         return bytes(out)
 
     def unmarshal_dc(self, data):
-        self.unknown_fields = b""
+        unknown = bytearray()
         self.entries = []
         reader = _Reader(data)
         while True:
             item = reader.field()
             if item is None:
+                self.unknown_fields = bytes(unknown)
                 return self
             num, wire, value, raw = item
-            if num == 1:
+            tag = num << 3 | wire
+            if tag == 10:
                 tmp = StoreEntry()
                 tmp.unmarshal_dc(value)
                 tmp2 = tmp
                 self.entries.append(tmp2)
             else:
-                self.unknown_fields = self.unknown_fields + raw
+                unknown.extend(raw)
 
     def __eq__(self, other):
         return isinstance(other, FetchWindowRangeResponse) and self.__dict__ == other.__dict__

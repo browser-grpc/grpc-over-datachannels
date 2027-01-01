@@ -17,8 +17,7 @@ public final class GetStateResponse implements grpcdc.Marshaler, grpcdc.Unmarsha
         Kafka_streams_processorPb.Writer pbW = new Kafka_streams_processorPb.Writer();
         if (found) { pbW.tag(1, 0); pbW.varint((found ? 1 : 0)); }
         if (value != 0) { pbW.tag(2, 0); pbW.varint(value); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,18 +25,17 @@ public final class GetStateResponse implements grpcdc.Marshaler, grpcdc.Unmarsha
         unknownFields = new byte[0];
         found = false;
         value = 0L;
-        Kafka_streams_processorPb.Reader pbR = new Kafka_streams_processorPb.Reader(data);
-        Kafka_streams_processorPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streams_processorPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     found = pbField.varintValue != 0;
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     value = pbField.varintValue;
                 }
-                default -> { unknownFields = Kafka_streams_processorPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

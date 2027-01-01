@@ -36,7 +36,7 @@ func TestInboundCancellationWakesIdleHandler(t *testing.T) {
 				md["grpc-timeout"] = "20m"
 			}
 			path := "/test/idle"
-			frame, err := headersFrame(1, &path, md)
+			frame, err := HeadersFrame(1, &path, md)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -52,7 +52,7 @@ func TestInboundCancellationWakesIdleHandler(t *testing.T) {
 			switch reason {
 			case "reset":
 				for _, kind := range []FrameType{FrameRst, FrameRst, FrameTrailers} {
-					f, err := statusFrame(kind, 1, NewStatus(CodeCancelled, "done"))
+					f, err := StatusFrame(kind, 1, NewStatus(CodeCancelled, "done"))
 					if err != nil {
 						t.Fatal(err)
 					}

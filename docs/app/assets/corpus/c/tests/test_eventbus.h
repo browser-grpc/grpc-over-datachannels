@@ -64,15 +64,7 @@ static void test_eventbus(void) {
     check(!grpcdc_eventbus_tags_match(tags, 2, filter, 1), "value mismatch");
   }
 
-  /* -- fan-out honors filters --
-   * The C server dispatches inline on its serve thread, so a
-   * blocking Subscribe handler would starve every other call
-   * on the connection (no dispatch threads, no pump hook --
-   * see eventbus.h). The RPC Subscribe adapter ships with
-   * the same blocking loop as the other languages, but this
-   * suite exercises fan-out through in-process subscriptions
-   * fed by Publish RPC calls, which is what the C runtime
-   * can drive today. */
+  /* RPC publishes also reach filtered in-process queues. */
   {
     c_bus bus;
     grpcdc_eventbus_local orders, all;
@@ -96,12 +88,19 @@ static void test_eventbus(void) {
     check(event.payload.len == 2 && memcmp(event.payload.data, "o1", 2) == 0,
           "filtered payload");
     check(strcmp(event.publisher_id, "test") == 0, "publisher");
+    Event_clear_decoded(&event);
     check(grpcdc_eventbus_local_take(&all, &event, 1000), "all take 1");
     check(event.seq == 1, "all seq 1");
+    Event_clear_decoded(&event);
     check(grpcdc_eventbus_local_take(&all, &event, 1000), "all take 2");
     check(event.seq == 2, "all seq 2");
+    Event_clear_decoded(&event);
     grpcdc_eventbus_local_close(&orders);
     grpcdc_eventbus_local_close(&all);
+    grpcdc_memory_pair_close(bus.pair);
+    pthread_join(bus.server_thread, NULL);
+    grpcdc_memory_pair_free(bus.pair);
+    pthread_mutex_destroy(&bus.broker.mutex);
   }
 
   /* -- kinds never cross-match -- */
@@ -125,6 +124,7 @@ static void test_eventbus(void) {
     check(grpcdc_eventbus_local_take(&sub, &event, 1000), "kind take");
     check(event.payload.len == 1 && event.payload.data[0] == 'i',
           "int kind only");
+    Event_clear_decoded(&event);
     grpcdc_eventbus_local_close(&sub);
   }
 
@@ -142,6 +142,7 @@ static void test_eventbus(void) {
     check(grpcdc_eventbus_local_take(&sub, &event, 1000), "user take");
     check((int)event.tags[0].tag == 1004, "user tag number");
     check(strcmp(event.tags[0].string_value, "x") == 0, "user tag value");
+    Event_clear_decoded(&event);
     grpcdc_eventbus_local_close(&sub);
   }
 
@@ -165,9 +166,12 @@ static void test_eventbus(void) {
     check(dropped == 2, "dropped count");
     check(grpcdc_eventbus_local_dropped(&local) == 2, "sub dropped");
     for (i = 0; i < 4; i++) {
-      Event event;
+      Event event = {0};
       check(grpcdc_eventbus_local_take(&local, &event, 1000), "take");
       check(event.seq == (uint64_t)(3 + i), "kept newest");
+      check(event.payload.len == 2 && event.payload.data[1] == '3' + i,
+            "publisher stack buffer is safe to reuse");
+      Event_clear_decoded(&event);
     }
     grpcdc_eventbus_local_close(&local);
     {

@@ -3,61 +3,38 @@
 #ifndef GRPCDC_FEATURES_MESSAGES_H
 #define GRPCDC_FEATURES_MESSAGES_H
 
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+#include "grpc_dc_protobuf.h"
 
-typedef struct { uint8_t *data; size_t len; } FeaturesPbBytes;
-
-static inline FeaturesPbBytes FeaturesPb_bytes_empty(void) { FeaturesPbBytes b; b.data = NULL; b.len = 0; return b; }
-static inline FeaturesPbBytes FeaturesPb_bytes_copy(const uint8_t *data, size_t len) { FeaturesPbBytes b; b.data = (uint8_t *)malloc(len ? len : 1); if (len) memcpy(b.data, data, len); b.len = len; return b; }
-static inline char *FeaturesPb_strdup_bytes(const uint8_t *data, size_t len) { char *s = (char *)malloc(len + 1); if (len) memcpy(s, data, len); s[len] = 0; return s; }
-
-typedef struct { uint8_t *data; size_t len; size_t cap; } FeaturesPbWriter;
-
-static inline void FeaturesPb_writer_init(FeaturesPbWriter *w) { w->data = NULL; w->len = 0; w->cap = 0; }
-static inline void FeaturesPb_writer_free(FeaturesPbWriter *w) { free(w->data); w->data = NULL; w->len = w->cap = 0; }
-static inline void FeaturesPb_writer_reserve(FeaturesPbWriter *w, size_t n) { if (w->len + n > w->cap) { size_t cap = w->cap ? w->cap * 2 : 64; while (cap < w->len + n) cap *= 2; w->data = (uint8_t *)realloc(w->data, cap); w->cap = cap; } }
-static inline void FeaturesPb_writer_varint(FeaturesPbWriter *w, uint64_t v) { FeaturesPb_writer_reserve(w, 10); while (v > 0x7f) { w->data[w->len++] = (uint8_t)((v & 0x7f) | 0x80); v >>= 7; } w->data[w->len++] = (uint8_t)v; }
-static inline void FeaturesPb_writer_tag(FeaturesPbWriter *w, int field, int wire) { FeaturesPb_writer_varint(w, (uint64_t)((field << 3) | wire)); }
-static inline void FeaturesPb_writer_bytes_field(FeaturesPbWriter *w, int field, const uint8_t *payload, size_t len) { FeaturesPb_writer_tag(w, field, 2); FeaturesPb_writer_varint(w, (uint64_t)len); FeaturesPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void FeaturesPb_writer_string_field(FeaturesPbWriter *w, int field, const char *value) { if (!value || !value[0]) return; FeaturesPb_writer_bytes_field(w, field, (const uint8_t *)value, strlen(value)); }
-static inline void FeaturesPb_writer_raw(FeaturesPbWriter *w, const uint8_t *payload, size_t len) { FeaturesPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void FeaturesPb_writer_fixed_u32(FeaturesPbWriter *w, uint32_t v) { FeaturesPb_writer_reserve(w, 4); for (int i = 0; i < 4; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void FeaturesPb_writer_fixed_u64(FeaturesPbWriter *w, uint64_t v) { FeaturesPb_writer_reserve(w, 8); for (int i = 0; i < 8; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void FeaturesPb_writer_fixed_i32(FeaturesPbWriter *w, int32_t v) { FeaturesPb_writer_fixed_u32(w, (uint32_t)v); }
-static inline void FeaturesPb_writer_fixed_i64(FeaturesPbWriter *w, int64_t v) { FeaturesPb_writer_fixed_u64(w, (uint64_t)v); }
-static inline void FeaturesPb_writer_fixed_f32(FeaturesPbWriter *w, float v) { uint32_t u; memcpy(&u, &v, 4); FeaturesPb_writer_fixed_u32(w, u); }
-static inline void FeaturesPb_writer_fixed_f64(FeaturesPbWriter *w, double v) { uint64_t u; memcpy(&u, &v, 8); FeaturesPb_writer_fixed_u64(w, u); }
-static inline float FeaturesPb_fixed_to_f32(uint32_t u) { float v; memcpy(&v, &u, 4); return v; }
-static inline double FeaturesPb_fixed_to_f64(uint64_t u) { double v; memcpy(&v, &u, 8); return v; }
-static inline FeaturesPbBytes FeaturesPb_writer_to_bytes(FeaturesPbWriter *w) { FeaturesPbBytes b; b.data = w->data; b.len = w->len; w->data = NULL; w->len = w->cap = 0; return b; }
-
-typedef struct { int number; int wire; uint64_t varint_value; FeaturesPbBytes bytes_value; uint64_t fixed_value; FeaturesPbBytes raw_value; } FeaturesPbField;
-
-typedef struct { const uint8_t *buf; size_t len; size_t pos; } FeaturesPbReader;
-
-static inline void FeaturesPb_reader_init(FeaturesPbReader *r, const uint8_t *buf, size_t len) { r->buf = buf; r->len = len; r->pos = 0; }
-static inline bool FeaturesPb_reader_done(const FeaturesPbReader *r) { return r->pos >= r->len; }
-static inline uint64_t FeaturesPb_reader_varint(FeaturesPbReader *r) { uint64_t result = 0; int shift = 0; while (1) { if (r->pos >= r->len) return result; uint8_t b = r->buf[r->pos++]; result |= (uint64_t)(b & 0x7f) << shift; if ((b & 0x80) == 0) return result; shift += 7; if (shift >= 64) return result; } }
-static inline uint32_t FeaturesPb_reader_fixed_u32(FeaturesPbReader *r) { uint32_t v = 0; for (int i = 0; i < 4; i++) { if (r->pos < r->len) v |= (uint32_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline uint64_t FeaturesPb_reader_fixed_u64(FeaturesPbReader *r) { uint64_t v = 0; for (int i = 0; i < 8; i++) { if (r->pos < r->len) v |= (uint64_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline bool FeaturesPb_reader_next(FeaturesPbReader *r, FeaturesPbField *field) {
-    if (r->pos >= r->len) return false;
-    size_t start = r->pos;
-    uint64_t tag = FeaturesPb_reader_varint(r); field->number = (int)(tag >> 3); field->wire = (int)(tag & 7);
-    field->varint_value = 0; field->fixed_value = 0; field->bytes_value.data = NULL; field->bytes_value.len = 0;
-    switch (field->wire) {
-        case 0: field->varint_value = FeaturesPb_reader_varint(r); break;
-        case 2: { uint64_t n = FeaturesPb_reader_varint(r); if (r->pos + (size_t)n > r->len) n = r->len - r->pos; field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = (size_t)n; r->pos += (size_t)n; break; }
-        case 1: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 8 <= r->len - r->pos ? 8 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        case 5: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 4 <= r->len - r->pos ? 4 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        default: return false;
-    }
-    field->raw_value.data = (uint8_t *)(r->buf + start); field->raw_value.len = r->pos - start;
-    return true;
-}
+typedef GrpcDcSharedPbBytes FeaturesPbBytes;
+#define FeaturesPb_bytes_empty GrpcDcSharedPb_bytes_empty
+#define FeaturesPb_bytes_copy GrpcDcSharedPb_bytes_copy
+#define FeaturesPb_strdup_bytes GrpcDcSharedPb_strdup_bytes
+typedef GrpcDcSharedPbWriter FeaturesPbWriter;
+#define FeaturesPb_writer_init GrpcDcSharedPb_writer_init
+#define FeaturesPb_writer_free GrpcDcSharedPb_writer_free
+#define FeaturesPb_writer_reserve GrpcDcSharedPb_writer_reserve
+#define FeaturesPb_writer_varint GrpcDcSharedPb_writer_varint
+#define FeaturesPb_writer_tag GrpcDcSharedPb_writer_tag
+#define FeaturesPb_writer_bytes_field GrpcDcSharedPb_writer_bytes_field
+#define FeaturesPb_writer_string_field GrpcDcSharedPb_writer_string_field
+#define FeaturesPb_writer_raw GrpcDcSharedPb_writer_raw
+#define FeaturesPb_writer_fixed_u32 GrpcDcSharedPb_writer_fixed_u32
+#define FeaturesPb_writer_fixed_u64 GrpcDcSharedPb_writer_fixed_u64
+#define FeaturesPb_writer_fixed_i32 GrpcDcSharedPb_writer_fixed_i32
+#define FeaturesPb_writer_fixed_i64 GrpcDcSharedPb_writer_fixed_i64
+#define FeaturesPb_writer_fixed_f32 GrpcDcSharedPb_writer_fixed_f32
+#define FeaturesPb_writer_fixed_f64 GrpcDcSharedPb_writer_fixed_f64
+#define FeaturesPb_fixed_to_f32 GrpcDcSharedPb_fixed_to_f32
+#define FeaturesPb_fixed_to_f64 GrpcDcSharedPb_fixed_to_f64
+#define FeaturesPb_writer_to_bytes GrpcDcSharedPb_writer_to_bytes
+typedef GrpcDcSharedPbField FeaturesPbField;
+typedef GrpcDcSharedPbReader FeaturesPbReader;
+#define FeaturesPb_reader_init GrpcDcSharedPb_reader_init
+#define FeaturesPb_reader_done GrpcDcSharedPb_reader_done
+#define FeaturesPb_reader_varint GrpcDcSharedPb_reader_varint
+#define FeaturesPb_reader_fixed_u32 GrpcDcSharedPb_reader_fixed_u32
+#define FeaturesPb_reader_fixed_u64 GrpcDcSharedPb_reader_fixed_u64
+#define FeaturesPb_reader_next GrpcDcSharedPb_reader_next
 
 typedef enum Shade {
     Shade_SHADE_UNSPECIFIED = 0,
@@ -105,13 +82,24 @@ struct Outer_ShadesEntry { char * key; Shade value; };
 
 static inline void Outer_init(Outer *m);
 static inline FeaturesPbBytes Outer_marshal(const Outer *m);
+static inline bool Outer_unmarshal_checked(Outer *m, const uint8_t *data, size_t len);
 static inline void Outer_unmarshal(Outer *m, const uint8_t *data, size_t len);
+static inline void Outer_clear_decoded(Outer *m);
 static inline void Outer_Middle_init(Outer_Middle *m);
 static inline FeaturesPbBytes Outer_Middle_marshal(const Outer_Middle *m);
+static inline bool Outer_Middle_unmarshal_checked(Outer_Middle *m, const uint8_t *data, size_t len);
 static inline void Outer_Middle_unmarshal(Outer_Middle *m, const uint8_t *data, size_t len);
+static inline void Outer_Middle_clear_decoded(Outer_Middle *m);
 static inline void Outer_Middle_Inner_init(Outer_Middle_Inner *m);
 static inline FeaturesPbBytes Outer_Middle_Inner_marshal(const Outer_Middle_Inner *m);
+static inline bool Outer_Middle_Inner_unmarshal_checked(Outer_Middle_Inner *m, const uint8_t *data, size_t len);
 static inline void Outer_Middle_Inner_unmarshal(Outer_Middle_Inner *m, const uint8_t *data, size_t len);
+static inline void Outer_Middle_Inner_clear_decoded(Outer_Middle_Inner *m);
+
+static inline void clear_Outer_ShadesEntry(Outer_ShadesEntry *m) {
+    (void)m;
+    free(m->key);
+}
 
 static inline FeaturesPbBytes encode_Outer_ShadesEntry(char * key, Shade value) {
     FeaturesPbWriter w; FeaturesPb_writer_init(&w);
@@ -120,20 +108,32 @@ static inline FeaturesPbBytes encode_Outer_ShadesEntry(char * key, Shade value) 
     return FeaturesPb_writer_to_bytes(&w);
 }
 
-static inline Outer_ShadesEntry decode_Outer_ShadesEntry(const uint8_t *data, size_t len) {
+static inline Outer_ShadesEntry decode_Outer_ShadesEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     Outer_ShadesEntry result; memset(&result, 0, sizeof(result));
-    result.key = "";
+    result.key = NULL;
     result.value = Shade_SHADE_UNSPECIFIED;
     FeaturesPbReader r; FeaturesPb_reader_init(&r, data, len);
     FeaturesPbField field;
     while (FeaturesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = FeaturesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len); break;
-            case 2: result.value = ((Shade)((int32_t)(uint32_t)field.varint_value)); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 10:
+                free(result.key);
+                result.key = FeaturesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
+                break;
+            case 16:
+                result.value = ((Shade)((int32_t)(uint32_t)field.varint_value));
+                break;
             default: break;
         }
     }
+    if (!result.key) result.key = FeaturesPb_strdup_bytes(NULL, 0);
+    *failed = r.failed;
     return result;
+}
+
+static inline Outer_ShadesEntry decode_Outer_ShadesEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_Outer_ShadesEntry_checked(data, len, &failed);
 }
 
 static inline void Outer_init(Outer *m) {
@@ -163,70 +163,94 @@ static inline FeaturesPbBytes Outer_marshal(const Outer *m) {
     return FeaturesPb_writer_to_bytes(&w);
 }
 
-static inline void Outer_unmarshal(Outer *m, const uint8_t *data, size_t len) {
+static inline bool Outer_unmarshal_checked(Outer *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->text = "";
+    m->text = NULL;
     m->shade = Shade_SHADE_UNSPECIFIED;
+    FeaturesPbWriter unknown; FeaturesPb_writer_init(&unknown);
     FeaturesPbReader r; FeaturesPb_reader_init(&r, data, len);
     FeaturesPbField field;
     while (FeaturesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    if (m->middle) { Outer_Middle_clear_decoded(m->middle); free(m->middle); }
                     m->middle = (Outer_Middle *)calloc(1, sizeof(Outer_Middle));
-                    Outer_Middle_unmarshal(m->middle, field.bytes_value.data, field.bytes_value.len);
+                    if (!Outer_Middle_unmarshal_checked(m->middle, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 2: {
+                case 18: {
                     m->code = 0;
+                    if (m->picked) { Outer_Middle_clear_decoded(m->picked); free(m->picked); }
                     m->picked = NULL;
+                    free(m->text);
                     m->text = FeaturesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
-                    m->text = "";
+                case 24: {
+                    free(m->text);
+                    m->text = NULL;
+                    if (m->picked) { Outer_Middle_clear_decoded(m->picked); free(m->picked); }
                     m->picked = NULL;
                     m->code = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-                case 4: {
-                    m->text = "";
+                case 34: {
+                    free(m->text);
+                    m->text = NULL;
                     m->code = 0;
+                    if (m->picked) { Outer_Middle_clear_decoded(m->picked); free(m->picked); }
                     m->picked = (Outer_Middle *)calloc(1, sizeof(Outer_Middle));
-                    Outer_Middle_unmarshal(m->picked, field.bytes_value.data, field.bytes_value.len);
+                    if (!Outer_Middle_unmarshal_checked(m->picked, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 5: {
-                    Outer_ShadesEntry kv = decode_Outer_ShadesEntry(field.bytes_value.data, field.bytes_value.len);
+                case 42: {
+                    Outer_ShadesEntry kv = decode_Outer_ShadesEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->shades = (Outer_ShadesEntry *)realloc(m->shades, sizeof(Outer_ShadesEntry) * (m->shades_count + 1));
                     m->shades[m->shades_count++] = kv;
                     break;
                 }
-                case 6: {
+                case 53: case 50: {
                     if (field.wire == 2) {
                         FeaturesPbReader sub; FeaturesPb_reader_init(&sub, field.bytes_value.data, field.bytes_value.len);
                         while (!FeaturesPb_reader_done(&sub)) {
                             m->fixeds = (uint32_t *)realloc(m->fixeds, sizeof(uint32_t) * (m->fixeds_count + 1));
                             m->fixeds[m->fixeds_count++] = FeaturesPb_reader_fixed_u32(&sub);
                         }
+                        if (sub.failed) r.failed = true;
                     } else {
                         m->fixeds = (uint32_t *)realloc(m->fixeds, sizeof(uint32_t) * (m->fixeds_count + 1));
                         m->fixeds[m->fixeds_count++] = ((uint32_t)field.fixed_value);
                     }
                     break;
                 }
-                case 7: {
+                case 56: {
                     m->shade = ((Shade)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-            default: {
-                FeaturesPbBytes raw = FeaturesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: FeaturesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = FeaturesPb_writer_to_bytes(&unknown);
+    if (r.failed) { Outer_clear_decoded(m); return false; }
+    if (!m->text) m->text = FeaturesPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void Outer_unmarshal(Outer *m, const uint8_t *data, size_t len) {
+    (void)Outer_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Outer_clear_decoded(Outer *m) {
+    if (!m) return;
+    if (m->middle) { Outer_Middle_clear_decoded(m->middle); free(m->middle); }
+    free(m->text);
+    if (m->picked) { Outer_Middle_clear_decoded(m->picked); free(m->picked); }
+    for (size_t i = 0; i < m->shades_count; i++) clear_Outer_ShadesEntry(&m->shades[i]);
+    free(m->shades);
+    free(m->fixeds);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void Outer_Middle_init(Outer_Middle *m) {
@@ -242,31 +266,42 @@ static inline FeaturesPbBytes Outer_Middle_marshal(const Outer_Middle *m) {
     return FeaturesPb_writer_to_bytes(&w);
 }
 
-static inline void Outer_Middle_unmarshal(Outer_Middle *m, const uint8_t *data, size_t len) {
+static inline bool Outer_Middle_unmarshal_checked(Outer_Middle *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->kind = Outer_Middle_Kind_KIND_UNSPECIFIED;
+    FeaturesPbWriter unknown; FeaturesPb_writer_init(&unknown);
     FeaturesPbReader r; FeaturesPb_reader_init(&r, data, len);
     FeaturesPbField field;
     while (FeaturesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    if (m->inner) { Outer_Middle_Inner_clear_decoded(m->inner); free(m->inner); }
                     m->inner = (Outer_Middle_Inner *)calloc(1, sizeof(Outer_Middle_Inner));
-                    Outer_Middle_Inner_unmarshal(m->inner, field.bytes_value.data, field.bytes_value.len);
+                    if (!Outer_Middle_Inner_unmarshal_checked(m->inner, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->kind = ((Outer_Middle_Kind)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-            default: {
-                FeaturesPbBytes raw = FeaturesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: FeaturesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = FeaturesPb_writer_to_bytes(&unknown);
+    if (r.failed) { Outer_Middle_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void Outer_Middle_unmarshal(Outer_Middle *m, const uint8_t *data, size_t len) {
+    (void)Outer_Middle_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Outer_Middle_clear_decoded(Outer_Middle *m) {
+    if (!m) return;
+    if (m->inner) { Outer_Middle_Inner_clear_decoded(m->inner); free(m->inner); }
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void Outer_Middle_Inner_init(Outer_Middle_Inner *m) {
@@ -282,30 +317,42 @@ static inline FeaturesPbBytes Outer_Middle_Inner_marshal(const Outer_Middle_Inne
     return FeaturesPb_writer_to_bytes(&w);
 }
 
-static inline void Outer_Middle_Inner_unmarshal(Outer_Middle_Inner *m, const uint8_t *data, size_t len) {
+static inline bool Outer_Middle_Inner_unmarshal_checked(Outer_Middle_Inner *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->v = "";
+    m->v = NULL;
+    FeaturesPbWriter unknown; FeaturesPb_writer_init(&unknown);
     FeaturesPbReader r; FeaturesPb_reader_init(&r, data, len);
     FeaturesPbField field;
     while (FeaturesPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->v);
                     m->v = FeaturesPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->n = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                FeaturesPbBytes raw = FeaturesPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: FeaturesPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = FeaturesPb_writer_to_bytes(&unknown);
+    if (r.failed) { Outer_Middle_Inner_clear_decoded(m); return false; }
+    if (!m->v) m->v = FeaturesPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void Outer_Middle_Inner_unmarshal(Outer_Middle_Inner *m, const uint8_t *data, size_t len) {
+    (void)Outer_Middle_Inner_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Outer_Middle_Inner_clear_decoded(Outer_Middle_Inner *m) {
+    if (!m) return;
+    free(m->v);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 #endif /* GRPCDC_FEATURES_MESSAGES_H */

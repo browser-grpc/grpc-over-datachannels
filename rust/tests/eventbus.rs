@@ -12,29 +12,11 @@ mod stub;
 
 use futures_util::StreamExt;
 use grpc_dc::eventbus::{tag_string, EventBusBroker};
-use grpc_dc::{loopback_pair, Channel, DcTransport, Message, Server};
-use pb::{Event, PublishReply, PublishRequest, SubscribeRequest, Tag, TagValue};
+use grpc_dc::{loopback_pair, Channel, DcTransport, Server};
+use pb::{PublishRequest, SubscribeRequest, Tag, TagValue};
 use std::sync::Arc;
 use std::time::Duration;
 use stub::EventBusClient;
-
-macro_rules! impl_message {
-    ($t:ty) => {
-        impl Message for $t {
-            fn encode(&self) -> Vec<u8> {
-                <$t>::encode(self)
-            }
-            fn decode(bytes: &[u8]) -> Result<Self, grpc_dc::Status> {
-                <$t>::decode(bytes).map_err(grpc_dc::Status::invalid_argument)
-            }
-        }
-    };
-}
-impl_message!(TagValue);
-impl_message!(PublishRequest);
-impl_message!(PublishReply);
-impl_message!(SubscribeRequest);
-impl_message!(Event);
 
 fn tv_string(tag: Tag, value: &str) -> TagValue {
     TagValue { tag, string_value: value.to_string(), ..Default::default() }

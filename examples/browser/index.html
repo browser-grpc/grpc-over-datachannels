@@ -20,10 +20,12 @@
 <script type="module">
 import { Channel } from "/js/index.js";
 import { connectFrameChannel, createConnectMuxChannel } from "/js/src/connectmux.js";
+import { checkServerReady, readSetupByte } from "/js/src/setup.js";
+import { waitOpen } from "/browser-test/rtc-fixtures.generated.mjs";
 import { EchoClient } from "/js/examples/echo_grpc_dc.js";
 import { exercise } from "/js/examples/echo_interop.js";
 const role = document.getElementById("role");
-const LANGS = [["JavaScript", "connect-js-page.html", "__runWasm", "connect-js-page.html"], ["Go", "wasm_page.html", "__runWasm", "wasm_go_facade_server_page.html"], ["Zig", "wasm_zig_native_page.html", "__runWasm", "wasm_zig_native_server_page.html"], ["C", "wasm_cpp_native_page.html?lang=c", "__runWasm", "wasm_cpp_native_server_page.html?lang=c"], ["C++", "wasm_cpp_native_page.html", "__runWasm", "wasm_cpp_native_server_page.html"], ["Swift", "wasm_swift_native_page.html", "__runWasm", "wasm_swift_native_server_page.html"], ["Kotlin", "wasm_kotlin_native_page.html", "__runWasm", "wasm_kotlin_native_server_page.html"], ["Lua", "wasm_lua_page.html", "__runWasm", "wasm_lua_server_page.html"], ["Dart", "dart_wasm_page.html", "__runDart", "dart_wasm_server_page.html"], ["Rust", "wasm_rust_page.html", "__runWasm", "wasm_rust_server_page.html"], ["Scala.js", "wasm_scalajs_page.html", "__runWasm", "wasm_scalajs_facade_server_page.html"], ["Python", "worker-echo.html?lang=python", "__runWasm", "worker-echo.html?lang=python"], ["Ruby", "worker-echo.html?lang=ruby", "__runWasm", "worker-echo.html?lang=ruby"], ["PHP", "worker-echo.html?lang=php", "__runWasm", "worker-echo.html?lang=php"], ["Java", "worker-echo.html?lang=java", "__runWasm", "worker-echo.html?lang=java"], ["C#", "worker-echo.html?lang=csharp", "__runWasm", "worker-echo.html?lang=csharp"]];
+const LANGS = [["JavaScript", "connect-js-page.html", "__runWasm", "connect-js-page.html"], ["Go", "wasm_page.html", "__runWasm", "wasm_go_facade_server_page.html"], ["Python", "worker-echo.html?lang=python", "__runWasm", "worker-echo.html?lang=python"], ["Rust", "wasm_rust_page.html", "__runWasm", "wasm_rust_server_page.html"], ["Java", "worker-echo.html?lang=java", "__runWasm", "worker-echo.html?lang=java"], ["C#", "worker-echo.html?lang=csharp", "__runWasm", "worker-echo.html?lang=csharp"], ["C++", "wasm_cpp_native_page.html", "__runWasm", "wasm_cpp_native_server_page.html"], ["Swift", "wasm_swift_native_page.html", "__runWasm", "wasm_swift_native_server_page.html"], ["Kotlin", "wasm_kotlin_native_page.html", "__runWasm", "wasm_kotlin_native_server_page.html"], ["Dart", "dart_wasm_page.html", "__runDart", "dart_wasm_server_page.html"], ["Zig", "wasm_zig_native_page.html", "__runWasm", "wasm_zig_native_server_page.html"], ["C", "wasm_cpp_native_page.html?lang=c", "__runWasm", "wasm_cpp_native_server_page.html?lang=c"], ["Lua", "wasm_lua_page.html", "__runWasm", "wasm_lua_server_page.html"], ["Ruby", "worker-echo.html?lang=ruby", "__runWasm", "worker-echo.html?lang=ruby"], ["PHP", "worker-echo.html?lang=php", "__runWasm", "worker-echo.html?lang=php"], ["Scala.js", "wasm_scalajs_page.html", "__runWasm", "wasm_scalajs_facade_server_page.html"]];
 const out = document.getElementById("out");
 const list = document.getElementById("langs");
 const transport = document.getElementById("transport");
@@ -49,6 +51,7 @@ for (const [name, page, run, server] of LANGS) {
     document.body.appendChild(frame);
     const win = frame.contentWindow;
     let ws, poll, timer, peer;
+    const setup = new AbortController();
     let phase = "loading the browser runtime";
     async function exerciseServer() {
       phase = "negotiating the browser server";
@@ -63,6 +66,14 @@ for (const [name, page, run, server] of LANGS) {
       }
       await win.__acceptAnswer(peer.localDescription.sdp);
       const [dc] = await Promise.all([incoming, win.__runServer()]);
+      // The answering browser can report open before its first send is
+      // deliverable. Let the offering server speak first, before any RPC.
+      phase = "waiting for the browser server";
+      const ready = readSetupByte(dc, setup.signal);
+      win.__sendReady();
+      checkServerReady(await ready);
+      // The marker confirms the remote service. Also wait for the local sender.
+      await waitOpen(dc);
       const channel = transport.value === "connect"
         ? createConnectMuxChannel(connectFrameChannel(dc)) : new Channel(dc);
       phase = "running Echo";
@@ -112,6 +123,7 @@ for (const [name, page, run, server] of LANGS) {
     } finally {
       clearTimeout(timer);
       clearInterval(poll);
+      setup.abort();
       frame.remove();
       ws?.close();
       peer?.close();

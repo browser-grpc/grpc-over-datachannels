@@ -3,6 +3,7 @@ package monitoring
 
 import (
 	"encoding/hex"
+	"maps"
 	"math"
 	"regexp"
 	"sort"
@@ -53,6 +54,8 @@ type Mesh struct {
 }
 
 type Snapshot struct {
+	// Latest cumulative sample. Only measured legs and fields are present.
+	Link                                                              map[string]map[string]uint64 `json:",omitempty"`
 	Mesh                                                              *Mesh
 	Relay                                                             *Relay
 	RTTUnknown, RetransmitsUnknown                                    bool
@@ -194,6 +197,12 @@ func (m *Monitor) BeginSpanRPC(path string) func(string, string, string, string)
 func (m *Monitor) Snapshot() Snapshot {
 	m.mu.Lock()
 	out := m.stats
+	if m.stats.Link != nil {
+		out.Link = make(map[string]map[string]uint64, len(m.stats.Link))
+		for name, values := range m.stats.Link {
+			out.Link[name] = maps.Clone(values)
+		}
+	}
 	out.UptimeMS = time.Since(m.since).Milliseconds()
 	out.Spans = append([]Span{}, m.stats.Spans...)
 	if out.Transport != nil {

@@ -15,22 +15,20 @@ public sealed class PublishReply : IMarshaler, IUnmarshaler {
     public byte[] MarshalDc() {
         var w = new EventsPb.Writer();
         if (Seq != 0) { w.Tag(1, 0); w.Varint((long) Seq); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Seq = 0;
-        var r = new EventsPb.Reader(data);
-        EventsPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = EventsPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: {
                     Seq = (ulong) field.VarintValue;
                     break;
                 }
-                default: UnknownFields = EventsPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

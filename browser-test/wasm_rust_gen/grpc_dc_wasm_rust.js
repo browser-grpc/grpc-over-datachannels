@@ -92,6 +92,26 @@ export function echo_server(transport) {
 }
 
 /**
+ * One unary call over the JS transport with the recorder
+ * registered; resolves with the response plus recorded spans.
+ * @param {any} transport
+ * @returns {Promise<string>}
+ */
+export function echo_client_tracing(transport) {
+    const ret = wasm.echo_client_tracing(transport);
+    return ret;
+}
+
+/**
+ * Serve Echo over the JS transport with the matrix recorder
+ * registered (spans readable via echo_tracing_spans).
+ * @param {any} transport
+ */
+export function echo_server_tracing(transport) {
+    wasm.echo_server_tracing(transport);
+}
+
+/**
  * Run the generated Echo client over the given JS transport and
  * resolve with a JSON summary (same shape the Go WASM facade and
  * the JS client produce, so one Node test can assert all three).
@@ -100,15 +120,6 @@ export function echo_server(transport) {
  */
 export function echo_client(transport) {
     const ret = wasm.echo_client(transport);
-    return ret;
-}
-
-/**
- * Run the nested tracing scenario and resolve with its JSON.
- * @returns {Promise<string>}
- */
-export function echo_tracing() {
-    const ret = wasm.echo_tracing();
     return ret;
 }
 
@@ -130,23 +141,12 @@ export function echo_tracing_spans() {
 }
 
 /**
- * One unary call over the JS transport with the recorder
- * registered; resolves with the response plus recorded spans.
- * @param {any} transport
+ * Run the nested tracing scenario and resolve with its JSON.
  * @returns {Promise<string>}
  */
-export function echo_client_tracing(transport) {
-    const ret = wasm.echo_client_tracing(transport);
+export function echo_tracing() {
+    const ret = wasm.echo_tracing();
     return ret;
-}
-
-/**
- * Serve Echo over the JS transport with the matrix recorder
- * registered (spans readable via echo_tracing_spans).
- * @param {any} transport
- */
-export function echo_server_tracing(transport) {
-    wasm.echo_server_tracing(transport);
 }
 
 let WASM_VECTOR_LEN = 0;
@@ -157,22 +157,22 @@ function passArray8ToWasm0(arg, malloc) {
     WASM_VECTOR_LEN = arg.length;
     return ptr;
 }
-function __wbg_adapter_22(arg0, arg1, arg2) {
+function __wbg_adapter_20(arg0, arg1, arg2) {
     const ptr0 = passArray8ToWasm0(arg2, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    wasm._dyn_core__ops__function__FnMut__A____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h701e37b81ed54114(arg0, arg1, ptr0, len0);
+    wasm._dyn_core__ops__function__FnMut__A____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__hf5089695e78dbdbc(arg0, arg1, ptr0, len0);
 }
 
-function __wbg_adapter_25(arg0, arg1) {
-    wasm._dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h3b52059ee760b610(arg0, arg1);
+function __wbg_adapter_23(arg0, arg1) {
+    wasm._dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h5ae5345743641bb0(arg0, arg1);
 }
 
-function __wbg_adapter_28(arg0, arg1, arg2) {
-    wasm.closure218_externref_shim(arg0, arg1, arg2);
+function __wbg_adapter_26(arg0, arg1, arg2) {
+    wasm.closure251_externref_shim(arg0, arg1, arg2);
 }
 
 function __wbg_adapter_53(arg0, arg1, arg2, arg3) {
-    wasm.closure240_externref_shim(arg0, arg1, arg2, arg3);
+    wasm.closure268_externref_shim(arg0, arg1, arg2, arg3);
 }
 
 async function __wbg_load(module, imports) {
@@ -217,10 +217,9 @@ function __wbg_get_imports() {
         const ret = arg0.call(arg1, arg2);
         return ret;
     }, arguments) };
-    imports.wbg.__wbg_call_833bed5770ea2041 = function() { return handleError(function (arg0, arg1, arg2, arg3) {
-        const ret = arg0.call(arg1, arg2, arg3);
-        return ret;
-    }, arguments) };
+    imports.wbg.__wbg_clearTimeout_8198796a4bdf74e7 = function(arg0) {
+        clearTimeout(arg0);
+    };
     imports.wbg.__wbg_get_67b2ba62fc30de12 = function() { return handleError(function (arg0, arg1) {
         const ret = Reflect.get(arg0, arg1);
         return ret;
@@ -268,6 +267,10 @@ function __wbg_get_imports() {
     imports.wbg.__wbg_setOnMessage_0cda81229abf0785 = function(arg0, arg1) {
         arg0.setOnMessage(arg1);
     };
+    imports.wbg.__wbg_setTimeout_a20b96fce8ec80e1 = function(arg0, arg1) {
+        const ret = setTimeout(arg0, arg1);
+        return ret;
+    };
     imports.wbg.__wbg_static_accessor_GLOBAL_88a902d13a557d07 = function() {
         const ret = typeof global === 'undefined' ? null : global;
         return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
@@ -288,10 +291,6 @@ function __wbg_get_imports() {
         const ret = arg0.then(arg1);
         return ret;
     };
-    imports.wbg.__wbg_then_48b406749878a531 = function(arg0, arg1, arg2) {
-        const ret = arg0.then(arg1, arg2);
-        return ret;
-    };
     imports.wbg.__wbindgen_cb_drop = function(arg0) {
         const obj = arg0.original;
         if (obj.cnt-- == 1) {
@@ -301,16 +300,16 @@ function __wbg_get_imports() {
         const ret = false;
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper314 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 127, __wbg_adapter_22);
+    imports.wbg.__wbindgen_closure_wrapper1332 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 252, __wbg_adapter_26);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper823 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 206, __wbg_adapter_25);
+    imports.wbg.__wbindgen_closure_wrapper345 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 139, __wbg_adapter_20);
         return ret;
     };
-    imports.wbg.__wbindgen_closure_wrapper918 = function(arg0, arg1, arg2) {
-        const ret = makeMutClosure(arg0, arg1, 219, __wbg_adapter_28);
+    imports.wbg.__wbindgen_closure_wrapper686 = function(arg0, arg1, arg2) {
+        const ret = makeMutClosure(arg0, arg1, 247, __wbg_adapter_23);
         return ret;
     };
     imports.wbg.__wbindgen_init_externref_table = function() {
@@ -336,10 +335,6 @@ function __wbg_get_imports() {
         const ret = typeof(obj) === 'number' ? obj : undefined;
         getDataViewMemory0().setFloat64(arg0 + 8 * 1, isLikeNone(ret) ? 0 : ret, true);
         getDataViewMemory0().setInt32(arg0 + 4 * 0, !isLikeNone(ret), true);
-    };
-    imports.wbg.__wbindgen_number_new = function(arg0) {
-        const ret = arg0;
-        return ret;
     };
     imports.wbg.__wbindgen_string_new = function(arg0, arg1) {
         const ret = getStringFromWasm0(arg0, arg1);

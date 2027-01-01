@@ -15,24 +15,22 @@ public sealed class ProcessResult : IMarshaler, IUnmarshaler {
     public byte[] MarshalDc() {
         var w = new Kafka_streams_processorPb.Writer();
         if (Records != null) foreach (var x in Records) w.BytesField(1, x.MarshalDc());
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Records = new System.Collections.Generic.List<OutRecord>();
-        var r = new Kafka_streams_processorPb.Reader(data);
-        Kafka_streams_processorPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = Kafka_streams_processorPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     var item = new OutRecord();
                     item.UnmarshalDc(field.BytesValue);
                     Records.Add(item);
                     break;
                 }
-                default: UnknownFields = Kafka_streams_processorPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

@@ -20,19 +20,21 @@ fn diff32(a: u32, b: u32) -> i32 {
 
 pub struct SctpSackTracker {
     cum_tsn: u32,
-    received: HashSet<u32>,
+    received: HashMap<u32, usize>,
+    buffered: usize,
     miss: HashMap<u32, u32>,
 }
 
 impl SctpSackTracker {
     pub fn new(cum_tsn: u32) -> Self {
-        SctpSackTracker { cum_tsn, received: HashSet::new(), miss: HashMap::new() }
+        Self { cum_tsn, received: HashMap::new(), buffered: 0, miss: HashMap::new() }
     }
 
-    /// reset restarts cumulative tracking at cum_tsn (handshake).
+    /// Restart cumulative tracking at the peer's initial TSN minus one.
     pub fn reset(&mut self, cum_tsn: u32) {
         self.cum_tsn = cum_tsn;
         self.received.clear();
+        self.buffered = 0;
         self.miss.clear();
     }
 
@@ -40,24 +42,50 @@ impl SctpSackTracker {
         self.cum_tsn
     }
 
-    /// note_received records one inbound DATA TSN and advances
-    /// the cumulative TSN over any contiguous run it completes.
     pub fn note_received(&mut self, tsn: u32) {
-        if diff32(tsn, self.cum_tsn) > 0 {
-            self.received.insert(tsn);
-            while self.received.contains(&self.cum_tsn.wrapping_add(1)) {
-                self.cum_tsn = self.cum_tsn.wrapping_add(1);
-                self.received.remove(&self.cum_tsn);
+        self.accept_data(tsn, 0);
+    }
+
+    /// DATA bytes still held above a gap in the cumulative acknowledgement.
+    pub fn buffered_bytes(&self) -> usize {
+        self.buffered
+    }
+
+    /// Return true only on first receipt. One gap table governs admission,
+    /// SACK generation and receive-window accounting, including at wrap.
+    pub(crate) fn accept_data(&mut self, tsn: u32, len: usize) -> bool {
+        if diff32(tsn, self.cum_tsn) <= 0 {
+            return false;
+        }
+        if tsn == self.cum_tsn.wrapping_add(1) {
+            self.cum_tsn = tsn;
+            self.advance();
+        } else {
+            match self.received.entry(tsn) {
+                alloc::collections::btree_map::Entry::Occupied(_) => return false,
+                alloc::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(len);
+                    self.buffered += len;
+                }
             }
+        }
+        true
+    }
+
+    fn advance(&mut self) {
+        while let Some(len) = self.received.remove(&self.cum_tsn.wrapping_add(1)) {
+            self.buffered -= len;
+            self.cum_tsn = self.cum_tsn.wrapping_add(1);
         }
     }
 
-    /// forward_tsn applies FORWARD-TSN: everything at or below
-    /// new_cum is done; out-of-order state there is dropped.
+    /// A FORWARD-TSN can close a gap before an already-received run.
     pub fn forward_tsn(&mut self, new_cum: u32) {
         if diff32(new_cum, self.cum_tsn) > 0 {
-            self.received.retain(|&tsn| diff32(tsn, new_cum) > 0);
+            self.received.retain(|&tsn, _| diff32(tsn, new_cum) > 0);
+            self.buffered = self.received.values().sum();
             self.cum_tsn = new_cum;
+            self.advance();
         }
     }
 
@@ -66,7 +94,7 @@ impl SctpSackTracker {
     pub fn gap_blocks(&self) -> Vec<(u16, u16)> {
         let mut sorted: Vec<u32> = self
             .received
-            .iter()
+            .keys()
             .copied()
             .filter(|&t| diff32(t, self.cum_tsn) > 0)
             .collect();

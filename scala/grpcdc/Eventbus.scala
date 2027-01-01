@@ -51,10 +51,7 @@ object Eventbus {
     if (eventTags != null) {
       for (tv <- eventTags) have.add(tagValueKey(tv))
     }
-    for (f <- filterTags) {
-      if (!have.contains(tagValueKey(f))) return false
-    }
-    true
+    filterTags.forall(f => have.contains(tagValueKey(f)))
   }
 
   def tagString(tag: Int, value: Any): TagValue =

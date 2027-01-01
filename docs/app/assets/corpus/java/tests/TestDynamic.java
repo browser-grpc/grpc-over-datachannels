@@ -1,23 +1,17 @@
 package tests;
 
 import echo.DynamicEchoService;
-import echo.StdioTransport;
 import grpcdc.Channel;
 import grpcdc.Dynamic;
 import grpcdc.MemoryTransport;
 import grpcdc.Server;
 import grpcdc.StatusException;
 import grpcdc.Transport;
-import java.io.BufferedReader;
-import java.io.File;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Dynamic (descriptor-driven) runtime: schemas consumed as data at
@@ -29,7 +23,6 @@ import java.util.concurrent.TimeUnit;
 public final class TestDynamic {
     private TestDynamic() {}
 
-    private static final Path ROOT = Path.of("..").toAbsolutePath().normalize();
     private static final String SERVICE = "echo.Echo";
 
     static void check(boolean condition, String what) {
@@ -39,7 +32,7 @@ public final class TestDynamic {
     }
 
     private static Dynamic.FileModel loadModel() throws IOException {
-        Path path = ROOT.resolve("fixtures/echo_descriptor_set.bin");
+        Path path = OracleProcess.ROOT.resolve("fixtures/echo_descriptor_set.bin");
         if (!Files.exists(path)) {
             return null;
         }
@@ -130,21 +123,6 @@ public final class TestDynamic {
         }
     }
 
-    private static String javaClasspath() throws IOException {
-        Path target = ROOT.resolve("oracle/java/target");
-        Path cpFile = target.resolve("cp.txt");
-        if (!Files.exists(cpFile) || !Files.isDirectory(target.resolve("classes"))) {
-            return null;
-        }
-        return target.resolve("classes") + File.pathSeparator + Files.readString(cpFile).strip();
-    }
-
-    private static int freePort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
-    }
-
     public static void main(String[] args) throws Exception {
         Dynamic.FileModel model = loadModel();
         if (model == null) {
@@ -173,77 +151,14 @@ public final class TestDynamic {
         loopbackServer.serveTransport(pair[1]);
         runScenarios(new Dynamic.DynamicClient(new Channel(pair[0]), model), model);
 
-        String cp = javaClasspath();
+        String cp = OracleProcess.classpath();
         if (cp == null) {
             System.out.println("TestDynamic partial SKIP (java oracle not built)");
             System.out.println("TestDynamic OK (loopback)");
             return;
         }
-        String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-
-        // Direction A: dynamic client -> bridge -> official server.
-        int port = freePort();
-        Process server = new ProcessBuilder(javaBin, "-cp", cp, "dc.oracle.OracleServer",
-                String.valueOf(port)).redirectErrorStream(false).start();
-        try {
-            boolean ready = false;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(server.getErrorStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (line.contains("READY")) {
-                        ready = true;
-                        break;
-                    }
-                }
-            }
-            if (!ready) {
-                System.out.println("TestDynamic SKIP (oracle server did not start)");
-                return;
-            }
-            Process bridge = new ProcessBuilder("node",
-                    ROOT.resolve("oracle/bridge.mjs").toString(),
-                    "dc-to-http2", "--grpc", "127.0.0.1:" + port)
-                    .redirectErrorStream(false).start();
-            try {
-                StdioTransport transport = new StdioTransport(bridge.getOutputStream(), bridge.getInputStream());
-                runScenarios(new Dynamic.DynamicClient(new Channel(transport), model), model);
-            } finally {
-                bridge.destroyForcibly();
-            }
-        } finally {
-            server.destroyForcibly();
-        }
-
-        // Direction B: official client -> bridge -> dynamic server.
-        int portB = freePort();
-        String buildCp = System.getProperty("java.class.path");
-        String serverCmd = javaBin + " -cp " + buildCp + " echo.DynamicEchoServerStdio";
-        Process bridgeB = new ProcessBuilder("node",
-                ROOT.resolve("oracle/bridge.mjs").toString(),
-                "http2-to-dc", "--port", String.valueOf(portB), "--target-cmd", serverCmd)
-                .redirectErrorStream(false).start();
-        try {
-            String firstLine;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(bridgeB.getErrorStream()))) {
-                firstLine = reader.readLine();
-            }
-            if (firstLine == null || !firstLine.contains("listening")) {
-                System.out.println("TestDynamic SKIP (bridge did not start): " + firstLine);
-                return;
-            }
-            Process client = new ProcessBuilder(javaBin, "-cp", cp, "dc.oracle.OracleClient",
-                    String.valueOf(portB), ROOT.resolve("fixtures/oracle_scenarios.txt").toString())
-                    .redirectErrorStream(true).start();
-            String out = new String(client.getInputStream().readAllBytes());
-            if (!client.waitFor(120, TimeUnit.SECONDS)) {
-                throw new AssertionError("oracle client timed out");
-            }
-            check(client.exitValue() == 0, "oracle client failed:\n" + out);
-            check(out.contains("ORACLE CLIENT: ALL OK"), "oracle client output:\n" + out);
-        } finally {
-            bridgeB.destroyForcibly();
-        }
-
+        OracleProcess.checkBothDirections(cp, "echo.DynamicEchoServerStdio",
+                channel -> runScenarios(new Dynamic.DynamicClient(channel, model), model));
         System.out.println("TestDynamic OK");
     }
 }

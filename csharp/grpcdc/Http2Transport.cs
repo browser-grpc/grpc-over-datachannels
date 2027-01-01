@@ -30,6 +30,7 @@ public sealed class Http2Transport : ITransport
     private const int H2Ping = 0x6;
     private const int H2WindowUpdate = 0x8;
     private const int H2Continuation = 0x9;
+    private static readonly int[] ResetCodes = { 13, 13, 13, 8, 13, 13, 13, 14, 1, 13, 13, 8, 7, 13 };
     private const int FlagEndStream = 0x1;
     private const int FlagEndHeaders = 0x4;
     private const int FlagAck = 0x1;
@@ -368,7 +369,7 @@ public sealed class Http2Transport : ITransport
             host = authority[..colon];
             port = int.Parse(authority[(colon + 1)..]);
         }
-        socket = new TcpClient();
+        socket = new TcpClient { NoDelay = true };
         socket.Connect(host, port);
         Stream raw = socket.GetStream();
         if (tlsOptions != null)
@@ -575,7 +576,9 @@ public sealed class Http2Transport : ITransport
                 }
                 break;
             case H2RstStream:
-                queue.Add(Codec.StatusFrame(Wire.FrameRst, streamId, new StatusException(8, "rst stream")));
+                uint reset = payload.Length == 4 ? System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(payload) : uint.MaxValue;
+                int code = reset < ResetCodes.Length ? ResetCodes[reset] : Wire.CodeUnknown;
+                queue.Add(Codec.StatusFrame(Wire.FrameRst, streamId, new StatusException(code, "rst stream")));
                 break;
             case H2Headers:
             case H2Continuation:

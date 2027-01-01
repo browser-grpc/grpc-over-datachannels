@@ -14,7 +14,7 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, firefox, webkit } from "playwright";
+import { launchBrowser, runEngines } from "./harness.mjs";
 
 import { buildGoServer, firstStdoutLine } from "./rendezvous_server.mjs";
 
@@ -63,9 +63,7 @@ async function runStack(stackName, bin, extraEnv = {}) {
     const pageUrl = `http://127.0.0.1:${server.address().port}/browser-test/rendezvous_page.html`;
     try {
       const which = process.argv[2] ?? "chromium";
-      if (which === "chromium" || which === "all") await runBrowser("chromium", chromium, pageUrl, stackName);
-      if (which === "firefox" || which === "all") await runBrowser("firefox", firefox, pageUrl, stackName);
-      if (which === "webkit" || which === "all") await runBrowser("webkit", webkit, pageUrl, stackName);
+      await runEngines(which, name => runBrowser(name, pageUrl, stackName));
     } finally {
       server.close();
     }
@@ -74,15 +72,8 @@ async function runStack(stackName, bin, extraEnv = {}) {
   }
 }
 
-async function runBrowser(name, engine, pageUrl, stackName) {
-  const launchOptions = { args: ["--no-sandbox", "--disable-dev-shm-usage"] };
-  if (name === "firefox") {
-    launchOptions.firefoxUserPrefs = {
-      "media.peerconnection.ice.obfuscate_host_addresses": false,
-    };
-  }
-  if (name === "webkit") delete launchOptions.args;
-  const browser = await engine.launch(launchOptions);
+async function runBrowser(name, pageUrl, stackName) {
+  const browser = await launchBrowser(name);
   try {
     const page = await browser.newPage();
     page.on("console", (msg) => console.log(`[${name} console] ${msg.text()}`));

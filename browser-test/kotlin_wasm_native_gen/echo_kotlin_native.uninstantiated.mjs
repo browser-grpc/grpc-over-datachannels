@@ -161,6 +161,7 @@ export async function instantiate(imports={}, runInitializer=true) {
         'kotlin.wasm.internal.getJsClassName' : (jsKlass) => jsKlass.name,
         'kotlin.wasm.internal.instanceOf' : (ref, jsKlass) => ref instanceof jsKlass,
         'kotlin.wasm.internal.getConstructor' : (obj) => obj.constructor,
+        'grpcdc.invoke' : (host, op, text, a, b, c) => host.invoke(op, text, a, b, c),
         'grpcdc.grpcdcNowMs' : () => performance.now(),
         'echo.jsU8Get' : (array, index) => array[index],
         'echo.jsU8Set' : (array, index, value) => { array[index] = value },

@@ -96,10 +96,8 @@ class Subscriber {
     return dropped;
   }
 
-  // Next queued event, or null when the wait times out. The
-  // broker re-checks every tick; a cancelled call is reaped
-  // when its next matching send fails (the runtime surfaces
-  // cancellation only at send time).
+  // A remote subscription wakes on delivery or cancellation. Only
+  // local timed reads need a timer.
   async take(timeoutMs) {
     if (this.queue.length > 0) return this.queue.shift();
     await new Promise((resolve) => {
@@ -108,7 +106,7 @@ class Subscriber {
         if (this.waiter === wake) this.waiter = null;
         resolve();
       };
-      const timer = setTimeout(wake, timeoutMs);
+      const timer = timeoutMs == null ? undefined : setTimeout(wake, timeoutMs);
       this.waiter = wake;
     });
     return this.queue.length > 0 ? this.queue.shift() : null;
@@ -172,16 +170,23 @@ export class EventBusBroker {
         const event = broker.publishEvent(req.tags, req.payload, req.publisherId);
         return new PublishReply({ seq: event.seq });
       },
-      async *subscribe(req) {
+      async *subscribe(req, {signal} = {}) {
+        if (signal?.aborted) return;
         const sub = new Subscriber(req.filter ?? [], broker.queueCapacity);
+        const stop = () => {
+          broker.#subscribers.delete(sub);
+          sub.waiter?.();
+        };
         broker.#subscribers.add(sub);
+        signal?.addEventListener("abort", stop, {once:true});
         try {
-          for (;;) {
-            const event = await sub.take(100);
-            if (event !== null) yield event;
+          while (!signal?.aborted) {
+            const event = await sub.take();
+            if (!signal?.aborted && event !== null) yield event;
           }
         } finally {
-          broker.#subscribers.delete(sub);
+          signal?.removeEventListener("abort", stop);
+          stop();
         }
       },
     };
@@ -242,8 +247,8 @@ export async function publishEvent(client, tags, payload, publisherId = "") {
 // Subscribe through a generated EventBusClient; resolves to an
 // async iterable of Event. Breaking out of the iteration
 // cancels the call and unsubscribes.
-export function subscribeEvents(client, filter) {
-  return client.subscribe(new SubscribeRequest({ filter: filter ?? [] }));
+export function subscribeEvents(client, filter, options) {
+  return client.subscribe(new SubscribeRequest({ filter: filter ?? [] }), options);
 }
 
 export { EventBusClient };

@@ -11,6 +11,16 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    // SDK downloads contain the runtime only. Type-check the module
+    // there without depending on the source repository's test programs.
+    b.build_root.handle.access("examples/examples.zig", .{}) catch |err| switch (err) {
+        error.FileNotFound => {
+            const check = b.addTest(.{ .root_module = grpcdc });
+            b.getInstallStep().dependOn(&check.step);
+            return;
+        },
+        else => @panic("cannot access the examples directory"),
+    };
     const examples = b.addModule("examples", .{
         .root_source_file = b.path("examples/examples.zig"),
         .target = target,

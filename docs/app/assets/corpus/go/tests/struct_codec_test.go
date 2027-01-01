@@ -3,6 +3,7 @@ package grpcdc_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"testing"
 
@@ -138,5 +139,31 @@ func TestStructCodecTranscode(t *testing.T) {
 	// Truncated struct input errors instead of panicking.
 	if err := back.UnmarshalStructDC(st[:8]); err == nil {
 		t.Fatal("expected error on truncated struct input")
+	}
+}
+
+func TestStructCodecConcurrentSchemas(t *testing.T) {
+	// Run this test alone to include simultaneous first calls into the
+	// dynamic loader. Each schema must supply its own descriptor.
+	for i := range 16 {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			t.Parallel()
+			for j := range 8 {
+				id := int32(i*8 + j + 1)
+				if i%2 == 0 {
+					in := echo.EchoRequest{Message: "hello", Count: id}
+					var out echo.EchoRequest
+					if err := out.UnmarshalStructDC(in.MarshalStructDC()); err != nil || out.Count != id || out.Message != in.Message {
+						t.Fatalf("echo %#v, %v", out, err)
+					}
+				} else {
+					in := testingpb.SimpleRequest{ResponseSize: id}
+					var out testingpb.SimpleRequest
+					if err := out.UnmarshalStructDC(in.MarshalStructDC()); err != nil || out.ResponseSize != id {
+						t.Fatalf("interop %#v, %v", out, err)
+					}
+				}
+			}
+		})
 	}
 }

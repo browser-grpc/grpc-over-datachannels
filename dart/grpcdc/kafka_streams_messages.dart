@@ -5,52 +5,13 @@ import 'dart:typed_data';
 
 import '../grpcdc/transport.dart';
 
-class Kafka_streamsPbWriter {
-  final BytesBuilder _out = BytesBuilder();
-  void varint(int value) { var v = BigInt.from(value) & ((BigInt.one << 64) - BigInt.one); final continuation = BigInt.from(0x80); while (v >= continuation) { _out.addByte(((v & BigInt.from(0x7f)) | continuation).toInt()); v = v >> 7; } _out.addByte(v.toInt()); }
-  void tag(int field, int wire) { varint((field << 3) | wire); }
-  void bytesField(int field, List<int> payload) { tag(field, 2); varint(payload.length); _out.add(payload); }
-  void stringField(int field, String value) { if (value.isEmpty) return; bytesField(field, utf8.encode(value)); }
-  void fixedUint32(int value) { final b = ByteData(4); b.setUint32(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedInt32(int value) { final b = ByteData(4); b.setInt32(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedUint64(int value) { final b = ByteData(8); b.setUint64(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedInt64(int value) { final b = ByteData(8); b.setInt64(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void raw(List<int> payload) { _out.add(payload); }
-  void fixedFloat32(double value) { final b = ByteData(4); b.setFloat32(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedFloat64(double value) { final b = ByteData(8); b.setFloat64(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  Uint8List toBytes() => _out.toBytes();
-}
+import '../grpcdc/grpc_dc_protobuf.dart' as _wire;
 
-double Kafka_streamsPbBitsToFloat32(int bits) { final b = ByteData(4); b.setUint32(0, bits, Endian.little); return b.getFloat32(0, Endian.little); }
-double Kafka_streamsPbBitsToFloat64(int bits) { final b = ByteData(8); b.setUint64(0, bits, Endian.little); return b.getFloat64(0, Endian.little); }
-
-class Kafka_streamsPbField {
-  final int number; final int wire; final int varintValue; final Uint8List bytesValue; final int fixedValue; final Uint8List rawValue;
-  Kafka_streamsPbField(this.number, this.wire, this.varintValue, this.bytesValue, this.fixedValue, this.rawValue);
-}
-
-class Kafka_streamsPbReader {
-  final Uint8List _buf; int _pos = 0;
-  Kafka_streamsPbReader(this._buf);
-  int _signed64(BigInt value) { final masked = value & ((BigInt.one << 64) - BigInt.one); return (masked >= (BigInt.one << 63) ? masked - (BigInt.one << 64) : masked).toInt(); }
-  bool done() => _pos >= _buf.length;
-  int varint() { var result = BigInt.zero; var shift = 0; while (true) { if (_pos >= _buf.length) throw StateError('truncated varint'); final b = _buf[_pos++]; result |= BigInt.from(b & 0x7f) << shift; if ((b & 0x80) == 0) return _signed64(result); shift += 7; if (shift >= 70) throw StateError('varint too long'); } }
-  Uint8List take(int n) { if (_pos + n > _buf.length) throw StateError('truncated field'); final v = Uint8List.fromList(_buf.sublist(_pos, _pos + n)); _pos += n; return v; }
-  int fixed32() { final b = take(4); return b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24); }
-  int fixed64() { final b = take(8); var v = BigInt.zero; for (var i = 0; i < 8; i++) { v |= BigInt.from(b[i]) << (8 * i); } return _signed64(v); }
-  Kafka_streamsPbField? next() {
-    if (_pos >= _buf.length) return null;
-    final start = _pos;
-    final tag = varint(); final number = tag >> 3; final wire = tag & 7;
-    switch (wire) {
-      case 0: return Kafka_streamsPbField(number, wire, varint(), Uint8List(0), 0, Uint8List.fromList(_buf.sublist(start, _pos)));
-      case 2: final n = varint(); return Kafka_streamsPbField(number, wire, 0, take(n), 0, Uint8List.fromList(_buf.sublist(start, _pos)));
-      case 1: final b = take(8); var v = BigInt.zero; for (var i = 0; i < 8; i++) { v |= BigInt.from(b[i]) << (8 * i); } return Kafka_streamsPbField(number, wire, 0, b, _signed64(v), Uint8List.fromList(_buf.sublist(start, _pos)));
-      case 5: final b = take(4); final v = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24); return Kafka_streamsPbField(number, wire, 0, b, v, Uint8List.fromList(_buf.sublist(start, _pos)));
-      default: throw StateError('bad wire type');
-    }
-  }
-}
+typedef Kafka_streamsPbWriter = _wire.GrpcDcPbWriter;
+typedef Kafka_streamsPbField = _wire.GrpcDcPbField;
+typedef Kafka_streamsPbReader = _wire.GrpcDcPbReader;
+double Kafka_streamsPbBitsToFloat32(int bits) => _wire.GrpcDcPbBitsToFloat32(bits);
+double Kafka_streamsPbBitsToFloat64(int bits) => _wire.GrpcDcPbBitsToFloat64(bits);
 
 enum Operator {
   OPERATOR_UNSPECIFIED,
@@ -110,7 +71,7 @@ class Step implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     operator = Operator.OPERATOR_UNSPECIFIED;
     param = '';
     aggregator = Aggregator.AGGREGATOR_UNSPECIFIED;
@@ -122,33 +83,34 @@ class Step implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           operator = Operator.values[(pbField.varintValue).toSigned(32)] ;
           break;
-        case 2:
+        case 18:
           param = utf8.decode(pbField.bytesValue);
           break;
-        case 3:
+        case 24:
           aggregator = Aggregator.values[(pbField.varintValue).toSigned(32)] ;
           break;
-        case 4:
+        case 32:
           windowSizeMs = pbField.varintValue;
           break;
-        case 5:
+        case 40:
           windowAdvanceMs = pbField.varintValue;
           break;
-        case 6:
+        case 48:
           graceMs = pbField.varintValue;
           break;
-        case 7:
+        case 56:
           gapMs = pbField.varintValue;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class Topology implements Marshaler, Unmarshaler {
@@ -190,7 +152,7 @@ class Topology implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     name = '';
     applicationId = '';
     sourceTopic = '';
@@ -207,57 +169,59 @@ class Topology implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           name = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 18:
           applicationId = utf8.decode(pbField.bytesValue);
           break;
-        case 3:
+        case 26:
           sourceTopic = utf8.decode(pbField.bytesValue);
           break;
-        case 4:
+        case 34:
           sinkTopic = utf8.decode(pbField.bytesValue);
           break;
-        case 5:
+        case 40: case 42:
           if (pbField.wire == 2) {
             final pbSub = Kafka_streamsPbReader(pbField.bytesValue);
             while (!pbSub.done()) {
-              operators.add(Operator.values[(pbSub.varint()).toSigned(32)]);
+              final raw = pbSub.varint();
+              operators.add(Operator.values[(raw).toSigned(32)]);
             }
           } else {
             operators.add(Operator.values[(pbField.varintValue).toSigned(32)]);
           }
           break;
-        case 6:
+        case 50:
           final item = Step();
           item.unmarshalDc(pbField.bytesValue);
           steps.add(item);
           break;
-        case 7:
+        case 56:
           processingGuarantee = ProcessingGuarantee.values[(pbField.varintValue).toSigned(32)] ;
           break;
-        case 8:
+        case 66:
           tableTopic = utf8.decode(pbField.bytesValue);
           break;
-        case 9:
+        case 74:
           cogroupSources.add(utf8.decode(pbField.bytesValue));
           break;
-        case 10:
+        case 82:
           stateDir = utf8.decode(pbField.bytesValue);
           break;
-        case 11:
+        case 90:
           joinTopic = utf8.decode(pbField.bytesValue);
           break;
-        case 12:
+        case 96:
           standbyReplicas = (pbField.varintValue).toSigned(32);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class TopologyInfo implements Marshaler, Unmarshaler {
@@ -295,7 +259,7 @@ class TopologyInfo implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     name = '';
     applicationId = '';
     sourceTopic = '';
@@ -310,49 +274,51 @@ class TopologyInfo implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           name = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 18:
           applicationId = utf8.decode(pbField.bytesValue);
           break;
-        case 3:
+        case 26:
           sourceTopic = utf8.decode(pbField.bytesValue);
           break;
-        case 4:
+        case 34:
           sinkTopic = utf8.decode(pbField.bytesValue);
           break;
-        case 5:
+        case 42:
           state = utf8.decode(pbField.bytesValue);
           break;
-        case 6:
+        case 48:
           recordsProcessed = pbField.varintValue;
           break;
-        case 7:
+        case 58:
           error = utf8.decode(pbField.bytesValue);
           break;
-        case 8:
+        case 64: case 66:
           if (pbField.wire == 2) {
             final pbSub = Kafka_streamsPbReader(pbField.bytesValue);
             while (!pbSub.done()) {
-              assignedPartitions.add((pbSub.varint()).toSigned(32));
+              final raw = pbSub.varint();
+              assignedPartitions.add((raw).toSigned(32));
             }
           } else {
             assignedPartitions.add((pbField.varintValue).toSigned(32));
           }
           break;
-        case 9:
+        case 72:
           generationId = (pbField.varintValue).toSigned(32);
           break;
-        case 10:
+        case 82:
           role = utf8.decode(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class CreateTopologyRequest implements Marshaler, Unmarshaler {
@@ -368,22 +334,23 @@ class CreateTopologyRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     topology = null;
     final pbR = Kafka_streamsPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           topology = Topology();
           topology!.unmarshalDc(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class DescribeTopologyRequest implements Marshaler, Unmarshaler {
@@ -399,21 +366,22 @@ class DescribeTopologyRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     name = '';
     final pbR = Kafka_streamsPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           name = utf8.decode(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class ListTopologiesRequest implements Marshaler, Unmarshaler {
@@ -427,17 +395,18 @@ class ListTopologiesRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     final pbR = Kafka_streamsPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
+      switch (pbField.number * 8 + pbField.wire) {
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class ListTopologiesResponse implements Marshaler, Unmarshaler {
@@ -453,23 +422,24 @@ class ListTopologiesResponse implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     topologies = [];
     final pbR = Kafka_streamsPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           final item = TopologyInfo();
           item.unmarshalDc(pbField.bytesValue);
           topologies.add(item);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class DeleteTopologyRequest implements Marshaler, Unmarshaler {
@@ -485,21 +455,22 @@ class DeleteTopologyRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     name = '';
     final pbR = Kafka_streamsPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           name = utf8.decode(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class DeleteTopologyResponse implements Marshaler, Unmarshaler {
@@ -513,17 +484,18 @@ class DeleteTopologyResponse implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     final pbR = Kafka_streamsPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
+      switch (pbField.number * 8 + pbField.wire) {
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class GetStoreValueRequest implements Marshaler, Unmarshaler {
@@ -541,25 +513,26 @@ class GetStoreValueRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     topology = '';
     key = '';
     final pbR = Kafka_streamsPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           topology = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 18:
           key = utf8.decode(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class GetStoreValueResponse implements Marshaler, Unmarshaler {
@@ -579,7 +552,7 @@ class GetStoreValueResponse implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     found = false;
     key = '';
     value = 0;
@@ -587,21 +560,22 @@ class GetStoreValueResponse implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           found = pbField.varintValue != 0;
           break;
-        case 2:
+        case 18:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 3:
+        case 24:
           value = pbField.varintValue;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class FetchWindowRequest implements Marshaler, Unmarshaler {
@@ -623,7 +597,7 @@ class FetchWindowRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     topology = '';
     key = '';
     windowStartMs = 0;
@@ -632,24 +606,25 @@ class FetchWindowRequest implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           topology = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 18:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 3:
+        case 24:
           windowStartMs = pbField.varintValue;
           break;
-        case 4:
+        case 32:
           windowEndMs = pbField.varintValue;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class FetchWindowResponse implements Marshaler, Unmarshaler {
@@ -673,7 +648,7 @@ class FetchWindowResponse implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     found = false;
     key = '';
     windowStartMs = 0;
@@ -683,27 +658,28 @@ class FetchWindowResponse implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           found = pbField.varintValue != 0;
           break;
-        case 2:
+        case 18:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 3:
+        case 24:
           windowStartMs = pbField.varintValue;
           break;
-        case 4:
+        case 32:
           windowEndMs = pbField.varintValue;
           break;
-        case 5:
+        case 40:
           value = pbField.varintValue;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class StoreEntry implements Marshaler, Unmarshaler {
@@ -725,7 +701,7 @@ class StoreEntry implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     key = '';
     value = 0;
     windowStartMs = 0;
@@ -734,24 +710,25 @@ class StoreEntry implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 16:
           value = pbField.varintValue;
           break;
-        case 3:
+        case 24:
           windowStartMs = pbField.varintValue;
           break;
-        case 4:
+        case 32:
           windowEndMs = pbField.varintValue;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class FetchRangeRequest implements Marshaler, Unmarshaler {
@@ -771,7 +748,7 @@ class FetchRangeRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     topology = '';
     prefix = '';
     limit = 0;
@@ -779,21 +756,22 @@ class FetchRangeRequest implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           topology = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 18:
           prefix = utf8.decode(pbField.bytesValue);
           break;
-        case 3:
+        case 24:
           limit = (pbField.varintValue).toSigned(32);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class FetchRangeResponse implements Marshaler, Unmarshaler {
@@ -809,23 +787,24 @@ class FetchRangeResponse implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     entries = [];
     final pbR = Kafka_streamsPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           final item = StoreEntry();
           item.unmarshalDc(pbField.bytesValue);
           entries.add(item);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class FetchWindowRangeRequest implements Marshaler, Unmarshaler {
@@ -847,7 +826,7 @@ class FetchWindowRangeRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     topology = '';
     key = '';
     fromMs = 0;
@@ -856,24 +835,25 @@ class FetchWindowRangeRequest implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           topology = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 18:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 3:
+        case 24:
           fromMs = pbField.varintValue;
           break;
-        case 4:
+        case 32:
           toMs = pbField.varintValue;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class FetchWindowRangeResponse implements Marshaler, Unmarshaler {
@@ -889,22 +869,23 @@ class FetchWindowRangeResponse implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = Kafka_streamsPbWriter();
     entries = [];
     final pbR = Kafka_streamsPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           final item = StoreEntry();
           item.unmarshalDc(pbField.bytesValue);
           entries.add(item);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }

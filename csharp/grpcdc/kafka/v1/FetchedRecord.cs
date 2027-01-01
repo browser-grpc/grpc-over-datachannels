@@ -30,8 +30,7 @@ public sealed class FetchedRecord : IMarshaler, IUnmarshaler {
         if (Value != null && Value.Length > 0) w.BytesField(4, Value);
         if (Headers != null) foreach (var x in Headers) w.BytesField(5, x.MarshalDc());
         if (KeyNull) { w.Tag(6, 0); w.Varint((KeyNull ? 1 : 0)); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -41,38 +40,37 @@ public sealed class FetchedRecord : IMarshaler, IUnmarshaler {
         Value = new byte[0];
         Headers = new System.Collections.Generic.List<Header>();
         KeyNull = false;
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: {
                     Offset = field.VarintValue;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     TimestampMs = field.VarintValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     Key = field.BytesValue;
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 2: {
                     Value = field.BytesValue;
                     break;
                 }
-                case 5: {
+                case (5 << 3) | 2: {
                     var item = new Header();
                     item.UnmarshalDc(field.BytesValue);
                     Headers.Add(item);
                     break;
                 }
-                case 6: {
+                case (6 << 3) | 0: {
                     KeyNull = field.VarintValue != 0;
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

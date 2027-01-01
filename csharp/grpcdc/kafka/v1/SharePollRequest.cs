@@ -21,32 +21,30 @@ public sealed class SharePollRequest : IMarshaler, IUnmarshaler {
         w.StringField(1, SessionId);
         if (MaxRecords != 0) { w.Tag(2, 0); w.Varint(MaxRecords); }
         if (MaxWaitMs != 0) { w.Tag(3, 0); w.Varint(MaxWaitMs); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         SessionId = "";
         MaxRecords = 0;
         MaxWaitMs = 0;
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     SessionId = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     MaxRecords = (int) field.VarintValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 0: {
                     MaxWaitMs = (int) field.VarintValue;
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

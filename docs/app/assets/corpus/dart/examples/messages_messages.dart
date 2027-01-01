@@ -5,52 +5,13 @@ import 'dart:typed_data';
 
 import '../grpcdc/transport.dart';
 
-class MessagesPbWriter {
-  final BytesBuilder _out = BytesBuilder();
-  void varint(int value) { var v = BigInt.from(value) & ((BigInt.one << 64) - BigInt.one); final continuation = BigInt.from(0x80); while (v >= continuation) { _out.addByte(((v & BigInt.from(0x7f)) | continuation).toInt()); v = v >> 7; } _out.addByte(v.toInt()); }
-  void tag(int field, int wire) { varint((field << 3) | wire); }
-  void bytesField(int field, List<int> payload) { tag(field, 2); varint(payload.length); _out.add(payload); }
-  void stringField(int field, String value) { if (value.isEmpty) return; bytesField(field, utf8.encode(value)); }
-  void fixedUint32(int value) { final b = ByteData(4); b.setUint32(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedInt32(int value) { final b = ByteData(4); b.setInt32(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedUint64(int value) { final b = ByteData(8); b.setUint64(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedInt64(int value) { final b = ByteData(8); b.setInt64(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void raw(List<int> payload) { _out.add(payload); }
-  void fixedFloat32(double value) { final b = ByteData(4); b.setFloat32(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedFloat64(double value) { final b = ByteData(8); b.setFloat64(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  Uint8List toBytes() => _out.toBytes();
-}
+import '../grpcdc/grpc_dc_protobuf.dart' as _wire;
 
-double MessagesPbBitsToFloat32(int bits) { final b = ByteData(4); b.setUint32(0, bits, Endian.little); return b.getFloat32(0, Endian.little); }
-double MessagesPbBitsToFloat64(int bits) { final b = ByteData(8); b.setUint64(0, bits, Endian.little); return b.getFloat64(0, Endian.little); }
-
-class MessagesPbField {
-  final int number; final int wire; final int varintValue; final Uint8List bytesValue; final int fixedValue; final Uint8List rawValue;
-  MessagesPbField(this.number, this.wire, this.varintValue, this.bytesValue, this.fixedValue, this.rawValue);
-}
-
-class MessagesPbReader {
-  final Uint8List _buf; int _pos = 0;
-  MessagesPbReader(this._buf);
-  int _signed64(BigInt value) { final masked = value & ((BigInt.one << 64) - BigInt.one); return (masked >= (BigInt.one << 63) ? masked - (BigInt.one << 64) : masked).toInt(); }
-  bool done() => _pos >= _buf.length;
-  int varint() { var result = BigInt.zero; var shift = 0; while (true) { if (_pos >= _buf.length) throw StateError('truncated varint'); final b = _buf[_pos++]; result |= BigInt.from(b & 0x7f) << shift; if ((b & 0x80) == 0) return _signed64(result); shift += 7; if (shift >= 70) throw StateError('varint too long'); } }
-  Uint8List take(int n) { if (_pos + n > _buf.length) throw StateError('truncated field'); final v = Uint8List.fromList(_buf.sublist(_pos, _pos + n)); _pos += n; return v; }
-  int fixed32() { final b = take(4); return b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24); }
-  int fixed64() { final b = take(8); var v = BigInt.zero; for (var i = 0; i < 8; i++) { v |= BigInt.from(b[i]) << (8 * i); } return _signed64(v); }
-  MessagesPbField? next() {
-    if (_pos >= _buf.length) return null;
-    final start = _pos;
-    final tag = varint(); final number = tag >> 3; final wire = tag & 7;
-    switch (wire) {
-      case 0: return MessagesPbField(number, wire, varint(), Uint8List(0), 0, Uint8List.fromList(_buf.sublist(start, _pos)));
-      case 2: final n = varint(); return MessagesPbField(number, wire, 0, take(n), 0, Uint8List.fromList(_buf.sublist(start, _pos)));
-      case 1: final b = take(8); var v = BigInt.zero; for (var i = 0; i < 8; i++) { v |= BigInt.from(b[i]) << (8 * i); } return MessagesPbField(number, wire, 0, b, _signed64(v), Uint8List.fromList(_buf.sublist(start, _pos)));
-      case 5: final b = take(4); final v = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24); return MessagesPbField(number, wire, 0, b, v, Uint8List.fromList(_buf.sublist(start, _pos)));
-      default: throw StateError('bad wire type');
-    }
-  }
-}
+typedef MessagesPbWriter = _wire.GrpcDcPbWriter;
+typedef MessagesPbField = _wire.GrpcDcPbField;
+typedef MessagesPbReader = _wire.GrpcDcPbReader;
+double MessagesPbBitsToFloat32(int bits) => _wire.GrpcDcPbBitsToFloat32(bits);
+double MessagesPbBitsToFloat64(int bits) => _wire.GrpcDcPbBitsToFloat64(bits);
 
 Uint8List MessagesPbLoadBalancerStatsResponse_RpcsByPeerEntryEncode(String key, int value) {
   final pbW = MessagesPbWriter();
@@ -66,11 +27,11 @@ MapEntry<String, int> MessagesPbLoadBalancerStatsResponse_RpcsByPeerEntryDecode(
   while (true) {
     final pbField = pbR.next();
     if (pbField == null) break;
-    switch (pbField.number) {
-      case 1:
+    switch (pbField.number * 8 + pbField.wire) {
+      case 10:
         key = utf8.decode(pbField.bytesValue);
         break;
-      case 2:
+      case 16:
         value = (pbField.varintValue).toSigned(32);
         break;
       default:
@@ -94,11 +55,11 @@ MapEntry<String, LoadBalancerStatsResponse_RpcsByPeer> MessagesPbLoadBalancerSta
   while (true) {
     final pbField = pbR.next();
     if (pbField == null) break;
-    switch (pbField.number) {
-      case 1:
+    switch (pbField.number * 8 + pbField.wire) {
+      case 10:
         key = utf8.decode(pbField.bytesValue);
         break;
-      case 2:
+      case 18:
         value.unmarshalDc(pbField.bytesValue);
         break;
       default:
@@ -122,11 +83,11 @@ MapEntry<String, int> MessagesPbLoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerE
   while (true) {
     final pbField = pbR.next();
     if (pbField == null) break;
-    switch (pbField.number) {
-      case 1:
+    switch (pbField.number * 8 + pbField.wire) {
+      case 10:
         key = utf8.decode(pbField.bytesValue);
         break;
-      case 2:
+      case 16:
         value = (pbField.varintValue).toSigned(32);
         break;
       default:
@@ -150,11 +111,11 @@ MapEntry<String, int> MessagesPbLoadBalancerAccumulatedStatsResponse_NumRpcsStar
   while (true) {
     final pbField = pbR.next();
     if (pbField == null) break;
-    switch (pbField.number) {
-      case 1:
+    switch (pbField.number * 8 + pbField.wire) {
+      case 10:
         key = utf8.decode(pbField.bytesValue);
         break;
-      case 2:
+      case 16:
         value = (pbField.varintValue).toSigned(32);
         break;
       default:
@@ -178,11 +139,11 @@ MapEntry<String, int> MessagesPbLoadBalancerAccumulatedStatsResponse_NumRpcsSucc
   while (true) {
     final pbField = pbR.next();
     if (pbField == null) break;
-    switch (pbField.number) {
-      case 1:
+    switch (pbField.number * 8 + pbField.wire) {
+      case 10:
         key = utf8.decode(pbField.bytesValue);
         break;
-      case 2:
+      case 16:
         value = (pbField.varintValue).toSigned(32);
         break;
       default:
@@ -206,11 +167,11 @@ MapEntry<String, int> MessagesPbLoadBalancerAccumulatedStatsResponse_NumRpcsFail
   while (true) {
     final pbField = pbR.next();
     if (pbField == null) break;
-    switch (pbField.number) {
-      case 1:
+    switch (pbField.number * 8 + pbField.wire) {
+      case 10:
         key = utf8.decode(pbField.bytesValue);
         break;
-      case 2:
+      case 16:
         value = (pbField.varintValue).toSigned(32);
         break;
       default:
@@ -234,11 +195,11 @@ MapEntry<String, LoadBalancerAccumulatedStatsResponse_MethodStats> MessagesPbLoa
   while (true) {
     final pbField = pbR.next();
     if (pbField == null) break;
-    switch (pbField.number) {
-      case 1:
+    switch (pbField.number * 8 + pbField.wire) {
+      case 10:
         key = utf8.decode(pbField.bytesValue);
         break;
-      case 2:
+      case 18:
         value.unmarshalDc(pbField.bytesValue);
         break;
       default:
@@ -262,11 +223,11 @@ MapEntry<int, int> MessagesPbLoadBalancerAccumulatedStatsResponse_MethodStats_Re
   while (true) {
     final pbField = pbR.next();
     if (pbField == null) break;
-    switch (pbField.number) {
-      case 1:
+    switch (pbField.number * 8 + pbField.wire) {
+      case 8:
         key = (pbField.varintValue).toSigned(32);
         break;
-      case 2:
+      case 16:
         value = (pbField.varintValue).toSigned(32);
         break;
       default:
@@ -290,11 +251,11 @@ MapEntry<String, double> MessagesPbTestOrcaReport_RequestCostEntryDecode(Uint8Li
   while (true) {
     final pbField = pbR.next();
     if (pbField == null) break;
-    switch (pbField.number) {
-      case 1:
+    switch (pbField.number * 8 + pbField.wire) {
+      case 10:
         key = utf8.decode(pbField.bytesValue);
         break;
-      case 2:
+      case 17:
         value = MessagesPbBitsToFloat64(pbField.fixedValue);
         break;
       default:
@@ -318,11 +279,11 @@ MapEntry<String, double> MessagesPbTestOrcaReport_UtilizationEntryDecode(Uint8Li
   while (true) {
     final pbField = pbR.next();
     if (pbField == null) break;
-    switch (pbField.number) {
-      case 1:
+    switch (pbField.number * 8 + pbField.wire) {
+      case 10:
         key = utf8.decode(pbField.bytesValue);
         break;
-      case 2:
+      case 17:
         value = MessagesPbBitsToFloat64(pbField.fixedValue);
         break;
       default:
@@ -353,21 +314,22 @@ class BoolValue implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     value = false;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           value = pbField.varintValue != 0;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class Payload implements Marshaler, Unmarshaler {
@@ -385,25 +347,26 @@ class Payload implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     type = PayloadType.COMPRESSABLE;
     body = Uint8List(0);
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           type = PayloadType.values[(pbField.varintValue).toSigned(32)] ;
           break;
-        case 2:
+        case 18:
           body = pbField.bytesValue;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class EchoStatus implements Marshaler, Unmarshaler {
@@ -421,25 +384,26 @@ class EchoStatus implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     code = 0;
     message = '';
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           code = (pbField.varintValue).toSigned(32);
           break;
-        case 2:
+        case 18:
           message = utf8.decode(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class SimpleRequest implements Marshaler, Unmarshaler {
@@ -475,7 +439,7 @@ class SimpleRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     responseType = PayloadType.COMPRESSABLE;
     responseSize = 0;
     payload = null;
@@ -491,50 +455,51 @@ class SimpleRequest implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           responseType = PayloadType.values[(pbField.varintValue).toSigned(32)] ;
           break;
-        case 2:
+        case 16:
           responseSize = (pbField.varintValue).toSigned(32);
           break;
-        case 3:
+        case 26:
           payload = Payload();
           payload!.unmarshalDc(pbField.bytesValue);
           break;
-        case 4:
+        case 32:
           fillUsername = pbField.varintValue != 0;
           break;
-        case 5:
+        case 40:
           fillOauthScope = pbField.varintValue != 0;
           break;
-        case 6:
+        case 50:
           responseCompressed = BoolValue();
           responseCompressed!.unmarshalDc(pbField.bytesValue);
           break;
-        case 7:
+        case 58:
           responseStatus = EchoStatus();
           responseStatus!.unmarshalDc(pbField.bytesValue);
           break;
-        case 8:
+        case 66:
           expectCompressed = BoolValue();
           expectCompressed!.unmarshalDc(pbField.bytesValue);
           break;
-        case 9:
+        case 72:
           fillServerId = pbField.varintValue != 0;
           break;
-        case 10:
+        case 80:
           fillGrpclbRouteType = pbField.varintValue != 0;
           break;
-        case 11:
+        case 90:
           orcaPerQueryReport = TestOrcaReport();
           orcaPerQueryReport!.unmarshalDc(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class SimpleResponse implements Marshaler, Unmarshaler {
@@ -560,7 +525,7 @@ class SimpleResponse implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     payload = null;
     username = '';
     oauthScope = '';
@@ -571,31 +536,32 @@ class SimpleResponse implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           payload = Payload();
           payload!.unmarshalDc(pbField.bytesValue);
           break;
-        case 2:
+        case 18:
           username = utf8.decode(pbField.bytesValue);
           break;
-        case 3:
+        case 26:
           oauthScope = utf8.decode(pbField.bytesValue);
           break;
-        case 4:
+        case 34:
           serverId = utf8.decode(pbField.bytesValue);
           break;
-        case 5:
+        case 40:
           grpclbRouteType = GrpclbRouteType.values[(pbField.varintValue).toSigned(32)] ;
           break;
-        case 6:
+        case 50:
           hostname = utf8.decode(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class StreamingInputCallRequest implements Marshaler, Unmarshaler {
@@ -613,27 +579,28 @@ class StreamingInputCallRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     payload = null;
     expectCompressed = null;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           payload = Payload();
           payload!.unmarshalDc(pbField.bytesValue);
           break;
-        case 2:
+        case 18:
           expectCompressed = BoolValue();
           expectCompressed!.unmarshalDc(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class StreamingInputCallResponse implements Marshaler, Unmarshaler {
@@ -649,21 +616,22 @@ class StreamingInputCallResponse implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     aggregatedPayloadSize = 0;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           aggregatedPayloadSize = (pbField.varintValue).toSigned(32);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class ResponseParameters implements Marshaler, Unmarshaler {
@@ -683,7 +651,7 @@ class ResponseParameters implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     size = 0;
     intervalUs = 0;
     compressed = null;
@@ -691,22 +659,23 @@ class ResponseParameters implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           size = (pbField.varintValue).toSigned(32);
           break;
-        case 2:
+        case 16:
           intervalUs = (pbField.varintValue).toSigned(32);
           break;
-        case 3:
+        case 26:
           compressed = BoolValue();
           compressed!.unmarshalDc(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class StreamingOutputCallRequest implements Marshaler, Unmarshaler {
@@ -730,7 +699,7 @@ class StreamingOutputCallRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     responseType = PayloadType.COMPRESSABLE;
     responseParameters = [];
     payload = null;
@@ -740,32 +709,33 @@ class StreamingOutputCallRequest implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           responseType = PayloadType.values[(pbField.varintValue).toSigned(32)] ;
           break;
-        case 2:
+        case 18:
           final item = ResponseParameters();
           item.unmarshalDc(pbField.bytesValue);
           responseParameters.add(item);
           break;
-        case 3:
+        case 26:
           payload = Payload();
           payload!.unmarshalDc(pbField.bytesValue);
           break;
-        case 7:
+        case 58:
           responseStatus = EchoStatus();
           responseStatus!.unmarshalDc(pbField.bytesValue);
           break;
-        case 8:
+        case 66:
           orcaOobReport = TestOrcaReport();
           orcaOobReport!.unmarshalDc(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class StreamingOutputCallResponse implements Marshaler, Unmarshaler {
@@ -781,22 +751,23 @@ class StreamingOutputCallResponse implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     payload = null;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           payload = Payload();
           payload!.unmarshalDc(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class ReconnectParams implements Marshaler, Unmarshaler {
@@ -812,21 +783,22 @@ class ReconnectParams implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     maxReconnectBackoffMs = 0;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           maxReconnectBackoffMs = (pbField.varintValue).toSigned(32);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class ReconnectInfo implements Marshaler, Unmarshaler {
@@ -848,32 +820,34 @@ class ReconnectInfo implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     passed = false;
     backoffMs = [];
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           passed = pbField.varintValue != 0;
           break;
-        case 2:
+        case 16: case 18:
           if (pbField.wire == 2) {
             final pbSub = MessagesPbReader(pbField.bytesValue);
             while (!pbSub.done()) {
-              backoffMs.add((pbSub.varint()).toSigned(32));
+              final raw = pbSub.varint();
+              backoffMs.add((raw).toSigned(32));
             }
           } else {
             backoffMs.add((pbField.varintValue).toSigned(32));
           }
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerStatsRequest implements Marshaler, Unmarshaler {
@@ -891,25 +865,26 @@ class LoadBalancerStatsRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     numRpcs = 0;
     timeoutSec = 0;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           numRpcs = (pbField.varintValue).toSigned(32);
           break;
-        case 2:
+        case 16:
           timeoutSec = (pbField.varintValue).toSigned(32);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerStatsResponse implements Marshaler, Unmarshaler {
@@ -929,7 +904,7 @@ class LoadBalancerStatsResponse implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     rpcsByPeer = {};
     numFailures = 0;
     rpcsByMethod = {};
@@ -937,23 +912,24 @@ class LoadBalancerStatsResponse implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           final pbKv = MessagesPbLoadBalancerStatsResponse_RpcsByPeerEntryDecode(pbField.bytesValue);
           rpcsByPeer[pbKv.key] = pbKv.value;
           break;
-        case 2:
+        case 16:
           numFailures = (pbField.varintValue).toSigned(32);
           break;
-        case 3:
+        case 26:
           final pbKv = MessagesPbLoadBalancerStatsResponse_RpcsByMethodEntryDecode(pbField.bytesValue);
           rpcsByMethod[pbKv.key] = pbKv.value;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerStatsResponse_RpcsByPeer implements Marshaler, Unmarshaler {
@@ -969,22 +945,23 @@ class LoadBalancerStatsResponse_RpcsByPeer implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     rpcsByPeer = {};
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           final pbKv = MessagesPbLoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntryDecode(pbField.bytesValue);
           rpcsByPeer[pbKv.key] = pbKv.value;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry implements Marshaler, Unmarshaler {
@@ -1002,25 +979,26 @@ class LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry implements Marshaler,
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     key = '';
     value = 0;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 16:
           value = (pbField.varintValue).toSigned(32);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerStatsResponse_RpcsByPeerEntry implements Marshaler, Unmarshaler {
@@ -1038,25 +1016,26 @@ class LoadBalancerStatsResponse_RpcsByPeerEntry implements Marshaler, Unmarshale
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     key = '';
     value = 0;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 16:
           value = (pbField.varintValue).toSigned(32);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerStatsResponse_RpcsByMethodEntry implements Marshaler, Unmarshaler {
@@ -1074,26 +1053,27 @@ class LoadBalancerStatsResponse_RpcsByMethodEntry implements Marshaler, Unmarsha
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     key = '';
     value = null;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 18:
           value = LoadBalancerStatsResponse_RpcsByPeer();
           value!.unmarshalDc(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerAccumulatedStatsRequest implements Marshaler, Unmarshaler {
@@ -1107,17 +1087,18 @@ class LoadBalancerAccumulatedStatsRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
+      switch (pbField.number * 8 + pbField.wire) {
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerAccumulatedStatsResponse implements Marshaler, Unmarshaler {
@@ -1139,7 +1120,7 @@ class LoadBalancerAccumulatedStatsResponse implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     numRpcsStartedByMethod = {};
     numRpcsSucceededByMethod = {};
     numRpcsFailedByMethod = {};
@@ -1148,28 +1129,29 @@ class LoadBalancerAccumulatedStatsResponse implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           final pbKv = MessagesPbLoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntryDecode(pbField.bytesValue);
           numRpcsStartedByMethod[pbKv.key] = pbKv.value;
           break;
-        case 2:
+        case 18:
           final pbKv = MessagesPbLoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntryDecode(pbField.bytesValue);
           numRpcsSucceededByMethod[pbKv.key] = pbKv.value;
           break;
-        case 3:
+        case 26:
           final pbKv = MessagesPbLoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntryDecode(pbField.bytesValue);
           numRpcsFailedByMethod[pbKv.key] = pbKv.value;
           break;
-        case 4:
+        case 34:
           final pbKv = MessagesPbLoadBalancerAccumulatedStatsResponse_StatsPerMethodEntryDecode(pbField.bytesValue);
           statsPerMethod[pbKv.key] = pbKv.value;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry implements Marshaler, Unmarshaler {
@@ -1187,25 +1169,26 @@ class LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry implement
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     key = '';
     value = 0;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 16:
           value = (pbField.varintValue).toSigned(32);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry implements Marshaler, Unmarshaler {
@@ -1223,25 +1206,26 @@ class LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry impleme
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     key = '';
     value = 0;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 16:
           value = (pbField.varintValue).toSigned(32);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry implements Marshaler, Unmarshaler {
@@ -1259,25 +1243,26 @@ class LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry implements
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     key = '';
     value = 0;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 16:
           value = (pbField.varintValue).toSigned(32);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerAccumulatedStatsResponse_MethodStats implements Marshaler, Unmarshaler {
@@ -1295,26 +1280,27 @@ class LoadBalancerAccumulatedStatsResponse_MethodStats implements Marshaler, Unm
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     rpcsStarted = 0;
     result = {};
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           rpcsStarted = (pbField.varintValue).toSigned(32);
           break;
-        case 2:
+        case 18:
           final pbKv = MessagesPbLoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntryDecode(pbField.bytesValue);
           result[pbKv.key] = pbKv.value;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry implements Marshaler, Unmarshaler {
@@ -1332,25 +1318,26 @@ class LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry implements Ma
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     key = 0;
     value = 0;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           key = (pbField.varintValue).toSigned(32);
           break;
-        case 2:
+        case 16:
           value = (pbField.varintValue).toSigned(32);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry implements Marshaler, Unmarshaler {
@@ -1368,26 +1355,27 @@ class LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry implements Marsha
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     key = '';
     value = null;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 18:
           value = LoadBalancerAccumulatedStatsResponse_MethodStats();
           value!.unmarshalDc(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class ClientConfigureRequest implements Marshaler, Unmarshaler {
@@ -1411,7 +1399,7 @@ class ClientConfigureRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     types = [];
     metadata = [];
     timeoutSec = 0;
@@ -1419,30 +1407,32 @@ class ClientConfigureRequest implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8: case 10:
           if (pbField.wire == 2) {
             final pbSub = MessagesPbReader(pbField.bytesValue);
             while (!pbSub.done()) {
-              types.add(ClientConfigureRequest_RpcType.values[(pbSub.varint()).toSigned(32)]);
+              final raw = pbSub.varint();
+              types.add(ClientConfigureRequest_RpcType.values[(raw).toSigned(32)]);
             }
           } else {
             types.add(ClientConfigureRequest_RpcType.values[(pbField.varintValue).toSigned(32)]);
           }
           break;
-        case 2:
+        case 18:
           final item = ClientConfigureRequest_Metadata();
           item.unmarshalDc(pbField.bytesValue);
           metadata.add(item);
           break;
-        case 3:
+        case 24:
           timeoutSec = (pbField.varintValue).toSigned(32);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class ClientConfigureRequest_Metadata implements Marshaler, Unmarshaler {
@@ -1462,7 +1452,7 @@ class ClientConfigureRequest_Metadata implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     type = ClientConfigureRequest_RpcType.EMPTY_CALL;
     key = '';
     value = '';
@@ -1470,21 +1460,22 @@ class ClientConfigureRequest_Metadata implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           type = ClientConfigureRequest_RpcType.values[(pbField.varintValue).toSigned(32)] ;
           break;
-        case 2:
+        case 18:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 3:
+        case 26:
           value = utf8.decode(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 enum ClientConfigureRequest_RpcType {
@@ -1502,17 +1493,18 @@ class ClientConfigureResponse implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
+      switch (pbField.number * 8 + pbField.wire) {
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class TestOrcaReport implements Marshaler, Unmarshaler {
@@ -1534,7 +1526,7 @@ class TestOrcaReport implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     cpuUtilization = 0;
     memoryUtilization = 0;
     requestCost = {};
@@ -1543,26 +1535,27 @@ class TestOrcaReport implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 9:
           cpuUtilization = MessagesPbBitsToFloat64(pbField.fixedValue);
           break;
-        case 2:
+        case 17:
           memoryUtilization = MessagesPbBitsToFloat64(pbField.fixedValue);
           break;
-        case 3:
+        case 26:
           final pbKv = MessagesPbTestOrcaReport_RequestCostEntryDecode(pbField.bytesValue);
           requestCost[pbKv.key] = pbKv.value;
           break;
-        case 4:
+        case 34:
           final pbKv = MessagesPbTestOrcaReport_UtilizationEntryDecode(pbField.bytesValue);
           utilization[pbKv.key] = pbKv.value;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class TestOrcaReport_RequestCostEntry implements Marshaler, Unmarshaler {
@@ -1580,25 +1573,26 @@ class TestOrcaReport_RequestCostEntry implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     key = '';
     value = 0;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 17:
           value = MessagesPbBitsToFloat64(pbField.fixedValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class TestOrcaReport_UtilizationEntry implements Marshaler, Unmarshaler {
@@ -1616,24 +1610,25 @@ class TestOrcaReport_UtilizationEntry implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = MessagesPbWriter();
     key = '';
     value = 0;
     final pbR = MessagesPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           key = utf8.decode(pbField.bytesValue);
           break;
-        case 2:
+        case 17:
           value = MessagesPbBitsToFloat64(pbField.fixedValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }

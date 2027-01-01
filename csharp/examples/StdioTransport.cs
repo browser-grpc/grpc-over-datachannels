@@ -11,6 +11,11 @@ namespace Echo;
 /// </summary>
 public sealed class StdioTransport : ITransport
 {
+    static StdioTransport()
+    {
+        if (Environment.GetEnvironmentVariable("GRPC_DC_RUST_CORE") == "1") RustControl.Install();
+    }
+
     private readonly Stream _writer;
     private readonly Stream _reader;
     private readonly object _lock = new();

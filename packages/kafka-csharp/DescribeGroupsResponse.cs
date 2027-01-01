@@ -15,24 +15,22 @@ public sealed class DescribeGroupsResponse : IMarshaler, IUnmarshaler {
     public byte[] MarshalDc() {
         var w = new KafkaPb.Writer();
         if (Groups != null) foreach (var x in Groups) w.BytesField(1, x.MarshalDc());
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Groups = new System.Collections.Generic.List<DescribedGroup>();
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     var item = new DescribedGroup();
                     item.UnmarshalDc(field.BytesValue);
                     Groups.Add(item);
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

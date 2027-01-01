@@ -44,7 +44,7 @@ public final class TestConnectMuxParity {
             check(new String(ev.payload, StandardCharsets.UTF_8).contains("example.v1.Detail"),
                 "details preserved");
 
-            byte[] big = new byte[200000];
+            byte[] big = new byte[16 * 1024 * 1024];
             for (int i = 0; i < big.length; i++) big[i] = (byte) (i % 251);
             ConnectMux.OpenResult third = client.openStream(headers);
             server.onMessage(third.frame);
@@ -53,9 +53,17 @@ public final class TestConnectMuxParity {
                 "large payload");
 
             ConnectMux client2 = new ConnectMux(true);
-            ConnectMux.OpenResult live = client2.openStream(headers);
-            int[] ids = client2.onClose();
-            check(ids.length == 1 && ids[0] == live.stream, "on_close ids");
+            String large = "m".repeat(65537);
+            ConnectMux.OpenResult live = client2.openStream("{\"path\":\"/svc/" + large + "\"}");
+            check(live.stream == 1, "retry consumed a stream id");
+            server.close();
+            server = new ConnectMux(false);
+            check(server.onMessage(live.frame).payload.length > large.length(), "large headers");
+            ev = client2.onMessage(server.reset(live.stream, 8, large));
+            check(ev.kind == ConnectMux.EVENT_RESET && ev.payload.length > large.length(), "large reset");
+            int[] ids = new int[4096];
+            for (int i = 0; i < ids.length; i++) ids[i] = client2.openStream(headers).stream;
+            check(Arrays.equals(client2.onClose(), ids), "on_close ids");
             client2.close();
 
             check(ConnectMux.codeString(3).equals("invalid_argument"), "codeString");

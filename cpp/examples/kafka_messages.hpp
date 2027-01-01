@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "grpcdc/transport.hpp"
+#include "grpc_dc_protobuf.hpp"
 
 namespace grpcdc::kafka::v1 {
 
@@ -133,51 +134,11 @@ enum class ConfigOp : std::int32_t {
 
 namespace pb_kafka {
 
-class Writer {
-    grpcdc::Bytes out_;
-public:
-    void Varint(std::uint64_t v) { while (v > 0x7f) { out_.push_back(static_cast<std::uint8_t>((v & 0x7f) | 0x80)); v >>= 7; } out_.push_back(static_cast<std::uint8_t>(v)); }
-    void Tag(int field, int wire) { Varint(static_cast<std::uint64_t>((field << 3) | wire)); }
-    void BytesField(int field, const grpcdc::Bytes& payload) { Tag(field, 2); Varint(payload.size()); out_.insert(out_.end(), payload.begin(), payload.end()); }
-    void StringField(int field, const std::string& value) { if (value.empty()) return; BytesField(field, grpcdc::Bytes(value.begin(), value.end())); }
-    void FixedInt32(std::int32_t v) { std::uint32_t u = static_cast<std::uint32_t>(v); for (int i = 0; i < 4; i++) out_.push_back(static_cast<std::uint8_t>((u >> (8 * i)) & 0xff)); }
-    void FixedInt64(std::int64_t v) { std::uint64_t u = static_cast<std::uint64_t>(v); for (int i = 0; i < 8; i++) out_.push_back(static_cast<std::uint8_t>((u >> (8 * i)) & 0xff)); }
-    void FixedFloat(float v) { std::uint32_t u; std::memcpy(&u, &v, 4); FixedInt32(static_cast<std::int32_t>(u)); }
-    void FixedDouble(double v) { std::uint64_t u; std::memcpy(&u, &v, 8); FixedInt64(static_cast<std::int64_t>(u)); }
-    void Raw(const grpcdc::Bytes& payload) { out_.insert(out_.end(), payload.begin(), payload.end()); }
-    grpcdc::Bytes ToBytes() const { return out_; }
-};
-
-inline float BitsToFloat(std::uint32_t u) { float v; std::memcpy(&v, &u, 4); return v; }
-inline double BitsToDouble(std::uint64_t u) { double v; std::memcpy(&v, &u, 8); return v; }
-
-struct Field {
-    int number = 0; int wire = 0; std::uint64_t varint = 0; grpcdc::Bytes bytes; std::uint64_t fixed = 0; grpcdc::Bytes raw;
-};
-
-class Reader {
-    grpcdc::Bytes buf_; std::size_t pos_ = 0;
-public:
-    explicit Reader(const grpcdc::Bytes& buf) : buf_(buf) {}
-    bool Done() const { return pos_ >= buf_.size(); }
-    std::uint64_t Varint() { std::uint64_t result = 0; int shift = 0; while (true) { if (pos_ >= buf_.size()) throw std::invalid_argument("truncated varint"); std::uint8_t b = buf_[pos_++]; result |= static_cast<std::uint64_t>(b & 0x7f) << shift; if ((b & 0x80) == 0) return result; shift += 7; if (shift >= 64) throw std::invalid_argument("varint too long"); } }
-    grpcdc::Bytes Take(std::size_t n) { if (pos_ + n > buf_.size()) throw std::invalid_argument("truncated field"); grpcdc::Bytes v(buf_.begin() + pos_, buf_.begin() + pos_ + n); pos_ += n; return v; }
-    std::uint32_t Fixed32() { auto b = Take(4); return static_cast<std::uint32_t>(b[0]) | (static_cast<std::uint32_t>(b[1]) << 8) | (static_cast<std::uint32_t>(b[2]) << 16) | (static_cast<std::uint32_t>(b[3]) << 24); }
-    std::uint64_t Fixed64() { auto b = Take(8); std::uint64_t v = 0; for (int i = 0; i < 8; i++) v |= static_cast<std::uint64_t>(b[i]) << (8 * i); return v; }
-    bool Next(Field& field) {
-        if (pos_ >= buf_.size()) return false;
-        std::size_t start = pos_;
-        std::uint64_t tag = Varint(); field.number = static_cast<int>(tag >> 3); field.wire = static_cast<int>(tag & 7);
-        switch (field.wire) {
-            case 0: field.varint = Varint(); field.raw.assign(buf_.begin() + start, buf_.begin() + pos_); return true;
-            case 2: { std::size_t n = static_cast<std::size_t>(Varint()); field.bytes = Take(n); field.raw.assign(buf_.begin() + start, buf_.begin() + pos_); return true; }
-            case 1: field.bytes = Take(8); field.fixed = 0; for (int i = 0; i < 8; i++) field.fixed |= static_cast<std::uint64_t>(field.bytes[i]) << (8 * i); field.raw.assign(buf_.begin() + start, buf_.begin() + pos_); return true;
-            case 5: field.bytes = Take(4); field.fixed = static_cast<std::uint32_t>(field.bytes[0]) | (static_cast<std::uint32_t>(field.bytes[1]) << 8) | (static_cast<std::uint32_t>(field.bytes[2]) << 16) | (static_cast<std::uint32_t>(field.bytes[3]) << 24); field.raw.assign(buf_.begin() + start, buf_.begin() + pos_); return true;
-            default: throw std::invalid_argument("bad wire type");
-        }
-    }
-};
-
+using ::grpcdc::protobuf::Writer;
+using ::grpcdc::protobuf::Reader;
+using ::grpcdc::protobuf::Field;
+using ::grpcdc::protobuf::BitsToFloat;
+using ::grpcdc::protobuf::BitsToDouble;
 }  // namespace pb_kafka
 
 class Header : public grpcdc::Marshaler, public grpcdc::Unmarshaler {
@@ -1048,12 +1009,12 @@ inline void Header::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             key = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             value = pb_field.bytes;
             break;
         }
@@ -1083,26 +1044,26 @@ inline void Record::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             key = pb_field.bytes;
             break;
         }
-        case 2: {
+        case 18: {
             value = pb_field.bytes;
             break;
         }
-        case 3: {
+        case 26: {
             Header pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             headers.push_back(pb_item);
             break;
         }
-        case 4: {
+        case 32: {
             timestamp_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 5: {
+        case 40: {
             null_key = pb_field.varint != 0;
             break;
         }
@@ -1134,30 +1095,30 @@ inline void FetchedRecord::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             offset = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 16: {
             timestamp_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 26: {
             key = pb_field.bytes;
             break;
         }
-        case 4: {
+        case 34: {
             value = pb_field.bytes;
             break;
         }
-        case 5: {
+        case 42: {
             Header pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             headers.push_back(pb_item);
             break;
         }
-        case 6: {
+        case 48: {
             key_null = pb_field.varint != 0;
             break;
         }
@@ -1181,12 +1142,12 @@ inline void TopicPartition::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             partition = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -1210,12 +1171,12 @@ inline void MetadataRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topics.push_back(std::string(pb_field.bytes.begin(), pb_field.bytes.end()));
             break;
         }
-        case 2: {
+        case 16: {
             allow_auto_topic_creation = pb_field.varint != 0;
             break;
         }
@@ -1243,20 +1204,20 @@ inline void BrokerMetadata::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             node_id = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 18: {
             host = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: {
             port = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 34: {
             rack = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -1296,42 +1257,44 @@ inline void PartitionMetadata::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             id = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 16: {
             leader_id = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             leader_epoch = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 32: case 34: {
             if (pb_field.wire == 2) {
                 pb_kafka::Reader pb_sub(pb_field.bytes);
                 while (!pb_sub.Done()) {
-                    replicas.push_back(static_cast<std::int32_t>(pb_sub.Varint()));
+                    const auto pb_raw = pb_sub.Varint();
+                    replicas.push_back(static_cast<std::int32_t>(pb_raw));
                 }
             } else {
                 replicas.push_back(static_cast<std::int32_t>(pb_field.varint));
             }
             break;
         }
-        case 5: {
+        case 40: case 42: {
             if (pb_field.wire == 2) {
                 pb_kafka::Reader pb_sub(pb_field.bytes);
                 while (!pb_sub.Done()) {
-                    isr.push_back(static_cast<std::int32_t>(pb_sub.Varint()));
+                    const auto pb_raw = pb_sub.Varint();
+                    isr.push_back(static_cast<std::int32_t>(pb_raw));
                 }
             } else {
                 isr.push_back(static_cast<std::int32_t>(pb_field.varint));
             }
             break;
         }
-        case 6: {
+        case 48: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -1359,20 +1322,20 @@ inline void TopicMetadata::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             name = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             is_internal = pb_field.varint != 0;
             break;
         }
-        case 3: {
+        case 24: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 34: {
             PartitionMetadata pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             partitions.push_back(pb_item);
@@ -1404,26 +1367,26 @@ inline void MetadataResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             throttle_time_ms = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 18: {
             BrokerMetadata pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             brokers.push_back(pb_item);
             break;
         }
-        case 3: {
+        case 26: {
             cluster_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 4: {
+        case 32: {
             controller_id = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 5: {
+        case 42: {
             TopicMetadata pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             topics.push_back(pb_item);
@@ -1449,12 +1412,12 @@ inline void OpenProducerRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             transactional_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             transaction_timeout_ms = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -1482,20 +1445,20 @@ inline void OpenProducerResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             session_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             producer_id = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             producer_epoch = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 32: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -1517,8 +1480,8 @@ inline void CloseProducerRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             session_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -1540,8 +1503,8 @@ inline void CloseProducerResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -1565,12 +1528,12 @@ inline void EndTransactionRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             session_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             commit = pb_field.varint != 0;
             break;
         }
@@ -1592,8 +1555,8 @@ inline void EndTransactionResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -1629,38 +1592,38 @@ inline void ProduceRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             partition = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 26: {
             Record pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             records.push_back(pb_item);
             break;
         }
-        case 4: {
+        case 32: {
             acks = static_cast<Acks>(static_cast<std::int32_t>(pb_field.varint));
             break;
         }
-        case 5: {
+        case 40: {
             timeout_ms = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 6: {
+        case 48: {
             compression = static_cast<Compression>(static_cast<std::int32_t>(pb_field.varint));
             break;
         }
-        case 7: {
+        case 58: {
             session_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 8: {
+        case 66: {
             transactional_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -1688,20 +1651,20 @@ inline void ProduceResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             partition = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 16: {
             base_offset = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             log_append_time_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 32: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -1735,32 +1698,32 @@ inline void ConsumeRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             partition = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             offset = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 32: {
             max_records = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 5: {
+        case 40: {
             max_wait_ms = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 6: {
+        case 48: {
             min_bytes = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 7: {
+        case 56: {
             read_committed = pb_field.varint != 0;
             break;
         }
@@ -1790,24 +1753,24 @@ inline void ConsumeResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             partition = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             high_watermark = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 32: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 5: {
+        case 42: {
             FetchedRecord pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             records.push_back(pb_item);
@@ -1845,36 +1808,36 @@ inline void GroupSubscribeRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             group_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             topics.push_back(std::string(pb_field.bytes.begin(), pb_field.bytes.end()));
             break;
         }
-        case 3: {
+        case 26: {
             group_instance_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 4: {
+        case 32: {
             session_timeout_ms = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 5: {
+        case 40: {
             max_poll_records = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 6: {
+        case 50: {
             auto_offset_reset = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 7: {
+        case 56: {
             read_committed = pb_field.varint != 0;
             break;
         }
-        case 8: {
+        case 66: {
             group_protocol = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -1900,16 +1863,16 @@ inline void Assignment::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             generation_id = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 18: {
             member_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 26: {
             TopicPartition pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             partitions.push_back(pb_item);
@@ -1939,20 +1902,20 @@ inline void RecordBatch::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             partition = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             high_watermark = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 34: {
             FetchedRecord pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             records.push_back(pb_item);
@@ -1978,12 +1941,12 @@ inline void GroupError::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 18: {
             message = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -2013,22 +1976,22 @@ inline void GroupSubscribeResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             batch = std::nullopt;
             group_error = std::nullopt;
             assignment.emplace();
             assignment->UnmarshalDc(pb_field.bytes);
             break;
         }
-        case 2: {
+        case 18: {
             assignment = std::nullopt;
             group_error = std::nullopt;
             batch.emplace();
             batch->UnmarshalDc(pb_field.bytes);
             break;
         }
-        case 3: {
+        case 26: {
             assignment = std::nullopt;
             batch = std::nullopt;
             group_error.emplace();
@@ -2059,20 +2022,20 @@ inline void ListOffsetsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             partition = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             timestamp = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 32: {
             read_committed = pb_field.varint != 0;
             break;
         }
@@ -2098,16 +2061,16 @@ inline void ListOffsetsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             offset = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 16: {
             timestamp_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -2139,28 +2102,28 @@ inline void CommitOffsetRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             group_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: {
             partition = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 32: {
             committed_offset = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 5: {
+        case 42: {
             metadata = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 6: {
+        case 50: {
             session_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -2182,8 +2145,8 @@ inline void CommitOffsetResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -2209,16 +2172,16 @@ inline void FetchOffsetRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             group_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: {
             partition = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -2244,16 +2207,16 @@ inline void FetchOffsetResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             committed_offset = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 18: {
             metadata = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -2279,16 +2242,16 @@ inline void NewTopic::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             name = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             num_partitions = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             replication_factor = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -2314,18 +2277,18 @@ inline void CreateTopicsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             NewTopic pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             topics.push_back(pb_item);
             break;
         }
-        case 2: {
+        case 16: {
             timeout_ms = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             validate_only = pb_field.varint != 0;
             break;
         }
@@ -2349,12 +2312,12 @@ inline void TopicError::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             name = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -2376,8 +2339,8 @@ inline void CreateTopicsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             TopicError pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             results.push_back(pb_item);
@@ -2403,12 +2366,12 @@ inline void DeleteTopicsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topics.push_back(std::string(pb_field.bytes.begin(), pb_field.bytes.end()));
             break;
         }
-        case 2: {
+        case 16: {
             timeout_ms = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -2430,8 +2393,8 @@ inline void DeleteTopicsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             TopicError pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             results.push_back(pb_item);
@@ -2457,12 +2420,12 @@ inline void ConfigEntry::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             name = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             value = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -2488,16 +2451,16 @@ inline void AlterConfigEntry::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             name = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             value = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: {
             op = static_cast<ConfigOp>(static_cast<std::int32_t>(pb_field.varint));
             break;
         }
@@ -2525,20 +2488,20 @@ inline void DescribeConfigsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             resource_type = static_cast<ConfigResourceType>(static_cast<std::int32_t>(pb_field.varint));
             break;
         }
-        case 2: {
+        case 18: {
             resource_name = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 26: {
             config_keys.push_back(std::string(pb_field.bytes.begin(), pb_field.bytes.end()));
             break;
         }
-        case 4: {
+        case 32: {
             include_synonyms = pb_field.varint != 0;
             break;
         }
@@ -2568,24 +2531,24 @@ inline void ConfigValue::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             name = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             value = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: {
             read_only = pb_field.varint != 0;
             break;
         }
-        case 4: {
+        case 32: {
             source = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 5: {
+        case 40: {
             is_sensitive = pb_field.varint != 0;
             break;
         }
@@ -2609,12 +2572,12 @@ inline void DescribeConfigsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) 
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 18: {
             ConfigValue pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             values.push_back(pb_item);
@@ -2644,22 +2607,22 @@ inline void AlterConfigsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             resource_type = static_cast<ConfigResourceType>(static_cast<std::int32_t>(pb_field.varint));
             break;
         }
-        case 2: {
+        case 18: {
             resource_name = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 26: {
             AlterConfigEntry pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             entries.push_back(pb_item);
             break;
         }
-        case 4: {
+        case 32: {
             validate_only = pb_field.varint != 0;
             break;
         }
@@ -2681,8 +2644,8 @@ inline void AlterConfigsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -2710,20 +2673,20 @@ inline void CreatePartitionsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) 
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             total_count = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             validate_only = pb_field.varint != 0;
             break;
         }
-        case 4: {
+        case 32: {
             timeout_ms = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -2745,8 +2708,8 @@ inline void CreatePartitionsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_)
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -2772,16 +2735,16 @@ inline void DeleteRecordsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             partition = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             before_offset = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
@@ -2805,12 +2768,12 @@ inline void DeleteRecordsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             low_watermark = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 16: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -2830,7 +2793,7 @@ inline void ListGroupsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
         default: unknown_fields.insert(unknown_fields.end(), pb_field.raw.begin(), pb_field.raw.end()); break;
       }
     }
@@ -2853,16 +2816,16 @@ inline void GroupListing::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             group_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             protocol_type = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 26: {
             group_state = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -2886,12 +2849,12 @@ inline void ListGroupsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 18: {
             GroupListing pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             groups.push_back(pb_item);
@@ -2915,8 +2878,8 @@ inline void DescribeGroupsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             group_ids.push_back(std::string(pb_field.bytes.begin(), pb_field.bytes.end()));
             break;
         }
@@ -2944,20 +2907,20 @@ inline void GroupMember::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             member_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             client_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 26: {
             client_host = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 4: {
+        case 34: {
             TopicPartition pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             assignment.push_back(pb_item);
@@ -2991,28 +2954,28 @@ inline void DescribedGroup::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             group_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 26: {
             group_state = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 4: {
+        case 34: {
             protocol_type = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 5: {
+        case 42: {
             protocol = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 6: {
+        case 50: {
             GroupMember pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             members.push_back(pb_item);
@@ -3036,8 +2999,8 @@ inline void DescribeGroupsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             DescribedGroup pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             groups.push_back(pb_item);
@@ -3061,8 +3024,8 @@ inline void DeleteGroupsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             group_ids.push_back(std::string(pb_field.bytes.begin(), pb_field.bytes.end()));
             break;
         }
@@ -3086,12 +3049,12 @@ inline void GroupErrorResult::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             group_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -3113,8 +3076,8 @@ inline void DeleteGroupsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             GroupErrorResult pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             results.push_back(pb_item);
@@ -3146,20 +3109,21 @@ inline void DeleteGroupOffsetsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             group_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: case 26: {
             if (pb_field.wire == 2) {
                 pb_kafka::Reader pb_sub(pb_field.bytes);
                 while (!pb_sub.Done()) {
-                    partitions.push_back(static_cast<std::int32_t>(pb_sub.Varint()));
+                    const auto pb_raw = pb_sub.Varint();
+                    partitions.push_back(static_cast<std::int32_t>(pb_raw));
                 }
             } else {
                 partitions.push_back(static_cast<std::int32_t>(pb_field.varint));
@@ -3184,8 +3148,8 @@ inline void DeleteGroupOffsetsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -3219,32 +3183,32 @@ inline void Acl::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             resource_type = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 18: {
             resource_name = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 3: {
+        case 24: {
             pattern_type = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 34: {
             principal = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 5: {
+        case 42: {
             host = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 6: {
+        case 48: {
             operation = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 7: {
+        case 56: {
             permission_type = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -3266,8 +3230,8 @@ inline void DescribeAclsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             filter.emplace();
             filter->UnmarshalDc(pb_field.bytes);
             break;
@@ -3292,12 +3256,12 @@ inline void DescribeAclsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 18: {
             Acl pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             acls.push_back(pb_item);
@@ -3321,8 +3285,8 @@ inline void CreateAclsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             Acl pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             acls.push_back(pb_item);
@@ -3350,12 +3314,13 @@ inline void CreateAclsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: case 10: {
             if (pb_field.wire == 2) {
                 pb_kafka::Reader pb_sub(pb_field.bytes);
                 while (!pb_sub.Done()) {
-                    error_codes.push_back(static_cast<std::int32_t>(pb_sub.Varint()));
+                    const auto pb_raw = pb_sub.Varint();
+                    error_codes.push_back(static_cast<std::int32_t>(pb_raw));
                 }
             } else {
                 error_codes.push_back(static_cast<std::int32_t>(pb_field.varint));
@@ -3380,8 +3345,8 @@ inline void DeleteAclsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             Acl pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             filters.push_back(pb_item);
@@ -3409,12 +3374,13 @@ inline void DeleteAclsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: case 10: {
             if (pb_field.wire == 2) {
                 pb_kafka::Reader pb_sub(pb_field.bytes);
                 while (!pb_sub.Done()) {
-                    error_codes.push_back(static_cast<std::int32_t>(pb_sub.Varint()));
+                    const auto pb_raw = pb_sub.Varint();
+                    error_codes.push_back(static_cast<std::int32_t>(pb_raw));
                 }
             } else {
                 error_codes.push_back(static_cast<std::int32_t>(pb_field.varint));
@@ -3437,7 +3403,7 @@ inline void ListTransactionsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) 
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
         default: unknown_fields.insert(unknown_fields.end(), pb_field.raw.begin(), pb_field.raw.end()); break;
       }
     }
@@ -3460,16 +3426,16 @@ inline void TransactionListing::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             transactional_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             producer_id = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 26: {
             transaction_state = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -3493,12 +3459,12 @@ inline void ListTransactionsResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_)
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 2: {
+        case 18: {
             TransactionListing pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             transactions.push_back(pb_item);
@@ -3522,8 +3488,8 @@ inline void DescribeTransactionsRequest::UnmarshalDc(const grpcdc::Bytes& pb_dat
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             transactional_ids.push_back(std::string(pb_field.bytes.begin(), pb_field.bytes.end()));
             break;
         }
@@ -3555,28 +3521,28 @@ inline void DescribedTransaction::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             transactional_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             producer_id = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 32: {
             producer_epoch = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 5: {
+        case 42: {
             transaction_state = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 6: {
+        case 48: {
             last_update_timestamp_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
@@ -3598,8 +3564,8 @@ inline void DescribeTransactionsResponse::UnmarshalDc(const grpcdc::Bytes& pb_da
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             DescribedTransaction pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             transactions.push_back(pb_item);
@@ -3629,20 +3595,20 @@ inline void OpenShareGroupRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             group_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             topics.push_back(std::string(pb_field.bytes.begin(), pb_field.bytes.end()));
             break;
         }
-        case 3: {
+        case 26: {
             group_instance_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 4: {
+        case 32: {
             session_timeout_ms = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -3668,16 +3634,16 @@ inline void OpenShareGroupResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             session_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 26: {
             assignment.emplace();
             assignment->UnmarshalDc(pb_field.bytes);
             break;
@@ -3704,16 +3670,16 @@ inline void SharePollRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             session_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             max_records = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             max_wait_ms = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -3751,42 +3717,42 @@ inline void SharePollRecord::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             partition = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             offset = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 34: {
             key = pb_field.bytes;
             break;
         }
-        case 5: {
+        case 42: {
             value = pb_field.bytes;
             break;
         }
-        case 6: {
+        case 50: {
             Header pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             headers.push_back(pb_item);
             break;
         }
-        case 7: {
+        case 56: {
             timestamp_ms = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 8: {
+        case 64: {
             delivery_count = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 9: {
+        case 72: {
             null_key = pb_field.varint != 0;
             break;
         }
@@ -3810,14 +3776,14 @@ inline void SharePollResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             SharePollRecord pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             records.push_back(pb_item);
             break;
         }
-        case 2: {
+        case 16: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -3845,20 +3811,20 @@ inline void ShareAckEntry::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             topic = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             partition = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 24: {
             offset = static_cast<std::int64_t>(pb_field.varint);
             break;
         }
-        case 4: {
+        case 32: {
             ack_type = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -3882,12 +3848,12 @@ inline void ShareAckRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             session_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 18: {
             ShareAckEntry pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             entries.push_back(pb_item);
@@ -3911,8 +3877,8 @@ inline void ShareAckResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -3934,8 +3900,8 @@ inline void CloseShareGroupRequest::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             session_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
@@ -3957,8 +3923,8 @@ inline void CloseShareGroupResponse::UnmarshalDc(const grpcdc::Bytes& pb_data_) 
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 8: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
@@ -3990,28 +3956,28 @@ inline void ShareGroupMember::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             member_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             member_epoch = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 26: {
             client_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 4: {
+        case 34: {
             client_host = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 5: {
+        case 42: {
             subscribed_topics.push_back(std::string(pb_field.bytes.begin(), pb_field.bytes.end()));
             break;
         }
-        case 6: {
+        case 50: {
             TopicPartition pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             assignment.push_back(pb_item);
@@ -4045,28 +4011,28 @@ inline void ShareGroupDescription::UnmarshalDc(const grpcdc::Bytes& pb_data_) {
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             group_id = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 2: {
+        case 16: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 3: {
+        case 26: {
             state = std::string(pb_field.bytes.begin(), pb_field.bytes.end());
             break;
         }
-        case 4: {
+        case 32: {
             group_epoch = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 5: {
+        case 40: {
             assignment_epoch = static_cast<std::int32_t>(pb_field.varint);
             break;
         }
-        case 6: {
+        case 50: {
             ShareGroupMember pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             members.push_back(pb_item);
@@ -4090,8 +4056,8 @@ inline void DescribeShareGroupsRequest::UnmarshalDc(const grpcdc::Bytes& pb_data
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             group_ids.push_back(std::string(pb_field.bytes.begin(), pb_field.bytes.end()));
             break;
         }
@@ -4115,14 +4081,14 @@ inline void DescribeShareGroupsResponse::UnmarshalDc(const grpcdc::Bytes& pb_dat
     pb_kafka::Reader pb_r(pb_data_);
     pb_kafka::Field pb_field;
     while (pb_r.Next(pb_field)) {
-      switch (pb_field.number) {
-        case 1: {
+      switch ((static_cast<std::uint32_t>(pb_field.number) << 3) | pb_field.wire) {
+        case 10: {
             ShareGroupDescription pb_item;
             pb_item.UnmarshalDc(pb_field.bytes);
             groups.push_back(pb_item);
             break;
         }
-        case 2: {
+        case 16: {
             error_code = static_cast<std::int32_t>(pb_field.varint);
             break;
         }

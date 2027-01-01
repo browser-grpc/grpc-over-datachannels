@@ -73,10 +73,9 @@ func (s *funcSink) Send(payload []byte) error { return s.send(payload) }
 
 // InvokeMethod runs a MethodHandler against caller-supplied
 // message sources: recv yields request payloads (io.EOF at
-// half-close), send emits response payloads. This is the
-// seam generated non-gRPC servers (e.g. Connect mux
-// servers) dispatch through, reusing the exact handler
-// table a grpc-dc Server serves.
+// half-close), send emits response payloads. This helper
+// calls a single handler directly. To apply registered
+// server policy, use ServeTransport or ServeConnectMuxServer.
 func InvokeMethod(ctx context.Context, handler MethodHandler, recv func() ([]byte, error), send func([]byte) error) error {
 	in := newStreamInput()
 	go func() {
@@ -155,9 +154,7 @@ func (s *Server) UnregisterService(name string) {
 }
 
 // MethodsSnapshot returns a copy of the registered
-// method table (path -> Method). Generated non-gRPC
-// servers (Connect mux) dispatch from this snapshot —
-// the same handler table this Server serves.
+// method table (path -> Method) at the time of the call.
 func (s *Server) MethodsSnapshot() map[string]Method {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

@@ -4,155 +4,11 @@
 
 namespace MessagesPb;
 
-function pbFieldEquals(mixed $a, mixed $b): bool
-{
-    if ($a === $b) return true;
-    if (is_object($a)) return is_object($b) && $a->equals($b);
-    if (!is_array($a) || !is_array($b) || count($a) !== count($b)) return false;
-    foreach ($a as $key => $value) {
-        if (!array_key_exists($key, $b) || !pbFieldEquals($value, $b[$key])) return false;
-    }
-    return true;
-}
-
-function pbVarintBytes(int $value): string
-{
-    $out = "";
-    $v = $value;
-    while (true) {
-        $b = $v & 0x7f;
-        $v = ($v >> 7) & 0x01ffffffffffffff;
-        if ($v === 0) {
-            return $out . chr($b);
-        }
-        $out .= chr($b | 0x80);
-    }
-}
-
-final class Writer
-{
-    private string $out = "";
-
-    public function varint(int $value): void
-    {
-        $this->out .= pbVarintBytes($value);
-    }
-
-    public function tag(int $field, int $wire): void
-    {
-        $this->varint(($field << 3) | $wire);
-    }
-
-    public function bytesField(int $field, string $payload): void
-    {
-        $this->tag($field, 2);
-        $this->varint(strlen($payload));
-        $this->out .= $payload;
-    }
-
-    public function stringField(int $field, string $value): void
-    {
-        if ($value === "") {
-            return;
-        }
-        $this->bytesField($field, $value);
-    }
-
-    public function fixed(string $fmt, $value): void
-    {
-        $this->out .= pack($fmt, $value);
-    }
-
-    public function raw(string $payload): void
-    {
-        $this->out .= $payload;
-    }
-
-    public function toBytes(): string
-    {
-        return $this->out;
-    }
-}
-
-final class Reader
-{
-    private string $buf;
-    private int $pos = 0;
-
-    public function __construct(string $buf)
-    {
-        $this->buf = $buf;
-    }
-
-    public function done(): bool
-    {
-        return $this->pos >= strlen($this->buf);
-    }
-
-    public function varint(): int
-    {
-        $result = 0;
-        $shift = 0;
-        while (true) {
-            if ($this->pos >= strlen($this->buf)) {
-                throw new \InvalidArgumentException("truncated varint");
-            }
-            $b = ord($this->buf[$this->pos]);
-            $this->pos++;
-            if ($shift < 63) {
-                $result |= ($b & 0x7f) << $shift;
-            } elseif (($b & 1) !== 0) {
-                $result |= PHP_INT_MIN;
-            }
-            if (($b & 0x80) === 0) {
-                return $result;
-            }
-            $shift += 7;
-            if ($shift >= 70) {
-                throw new \InvalidArgumentException("varint too long");
-            }
-        }
-    }
-
-    public function take(int $n): string
-    {
-        if ($this->pos + $n > strlen($this->buf)) {
-            throw new \InvalidArgumentException("truncated field");
-        }
-        $value = substr($this->buf, $this->pos, $n);
-        $this->pos += $n;
-        return $value;
-    }
-
-    /** [number, wire, varint_value, bytes_value, fixed_value] or null. */
-    public function field(): ?array
-    {
-        if ($this->done()) {
-            return null;
-        }
-        $start = $this->pos;
-        $tag = $this->varint();
-        $num = $tag >> 3;
-        $wire = $tag & 7;
-        switch ($wire) {
-            case 0:
-                $v = $this->varint();
-                return [$num, $wire, $v, "", "", substr($this->buf, $start, $this->pos - $start)];
-            case 2:
-                $n = $this->varint();
-                $b = $this->take($n);
-                return [$num, $wire, 0, $b, "", substr($this->buf, $start, $this->pos - $start)];
-            case 1:
-                $b = $this->take(8);
-                return [$num, $wire, 0, "", $b, substr($this->buf, $start, $this->pos - $start)];
-            case 5:
-                $b = $this->take(4);
-                return [$num, $wire, 0, "", $b, substr($this->buf, $start, $this->pos - $start)];
-            default:
-                throw new \InvalidArgumentException("bad wire type");
-        }
-    }
-}
+if (!class_exists(\Grpcdc\Generated\Reader::class)) require_once __DIR__ . "/grpc_dc_support.php";
+class_alias(\Grpcdc\Generated\Writer::class, __NAMESPACE__ . '\\Writer');
+class_alias(\Grpcdc\Generated\Reader::class, __NAMESPACE__ . '\\Reader');
+function pbFieldEquals(mixed $a, mixed $b): bool { return \Grpcdc\Generated\pbFieldEquals($a, $b); }
+function pbVarintBytes(int $value): string { return \Grpcdc\Generated\pbVarintBytes($value); }
 
 final class PayloadType
 {
@@ -194,8 +50,8 @@ class BoolValue
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8:
                     $this->value = ($varintValue !== 0);
                     break;
                 default:
@@ -247,11 +103,11 @@ class Payload
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8:
                     $this->type = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 2:
+                case 18:
                     $this->body = $bytesValue;
                     break;
                 default:
@@ -302,11 +158,11 @@ class EchoStatus
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8:
                     $this->code = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 2:
+                case 18:
                     $this->message = $bytesValue;
                     break;
                 default:
@@ -418,42 +274,42 @@ class SimpleRequest
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8:
                     $this->responseType = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 2:
+                case 16:
                     $this->responseSize = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 3:
+                case 26:
                     $this->payload = new Payload();
                     $this->payload->unmarshalDc($bytesValue);
                     break;
-                case 4:
+                case 32:
                     $this->fillUsername = ($varintValue !== 0);
                     break;
-                case 5:
+                case 40:
                     $this->fillOauthScope = ($varintValue !== 0);
                     break;
-                case 6:
+                case 50:
                     $this->responseCompressed = new BoolValue();
                     $this->responseCompressed->unmarshalDc($bytesValue);
                     break;
-                case 7:
+                case 58:
                     $this->responseStatus = new EchoStatus();
                     $this->responseStatus->unmarshalDc($bytesValue);
                     break;
-                case 8:
+                case 66:
                     $this->expectCompressed = new BoolValue();
                     $this->expectCompressed->unmarshalDc($bytesValue);
                     break;
-                case 9:
+                case 72:
                     $this->fillServerId = ($varintValue !== 0);
                     break;
-                case 10:
+                case 80:
                     $this->fillGrpclbRouteType = ($varintValue !== 0);
                     break;
-                case 11:
+                case 90:
                     $this->orcaPerQueryReport = new TestOrcaReport();
                     $this->orcaPerQueryReport->unmarshalDc($bytesValue);
                     break;
@@ -532,24 +388,24 @@ class SimpleResponse
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->payload = new Payload();
                     $this->payload->unmarshalDc($bytesValue);
                     break;
-                case 2:
+                case 18:
                     $this->username = $bytesValue;
                     break;
-                case 3:
+                case 26:
                     $this->oauthScope = $bytesValue;
                     break;
-                case 4:
+                case 34:
                     $this->serverId = $bytesValue;
                     break;
-                case 5:
+                case 40:
                     $this->grpclbRouteType = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 6:
+                case 50:
                     $this->hostname = $bytesValue;
                     break;
                 default:
@@ -605,12 +461,12 @@ class StreamingInputCallRequest
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->payload = new Payload();
                     $this->payload->unmarshalDc($bytesValue);
                     break;
-                case 2:
+                case 18:
                     $this->expectCompressed = new BoolValue();
                     $this->expectCompressed->unmarshalDc($bytesValue);
                     break;
@@ -658,8 +514,8 @@ class StreamingInputCallResponse
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8:
                     $this->aggregatedPayloadSize = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
                 default:
@@ -718,14 +574,14 @@ class ResponseParameters
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8:
                     $this->size = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 2:
+                case 16:
                     $this->intervalUs = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 3:
+                case 26:
                     $this->compressed = new BoolValue();
                     $this->compressed->unmarshalDc($bytesValue);
                     break;
@@ -798,24 +654,24 @@ class StreamingOutputCallRequest
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8:
                     $this->responseType = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 2:
+                case 18:
                     $item = new ResponseParameters();
                     $item->unmarshalDc($bytesValue);
                     $this->responseParameters[] = $item;
                     break;
-                case 3:
+                case 26:
                     $this->payload = new Payload();
                     $this->payload->unmarshalDc($bytesValue);
                     break;
-                case 7:
+                case 58:
                     $this->responseStatus = new EchoStatus();
                     $this->responseStatus->unmarshalDc($bytesValue);
                     break;
-                case 8:
+                case 66:
                     $this->orcaOobReport = new TestOrcaReport();
                     $this->orcaOobReport->unmarshalDc($bytesValue);
                     break;
@@ -865,8 +721,8 @@ class StreamingOutputCallResponse
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->payload = new Payload();
                     $this->payload->unmarshalDc($bytesValue);
                     break;
@@ -913,8 +769,8 @@ class ReconnectParams
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8:
                     $this->maxReconnectBackoffMs = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
                 default:
@@ -970,11 +826,11 @@ class ReconnectInfo
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8:
                     $this->passed = ($varintValue !== 0);
                     break;
-                case 2:
+                case 16: case 18:
                     if ($wire === 2) {
                         $sub = new Reader($bytesValue);
                         while (!$sub->done()) {
@@ -1036,11 +892,11 @@ class LoadBalancerStatsRequest
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8:
                     $this->numRpcs = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 2:
+                case 16:
                     $this->timeoutSec = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
                 default:
@@ -1099,15 +955,15 @@ class LoadBalancerStatsResponse
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     [$kk, $vv] = decodeLoadBalancerStatsResponse_RpcsByPeerEntry($bytesValue);
                     $this->rpcsByPeer[$kk] = $vv;
                     break;
-                case 2:
+                case 16:
                     $this->numFailures = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 3:
+                case 26:
                     [$kk, $vv] = decodeLoadBalancerStatsResponse_RpcsByMethodEntry($bytesValue);
                     $this->rpcsByMethod[$kk] = $vv;
                     break;
@@ -1155,8 +1011,8 @@ class LoadBalancerStatsResponse_RpcsByPeer
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     [$kk, $vv] = decodeLoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry($bytesValue);
                     $this->rpcsByPeer[$kk] = $vv;
                     break;
@@ -1207,11 +1063,11 @@ class LoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->key = $bytesValue;
                     break;
-                case 2:
+                case 16:
                     $this->value = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
                 default:
@@ -1262,11 +1118,11 @@ class LoadBalancerStatsResponse_RpcsByPeerEntry
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->key = $bytesValue;
                     break;
-                case 2:
+                case 16:
                     $this->value = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
                 default:
@@ -1316,11 +1172,11 @@ class LoadBalancerStatsResponse_RpcsByMethodEntry
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->key = $bytesValue;
                     break;
-                case 2:
+                case 18:
                     $this->value = new LoadBalancerStatsResponse_RpcsByPeer();
                     $this->value->unmarshalDc($bytesValue);
                     break;
@@ -1360,7 +1216,7 @@ class LoadBalancerAccumulatedStatsRequest
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
+            switch ($num << 3 | $wire) {
                 default:
                     $this->unknownFields .= $rawValue;
                     break;
@@ -1420,20 +1276,20 @@ class LoadBalancerAccumulatedStatsResponse
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     [$kk, $vv] = decodeLoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry($bytesValue);
                     $this->numRpcsStartedByMethod[$kk] = $vv;
                     break;
-                case 2:
+                case 18:
                     [$kk, $vv] = decodeLoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry($bytesValue);
                     $this->numRpcsSucceededByMethod[$kk] = $vv;
                     break;
-                case 3:
+                case 26:
                     [$kk, $vv] = decodeLoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry($bytesValue);
                     $this->numRpcsFailedByMethod[$kk] = $vv;
                     break;
-                case 4:
+                case 34:
                     [$kk, $vv] = decodeLoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry($bytesValue);
                     $this->statsPerMethod[$kk] = $vv;
                     break;
@@ -1487,11 +1343,11 @@ class LoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->key = $bytesValue;
                     break;
-                case 2:
+                case 16:
                     $this->value = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
                 default:
@@ -1542,11 +1398,11 @@ class LoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntry
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->key = $bytesValue;
                     break;
-                case 2:
+                case 16:
                     $this->value = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
                 default:
@@ -1597,11 +1453,11 @@ class LoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->key = $bytesValue;
                     break;
-                case 2:
+                case 16:
                     $this->value = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
                 default:
@@ -1654,11 +1510,11 @@ class LoadBalancerAccumulatedStatsResponse_MethodStats
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8:
                     $this->rpcsStarted = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 2:
+                case 18:
                     [$kk, $vv] = decodeLoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry($bytesValue);
                     $this->result[$kk] = $vv;
                     break;
@@ -1713,11 +1569,11 @@ class LoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8:
                     $this->key = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 2:
+                case 16:
                     $this->value = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
                 default:
@@ -1767,11 +1623,11 @@ class LoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->key = $bytesValue;
                     break;
-                case 2:
+                case 18:
                     $this->value = new LoadBalancerAccumulatedStatsResponse_MethodStats();
                     $this->value->unmarshalDc($bytesValue);
                     break;
@@ -1835,8 +1691,8 @@ class ClientConfigureRequest
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8: case 10:
                     if ($wire === 2) {
                         $sub = new Reader($bytesValue);
                         while (!$sub->done()) {
@@ -1847,12 +1703,12 @@ class ClientConfigureRequest
                         $this->types[] = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     }
                     break;
-                case 2:
+                case 18:
                     $item = new ClientConfigureRequest_Metadata();
                     $item->unmarshalDc($bytesValue);
                     $this->metadata[] = $item;
                     break;
-                case 3:
+                case 24:
                     $this->timeoutSec = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
                 default:
@@ -1908,14 +1764,14 @@ class ClientConfigureRequest_Metadata
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 8:
                     $this->type = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 2:
+                case 18:
                     $this->key = $bytesValue;
                     break;
-                case 3:
+                case 26:
                     $this->value = $bytesValue;
                     break;
                 default:
@@ -1955,7 +1811,7 @@ class ClientConfigureResponse
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
+            switch ($num << 3 | $wire) {
                 default:
                     $this->unknownFields .= $rawValue;
                     break;
@@ -2017,18 +1873,18 @@ class TestOrcaReport
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 9:
                     $this->cpuUtilization = unpack("e", $fixedValue)[1];
                     break;
-                case 2:
+                case 17:
                     $this->memoryUtilization = unpack("e", $fixedValue)[1];
                     break;
-                case 3:
+                case 26:
                     [$kk, $vv] = decodeTestOrcaReport_RequestCostEntry($bytesValue);
                     $this->requestCost[$kk] = $vv;
                     break;
-                case 4:
+                case 34:
                     [$kk, $vv] = decodeTestOrcaReport_UtilizationEntry($bytesValue);
                     $this->utilization[$kk] = $vv;
                     break;
@@ -2082,11 +1938,11 @@ class TestOrcaReport_RequestCostEntry
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->key = $bytesValue;
                     break;
-                case 2:
+                case 17:
                     $this->value = unpack("e", $fixedValue)[1];
                     break;
                 default:
@@ -2137,11 +1993,11 @@ class TestOrcaReport_UtilizationEntry
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->key = $bytesValue;
                     break;
-                case 2:
+                case 17:
                     $this->value = unpack("e", $fixedValue)[1];
                     break;
                 default:
@@ -2178,9 +2034,9 @@ function decodeLoadBalancerStatsResponse_RpcsByPeerEntry(string $data): array
     $r = new Reader($data);
     while (($item = $r->field()) !== null) {
         [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-        if ($num === 1) {
+        if (($num << 3 | $wire) === 10) {
             $key = $bytesValue;
-        } elseif ($num === 2) {
+        } elseif (($num << 3 | $wire) === 16) {
             $value = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
         }
     }
@@ -2204,9 +2060,9 @@ function decodeLoadBalancerStatsResponse_RpcsByMethodEntry(string $data): array
     $r = new Reader($data);
     while (($item = $r->field()) !== null) {
         [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-        if ($num === 1) {
+        if (($num << 3 | $wire) === 10) {
             $key = $bytesValue;
-        } elseif ($num === 2) {
+        } elseif (($num << 3 | $wire) === 18) {
             $value = new LoadBalancerStatsResponse_RpcsByPeer();
             $value->unmarshalDc($bytesValue);
         }
@@ -2232,9 +2088,9 @@ function decodeLoadBalancerStatsResponse_RpcsByPeer_RpcsByPeerEntry(string $data
     $r = new Reader($data);
     while (($item = $r->field()) !== null) {
         [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-        if ($num === 1) {
+        if (($num << 3 | $wire) === 10) {
             $key = $bytesValue;
-        } elseif ($num === 2) {
+        } elseif (($num << 3 | $wire) === 16) {
             $value = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
         }
     }
@@ -2259,9 +2115,9 @@ function decodeLoadBalancerAccumulatedStatsResponse_NumRpcsStartedByMethodEntry(
     $r = new Reader($data);
     while (($item = $r->field()) !== null) {
         [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-        if ($num === 1) {
+        if (($num << 3 | $wire) === 10) {
             $key = $bytesValue;
-        } elseif ($num === 2) {
+        } elseif (($num << 3 | $wire) === 16) {
             $value = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
         }
     }
@@ -2286,9 +2142,9 @@ function decodeLoadBalancerAccumulatedStatsResponse_NumRpcsSucceededByMethodEntr
     $r = new Reader($data);
     while (($item = $r->field()) !== null) {
         [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-        if ($num === 1) {
+        if (($num << 3 | $wire) === 10) {
             $key = $bytesValue;
-        } elseif ($num === 2) {
+        } elseif (($num << 3 | $wire) === 16) {
             $value = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
         }
     }
@@ -2313,9 +2169,9 @@ function decodeLoadBalancerAccumulatedStatsResponse_NumRpcsFailedByMethodEntry(s
     $r = new Reader($data);
     while (($item = $r->field()) !== null) {
         [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-        if ($num === 1) {
+        if (($num << 3 | $wire) === 10) {
             $key = $bytesValue;
-        } elseif ($num === 2) {
+        } elseif (($num << 3 | $wire) === 16) {
             $value = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
         }
     }
@@ -2339,9 +2195,9 @@ function decodeLoadBalancerAccumulatedStatsResponse_StatsPerMethodEntry(string $
     $r = new Reader($data);
     while (($item = $r->field()) !== null) {
         [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-        if ($num === 1) {
+        if (($num << 3 | $wire) === 10) {
             $key = $bytesValue;
-        } elseif ($num === 2) {
+        } elseif (($num << 3 | $wire) === 18) {
             $value = new LoadBalancerAccumulatedStatsResponse_MethodStats();
             $value->unmarshalDc($bytesValue);
         }
@@ -2370,9 +2226,9 @@ function decodeLoadBalancerAccumulatedStatsResponse_MethodStats_ResultEntry(stri
     $r = new Reader($data);
     while (($item = $r->field()) !== null) {
         [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-        if ($num === 1) {
+        if (($num << 3 | $wire) === 8) {
             $key = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
-        } elseif ($num === 2) {
+        } elseif (($num << 3 | $wire) === 16) {
             $value = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
         }
     }
@@ -2397,9 +2253,9 @@ function decodeTestOrcaReport_RequestCostEntry(string $data): array
     $r = new Reader($data);
     while (($item = $r->field()) !== null) {
         [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-        if ($num === 1) {
+        if (($num << 3 | $wire) === 10) {
             $key = $bytesValue;
-        } elseif ($num === 2) {
+        } elseif (($num << 3 | $wire) === 17) {
             $value = unpack("e", $fixedValue)[1];
         }
     }
@@ -2424,9 +2280,9 @@ function decodeTestOrcaReport_UtilizationEntry(string $data): array
     $r = new Reader($data);
     while (($item = $r->field()) !== null) {
         [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-        if ($num === 1) {
+        if (($num << 3 | $wire) === 10) {
             $key = $bytesValue;
-        } elseif ($num === 2) {
+        } elseif (($num << 3 | $wire) === 17) {
             $value = unpack("e", $fixedValue)[1];
         }
     }

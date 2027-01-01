@@ -14,6 +14,10 @@ import java.io.OutputStream;
  * Mirrors go/examples/stdio.go.
  */
 public final class StdioTransport implements Transport {
+    static {
+        if ("1".equals(System.getenv("GRPC_DC_RUST_CORE"))) grpcdc.RustControl.install();
+    }
+
     private final OutputStream writer;
     private final InputStream reader;
     private final Object lock = new Object();

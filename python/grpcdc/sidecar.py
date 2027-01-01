@@ -18,6 +18,7 @@ client half of that bridge -- stdlib only.
 import socket
 import struct
 
+from .codec import HEADER_LEN, MAX_DATA_PAYLOAD
 from .endpoint import Transport
 
 
@@ -41,6 +42,8 @@ class SidecarTransport(Transport):
         if self._closed:
             raise EOFError("transport closed")
         payload = bytes(data)
+        if len(payload) > MAX_DATA_PAYLOAD + HEADER_LEN:
+            raise EOFError("IPC frame too large")
         self._sock.sendall(struct.pack(">I", len(payload)) + payload)
 
     def _fill(self, need):
@@ -53,6 +56,9 @@ class SidecarTransport(Transport):
     def recv(self):
         self._fill(4)
         (length,) = struct.unpack(">I", bytes(self._buf[:4]))
+        if length > MAX_DATA_PAYLOAD + HEADER_LEN:
+            self.close()
+            raise EOFError("IPC frame too large")
         del self._buf[:4]
         self._fill(length)
         payload = bytes(self._buf[:length])
@@ -60,7 +66,14 @@ class SidecarTransport(Transport):
         return payload
 
     def close(self):
+        if self._closed:
+            return
         self._closed = True
+        try:
+            # close() alone does not wake recv() on another thread.
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         try:
             self._sock.close()
         except OSError:

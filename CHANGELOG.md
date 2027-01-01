@@ -3,7 +3,197 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
-## v0.59.0 — 2026-12-28
+## v0.60.0 — release candidate
+
+**Upgrading.** If you use the optional DCS1 struct encoding with repeated
+`fixed32`, `sfixed32` or `float` fields, regenerate and upgrade both
+endpoints together. Earlier layouts could overwrite the element count.
+Use standard protobuf during a rolling upgrade. Its wire format is
+unchanged. See the [migration note](SPEC.md#struct-codec-opt-in).
+
+**Optional payload codec.** Select `codec=dcs1` to generate a checked
+binding for the shared Rust and Wasm adapters. Native stdio, browser
+channels, gRPC HTTP/2 and Connect HTTP and WebSocket edges can select
+DCS1 independently. Choose protobuf on any hop facing a standard peer.
+The new schema-qualified marker is incompatible with the legacy
+`struct-v1` switch. The [encoding guide](DCS1.md) walks through Echo,
+mixed-codec gateways, migrations and measurement.
+
+**Parallel unary calls.** The [scatter and gather examples](examples/scatter/README.md)
+show how to query multiple targets with one deadline and a concurrency
+limit. The shared Rust planner supports partitions, quorum, reductions,
+ORCA load reports and first success. Only enable retries and hedging for
+idempotent calls. Rust and JavaScript include typed unary drivers. The
+other generated bindings expose the planner so applications can start
+and cancel calls with their existing clients.
+
+**Concurrent C services.** Compile both the runtime and application with
+`-DGRPCDC_CONCURRENT` and link `dc-connect-ffi` to handle overlapping
+calls on a gRPC or Connect channel. The C interop server now runs both
+official Go ORCA load reporting cases. Standalone C99 keeps its
+single-handler default.
+
+**C client streaming.** Regenerate C stubs and rebuild with the matching
+C runtime. Client-streaming calls now wait for the final status and reject
+a missing or duplicate response. Previously they could return success
+after the first DATA frame and cancel a stream before its trailers arrived.
+
+Rust callers of the four raw `structdc_ffi` functions must now use
+`unsafe` and follow their buffer ownership requirements. Generated bindings,
+C symbols and safe Rust codec calls keep the same signatures. The same
+`unsafe` requirement applies to raw pointer operations in `dc-connect-ffi`.
+The C calling convention is unchanged.
+
+**Browser clients and servers.** Generated JavaScript projects and the
+playground can use a Rust/Wasm backend for grpc-dc and Connect calls.
+JavaScript remains the default. The SDK includes TypeScript declarations
+for the optional transports. Browser downloads share generated codecs
+and load the Rust backend on demand.
+
+**Browser connections.** Regenerate the client, signaling host and browser
+server together to enable the readiness check for grpc-dc and Connect.
+Browser and Node clients send a one-byte probe to the browser server and
+wait for its response before starting the first RPC. A stalled setup can
+retry once. Older browser servers use a one-way readiness marker. If two
+channels open and both markers go missing, the client can make one final
+offer. All attempts share the original deadline. No RPC is replayed.
+Native servers keep the one-way handshake.
+
+Linux direct invitations now work on private LANs where the default route
+omits the source address. The listener checks the route to the selected
+gateway. Router mapping remains opt-in.
+
+In the downloadable browser examples the server creates the DataChannel.
+It sends the readiness byte once its service is attached. The client starts
+its first RPC after it receives that byte and confirms its own channel is
+open. This applies to all 16 server languages and both protocols.
+
+**Streaming and deadlines.** Calls release pending work on cancellation,
+disconnect and timeout. Bounded queues limit outstanding data. The HTTP/2
+clients share reset status mappings checked against grpc-go. The Rust
+parser accepts a 16 MiB gRPC message spanning multiple HTTP/2 frames and
+limits compressed and decoded header blocks. On Rust stdio and Unix sockets,
+cancelling a response mid-write no longer strands subsequent RPCs. The
+next send finishes the partial frame before writing its own prefix.
+Go stdio clients can call `CloseWrite` before exit to finish a reset
+already being written by a deadline watcher. The Go Echo client now
+does this, and the interop examples use the same bounded frame codec
+as the generated Go runtime. C, Lua, Go and Rust IPC endpoints drain
+a complete oversized DATA frame of up to 64 MiB including its header,
+then reset only that call. Raw IPC readers still reject an oversized
+length immediately.
+
+**Connect streams.** A server can reject a request as soon as it receives
+the method name. The shared Rust, FFI and Wasm multiplexer now lets the
+client finish its request once even when its reader has already received
+the final status. Duplicate half-closes and late responses remain errors.
+Generated servers now release completed call queues and wake idle handlers
+on reset and disconnect. Go's `ServeConnectMuxServer` uses the same live
+method registry, interceptors, authentication, deadlines, tracing and
+monitoring as `Server.ServeTransport`. A malformed request resets just its
+own call. If you build Go with `-tags dc_connect`, rebuild and deploy the
+matching `libdc_connect` from `crates/dc-connect-ffi` with the Go binary.
+
+**Large WebRTC messages.** Fixed a case where a final chunk arriving early
+could deliver a truncated message. Use a reliable ordered channel for
+[chunking](SPEC-WEBRTC.md#optional-binary-message-chunking). In Go, call
+`DefaultChannelParams("rpc")`. On unordered or partially reliable channels,
+native endpoints now keep one SCTP message per send and the browser
+chunking wrapper rejects the channel. The peer's message limit still
+applies on unframed channels.
+
+**IPC shutdown.** When a reset cancels the last response partway through
+a write, the Rust endpoint finishes the started record before returning.
+This also applies through DCS1 and Connect wrappers. A blocked IPC writer
+gets one second to finish. Custom Tokio runtimes need the time driver
+enabled for that case. Direct users of `StreamDc::close_send` retain
+control over their own timeout.
+
+**Transport writes.** Rust IPC, the optional C vectored writer and Linux
+WebRTC send paths can send message segments together. Existing transports
+can still send one contiguous frame. SCTP now rejects duplicate unordered
+fragments before delivery and keeps pending output when an FFI caller
+needs a larger buffer.
+
+**HTTP/2 transports.** The optional [grpc-dc-h2 adapter](proxy/tcp-sidecar/README.md)
+runs generated clients and servers in all 16 native languages over host
+TCP or userspace TCP with smoltcp. Host TCP remains the default. Both
+paths support cleartext HTTP/2 and TLS. The Rust proxy sends `:scheme` as
+`https` over TLS and requires ALPN `h2`. Swift and Zig clients on Linux
+can load the shared Rust TLS library with `GRPC_DC_HTTP2_LIB`.
+Enable the sidecar's `ipv6` Cargo feature for dual-stack virtual networks.
+IPv4 remains the default. The ingress adapter reports the underlying
+transport status if a server disconnects.
+
+Small HTTP/2 writes no longer wait on Nagle's algorithm in the generated
+native transports. The smoltcp driver wakes when the application has
+data and can wait for UDP or TUN input on Unix. A
+[Linux timing example](proxy/tcp-sidecar/README.md#measure-a-small-rpc-on-linux)
+reports elapsed time, process CPU use and idle activity for all three links.
+
+**Virtual networks and tracing.** Run all four RPC modes over virtual
+Ethernet, drop TCP segments and reuse a connection after cancellation.
+Enable `--monitor` on the Rust proxy to inspect sampled calls and measured
+SCTP, TCP and HTTP/2 counters on loopback. Each counter describes the
+connection, so simultaneous calls can contribute to the same sample.
+
+**Interoperability.** The [wire tests](oracle/interop/WIRE.md) check
+compressed message bytes and per-call ORCA trailers. They run the original
+Dart service alongside a separate service that enables gzip and ORCA.
+An additional Java service exercises compressed streaming responses.
+
+**JavaScript.** Typed calls avoid capturing an error stack for successful
+responses. Raw stream readers and failed calls keep their status objects.
+The gRPC and Connect frame codecs share allocation-free length readers
+and writers.
+
+**Native TLS.** The HTTP/2 and Kafka clients honor a rustls provider
+installed by the application. Without one they retain the existing
+`ring` fallback. It does not offer post-quantum key exchange.
+Both the registry crate and the downloadable Rust SDK include the TLS
+module. Enabling `prost` also makes the matching protobuf library
+available as `grpc_dc::prost`.
+
+**Kafka transactions.** Broker coordinators write transaction markers
+after `EndTxn`. The deprecated Rust `Broker::write_txn_markers` method now
+does nothing. Committed reads respect transaction boundaries, including
+during Streams recovery. Rust code constructing a `FetchOutcome` must
+supply its new `next_offset` field. Use `limit(n)` before consuming part
+of a batch so the next fetch resumes at the first unread record.
+[Share groups](KAFKA.md) require broker support for KIP-932.
+
+**Shared bindings.** All 16 language generators support `shared_pb=true`.
+Keep the emitted helper files with the messages when packaging several
+schemas. Some SDKs also offer `shared_pb=runtime` to reuse the installed
+codec. Rust applications can request `impl_message=true` for generated
+`Message` implementations. Leave this option off for types with a manual
+implementation. Standalone generation remains the default.
+
+**Optional Rust core.** The [linked SDKs](examples/session/README.md)
+share frame headers, metadata and status handling, protobuf field scanning
+and writing, DCS1 conversion and session operations across native and
+browser runtimes. Use matching generated bindings and Rust libraries.
+Opting into shared helper files alone does not enable native linking.
+The browser generator can retry a slow plugin startup on the next request.
+
+**Overlapping calls.** The optional Lua session schedules handlers in one
+VM. With timed reads, an ORCA load-report stream can stay open while
+other calls run. The Lua interop server exercises both official Go ORCA
+cases. Swift streaming reads now run outside the cooperative executor.
+Python checks the deadline again after waking. Swift struct RPCs return
+`INVALID_ARGUMENT` for malformed input. Legacy nonthrowing Swift struct
+helpers are for trusted data only.
+
+**C++20 coroutines.** `Offload` and `SyncWait` now accept results that
+can be move-constructed but cannot be assigned. Value and void tasks
+share their ownership, scheduling and exception handling.
+
+**Generator and packaging.** The Racket plugins share target definitions
+and ship only the emitters they use. The release checks build and run the
+16 downloadable starters and bind each staged repository to the same
+source revision and file contents.
+
+## v0.59.0 — 2026-12-28 (published to GitHub/npm/PyPI/GHCR/NuGet/Maven Central/GitHub Maven/pub.dev/crates.io/RubyGems/LuaRocks/JSR/Packagist)
 
 **Browser projects.** Try [four two-peer examples](https://browser-grpc.github.io/grpc-over-datachannels/#starters) for a turn-based game, chat, file transfer and shared notes. Each ZIP includes the schema, generated JavaScript bindings and a local server. Use one page or two tabs in the same browser. The file example accepts up to 1 MiB. Shared notes detect conflicting revisions and preserve the local draft for manual reconciliation.
 

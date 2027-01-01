@@ -39,6 +39,7 @@ class Http2Transport private constructor(
         const val H2_PING = 0x6
         const val H2_WINDOW_UPDATE = 0x8
         const val H2_CONTINUATION = 0x9
+        private val RESET_CODES = intArrayOf(13, 13, 13, 8, 13, 13, 13, 14, 1, 13, 13, 8, 7, 13)
         const val FLAG_END_STREAM = 0x1
         const val FLAG_END_HEADERS = 0x4
         const val FLAG_ACK = 0x1
@@ -358,6 +359,7 @@ class Http2Transport private constructor(
         } else {
             sock = Socket(host, port)
         }
+        sock.tcpNoDelay = true
         socket = sock
         inp = DataInputStream(sock.getInputStream())
         out = sock.getOutputStream()
@@ -493,9 +495,11 @@ class Http2Transport private constructor(
                     writeFrame(H2_PING, FLAG_ACK, 0, payload)
                 }
             }
-            H2_RST_STREAM -> emit(
-                Wire.FRAME_RST.toLong(), streamId,
-                "{\"code\":8,\"message\":\"rst stream\"}".toByteArray(StandardCharsets.UTF_8))
+            H2_RST_STREAM -> {
+                val reset = if (payload.size == 4) java.nio.ByteBuffer.wrap(payload).int else -1
+                val code = RESET_CODES.getOrNull(reset) ?: Wire.CODE_UNKNOWN
+                queue.offer(Codec.statusFrame(Wire.FRAME_RST, streamId, StatusException(code, "rst stream")))
+            }
             H2_HEADERS, H2_CONTINUATION -> {
                 val block = headerBlocks.getOrPut(streamId) { ByteArrayOutputStream() }
                 block.write(payload, 0, payload.size)
@@ -592,6 +596,9 @@ class Http2Transport private constructor(
         buf.write(data, off, data.size - off)
     }
 
+    // Keep named arguments source-compatible on both the concrete client
+    // (message) and Transport (data). TestHttp2Oracle exercises both forms.
+    @Suppress("PARAMETER_NAME_CHANGED_ON_OVERRIDE")
     override fun send(message: ByteArray) {
         if (message.size < 9) throw IOException("short frame")
         val type = message[0].toInt() and 0xff

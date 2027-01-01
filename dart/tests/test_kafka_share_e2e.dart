@@ -4,17 +4,14 @@
 //
 // Env-gated: set KAFKA_E2E_PROXY_ADDR=host:port of a running
 // kafka_proxy (see scripts/kafka-e2e.sh / `make test-kafka`).
-// Brokers that cannot run share state skip: Redpanda refuses
-// the open, and a combined-mode SASL fixture cannot
-// initialize the share persister (the reference share
-// consumer stalls identically there); delivery failures
-// WITH an assignment still fail.
+// An independent broker API probe selects the negative case.
 
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import '../grpcdc/channel.dart';
+import '../grpcdc/status.dart';
 import '../grpcdc/kafka_grpc_dc.dart';
 import '../grpcdc/kafka_messages.dart';
 import '../grpcdc/sidecar_transport.dart';
@@ -66,27 +63,19 @@ Future<void> testKafkaShareE2E() async {
   check(created.results.map((r) => r.errorCode).toList().toString() == '[0]',
       'create topic: ${created.results.map((r) => r.errorCode).toList()}');
   try {
+    final missing = Platform.environment['KAFKA_E2E_SHARE_ERROR'] ?? '';
     OpenShareGroupResponse opened;
     try {
       opened = await client
           .openShareGroup(OpenShareGroupRequest(group)..topics = [topic]);
-    } catch (e) {
-      print('TestKafkaShareE2E SKIP (share open raised: $e)');
+    } on StatusException catch (e) {
+      if (missing.isEmpty || e.code != 12 || e.message != missing) rethrow;
+      print('TestKafkaShareE2E OK (unsupported KIP-932: $missing)');
       return;
     }
-    if (opened.errorCode != 0) {
-      print('TestKafkaShareE2E SKIP (broker refused share group, '
-          'error ${opened.errorCode})');
-      return;
-    }
+    check(missing.isEmpty && opened.errorCode == 0, 'unexpected share group result: $opened');
     final session = opened.sessionId;
     check(session.isNotEmpty, 'empty share session');
-    // Assignment settles asynchronously (bounded in the
-    // service); it may still be empty here. Delivery below
-    // proves it arrived.
-    final assignmentEmpty =
-        opened.assignment == null || opened.assignment!.partitions.isEmpty;
-
     // A share partition's start offset is taken at its first
     // fetch; initialize it before producing.
     final init = await client.sharePoll(SharePollRequest(session, 10, 500));
@@ -96,11 +85,6 @@ Future<void> testKafkaShareE2E() async {
     await produceOne('s1');
     await produceOne('s2');
     final first = await poll(session, 2);
-    if (first.isEmpty && assignmentEmpty) {
-      print('TestKafkaShareE2E SKIP '
-          '(share assignment never delivered on this broker)');
-      return;
-    }
     check(first.length == 2, 'share delivery timed out: $first');
     check(first.map((r) => utf8.decode(r.value)).toList().toString() ==
         '[s1, s2]', 'first values');

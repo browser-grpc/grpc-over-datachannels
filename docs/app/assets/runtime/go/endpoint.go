@@ -58,10 +58,12 @@ func (in *streamInput) deliver(ev streamEvent) {
 func (in *streamInput) stop(err *StatusError) {
 	in.once.Do(func() {
 		in.err = err
-		close(in.stopped)
 		if in.cancel != nil {
 			in.cancel()
 		}
+		// A handler waking from RecvRaw must see its cancelled context
+		// before it can return and attempt to send a final status.
+		close(in.stopped)
 	})
 }
 
@@ -112,7 +114,7 @@ func (s *responseSink) sendHeaders(metadata map[string]string) error {
 	if s.ep.stream(s.id) == nil {
 		return NewStatus(CodeCancelled, "call cancelled")
 	}
-	frame, err := headersFrame(s.id, nil, metadata)
+	frame, err := HeadersFrame(s.id, nil, metadata)
 	if err != nil {
 		return err
 	}
@@ -132,7 +134,7 @@ func (s *responseSink) sendTrailers(status *StatusError) error {
 		clone.Trailers = merged
 		status = &clone
 	}
-	frame, err := statusFrame(FrameTrailers, s.id, status)
+	frame, err := StatusFrame(FrameTrailers, s.id, status)
 	if err != nil {
 		return err
 	}
@@ -210,7 +212,7 @@ func (ep *Endpoint) resetStream(id uint32, status *StatusError) {
 		return
 	}
 	in.(*streamInput).stop(status)
-	if frame, err := statusFrame(FrameRst, id, status); err == nil {
+	if frame, err := StatusFrame(FrameRst, id, status); err == nil {
 		_ = ep.SendFrame(frame)
 	}
 }
@@ -242,10 +244,29 @@ func (ep *Endpoint) failAll() {
 	})
 }
 
+func (ep *Endpoint) onDiscardedData(id uint32, size int) error {
+	select {
+	case <-ep.done:
+		return io.ErrClosedPipe
+	default:
+	}
+	if ep.monitor != nil {
+		ep.monitor.Bytes(0, size)
+	}
+	ep.resetStream(id, dataLimitError())
+	return nil
+}
+
 func (ep *Endpoint) readLoop() {
 	if ep.monitor != nil {
 		ep.monitor.Peer(1)
 		defer ep.monitor.Peer(-1)
+	}
+	// Only an RPC reader can reset a rejected stream. Keep calling Recv
+	// through the original transport so wrappers still observe EOF.
+	if ipc, ok := ep.transport.(interface{ setIPCDiscardHandler(func(uint32, int) error) }); ok {
+		ipc.setIPCDiscardHandler(ep.onDiscardedData)
+		defer ipc.setIPCDiscardHandler(nil)
 	}
 	for {
 		data, err := ep.transport.Recv()
@@ -289,7 +310,7 @@ func (ep *Endpoint) onBytes(data []byte) {
 
 func (ep *Endpoint) onTerminal(streamID uint32, payload []byte, kind eventKind) {
 	if in := ep.stream(streamID); in != nil {
-		status := parseStatus(payload)
+		status := ParseStatus(payload)
 		if in.cancel != nil {
 			// An inbound handler may be waiting on its context, not Recv.
 			in.stop(status)
@@ -309,9 +330,9 @@ func (ep *Endpoint) pushEvent(streamID uint32, ev streamEvent) {
 }
 
 func (ep *Endpoint) onHeaders(streamID uint32, payload []byte) {
-	headers, err := parseHeaders(payload)
+	headers, err := ParseHeaders(payload)
 	if err != nil {
-		frame, ferr := statusFrame(FrameRst, streamID, Status(err))
+		frame, ferr := StatusFrame(FrameRst, streamID, Status(err))
 		if ferr == nil {
 			_ = ep.SendFrame(frame)
 		}
@@ -325,13 +346,13 @@ func (ep *Endpoint) onHeaders(streamID uint32, payload []byte) {
 		return
 	}
 	if ep.stream(streamID) != nil {
-		frame, _ := statusFrame(FrameRst, streamID,
+		frame, _ := StatusFrame(FrameRst, streamID,
 			NewStatus(CodeInternal, "HEADERS for stream already in use"))
 		_ = ep.SendFrame(frame)
 		return
 	}
 	if ep.dispatcher == nil {
-		frame, _ := statusFrame(FrameTrailers, streamID,
+		frame, _ := StatusFrame(FrameTrailers, streamID,
 			NewStatus(CodeUnimplemented, "unknown method "+*headers.Path))
 		_ = ep.SendFrame(frame)
 		return

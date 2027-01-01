@@ -9,7 +9,11 @@ license = "Apache-2.0"
 name = "connect_gateway"
 path = "src/main.rs"
 
+[features]
+dcs1 = ["dep:grpc-dc"]
+
 [dependencies]
+grpc-dc = { path = "../../rust", optional = true }
 dc-connect = { path = "../../crates/dc-connect" }
 flate2 = "1"
 serde_json = "1"

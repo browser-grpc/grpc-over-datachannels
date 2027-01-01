@@ -48,16 +48,22 @@ func routes(data []byte) ([]connect.Spec, error) {
 	return specs, nil
 }
 
-type message []byte
+// Connect codecs can be called without transport context. Bind the path
+// and direction to the call's own message instead of ambient state.
+type message struct {
+	data    []byte
+	path    string
+	request bool
+}
 
-func (m message) MarshalDC() []byte              { return m }
-func (m *message) UnmarshalDC(data []byte) error { *m = data; return nil }
+func (m message) MarshalDC() []byte              { return m.data }
+func (m *message) UnmarshalDC(data []byte) error { m.data = data; return nil }
 
 type binaryCodec struct{}
 
 func (binaryCodec) Name() string { return "proto" }
 func (binaryCodec) MarshalWrite(_ context.Context, dst io.Writer, msg any) error {
-	_, err := dst.Write(*msg.(*message))
+	_, err := dst.Write(msg.(*message).data)
 	return err
 }
 func (binaryCodec) UnmarshalRead(_ context.Context, src io.Reader, msg any) error {
@@ -65,7 +71,7 @@ func (binaryCodec) UnmarshalRead(_ context.Context, src io.Reader, msg any) erro
 	if len(data) > maxMessage {
 		return connect.NewError(connect.CodeResourceExhausted, "message too large")
 	}
-	*msg.(*message) = data
+	msg.(*message).data = data
 	return err
 }
 
@@ -86,7 +92,7 @@ func options(ws bool, headers, origins []string) []connecthttp.Option {
 func applicationHeader(name string) bool {
 	k := strings.ToLower(name)
 	switch k {
-	case "host", "connection", "content-length", "content-type", "content-encoding", "accept-encoding", "user-agent", "upgrade", "transfer-encoding", "trailer", "te", "origin", "cookie", "set-cookie", "proxy-authorization", "dc-codec":
+	case "host", "connection", "content-length", "content-type", "content-encoding", "accept-encoding", "user-agent", "upgrade", "transfer-encoding", "trailer", "te", "origin", "cookie", "set-cookie", "proxy-authorization", "dc-codec", schemaHeader:
 		return false
 	}
 	return !strings.HasPrefix(k, ":") && !strings.HasPrefix(k, "connect-") && !strings.HasPrefix(k, "grpc-") && !strings.HasPrefix(k, "sec-")
@@ -126,6 +132,9 @@ func listener(specs []connect.Spec, channel *dc.Channel, opts ...connecthttp.Opt
 	return listenerWithMonitor(specs, channel, nil, opts...)
 }
 func listenerWithMonitor(specs []connect.Spec, channel *dc.Channel, mon *monitoring.Listener, opts ...connecthttp.Option) http.Handler {
+	return listenerWithCodec(specs, channel, mon, nil, opts...)
+}
+func listenerWithCodec(specs []connect.Spec, channel *dc.Channel, mon *monitoring.Listener, schema dc.DCS1Schema, opts ...connecthttp.Option) http.Handler {
 	srv := connect.NewServer(func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, s connect.Spec, stream connect.ServerStream) error {
 			if mon == nil {
@@ -144,6 +153,9 @@ func listenerWithMonitor(specs []connect.Spec, channel *dc.Channel, mon *monitor
 	for _, spec := range specs {
 		srv.Register(connect.Method{Spec: spec, Handler: func(ctx context.Context, s connect.Spec, stream connect.ServerStream) error {
 			info, _ := connect.CallInfoForServerContext(ctx)
+			if err := negotiateCodec(schema, s.Procedure, info); err != nil {
+				return err
+			}
 			call, err := channel.OpenStream(ctx, s.Procedure, toDC(info.RequestHeader()))
 			if err != nil {
 				return httpError(err)
@@ -151,7 +163,7 @@ func listenerWithMonitor(specs []connect.Spec, channel *dc.Channel, mon *monitor
 			defer func() { toHTTP(info.ResponseTrailer(), call.Trailer()) }()
 			send := func() error {
 				for {
-					var m message
+					m := message{path: s.Procedure, request: true}
 					err := stream.Receive(&m)
 					if errors.Is(err, io.EOF) {
 						break
@@ -182,7 +194,7 @@ func listenerWithMonitor(specs []connect.Spec, channel *dc.Channel, mon *monitor
 			}
 			first := true
 			for {
-				var m message
+				m := message{path: s.Procedure}
 				err := call.Recv(&m)
 				if first {
 					toHTTP(info.ResponseHeader(), call.Header())
@@ -213,6 +225,10 @@ func listenerWithMonitor(specs []connect.Spec, channel *dc.Channel, mon *monitor
 
 // Generated client or WebRTC peer -> standard Connect backend.
 func forward(specs []connect.Spec, transport connect.Transport) *dc.Server {
+	return forwardWithCodec(specs, transport, nil)
+}
+
+func forwardWithCodec(specs []connect.Spec, transport connect.Transport, schema dc.DCS1Schema) *dc.Server {
 	server := dc.NewServer()
 	client := connect.NewClient(transport)
 	var methods []dc.Method
@@ -221,6 +237,13 @@ func forward(specs []connect.Spec, transport connect.Transport) *dc.Server {
 			Handler: func(ctx context.Context, req *dc.RequestStream, sink dc.ServerSink) error {
 				ctx, info := connect.NewClientContext(ctx)
 				toHTTP(info.RequestHeader(), dc.MetadataFromContext(ctx))
+				if schema != nil {
+					id, e := schema.SchemaID(spec.Procedure)
+					if e != nil {
+						return e
+					}
+					info.RequestHeader().Set(schemaHeader, id)
+				}
 				if trace := dc.TraceContextFromContext(ctx); trace != nil {
 					info.RequestHeader().Set("traceparent", dc.FormatTraceparent(trace.TraceID, trace.SpanID, trace.Sampled))
 				}
@@ -233,15 +256,15 @@ func forward(specs []connect.Spec, transport connect.Transport) *dc.Server {
 					if e != nil {
 						return e
 					}
-					in := message(data)
+					in := message{data: data, path: spec.Procedure, request: true}
 					if spec.StreamType == connect.StreamTypeUnary {
-						var out message
+						out := message{path: spec.Procedure}
 						err = client.CallUnary(ctx, spec, &in, &out)
 						dc.SetHeader(ctx, toDC(info.ResponseHeader()))
 						if err != nil {
 							return nativeError(err)
 						}
-						return sink.Send(out)
+						return sendReply(schema, info, sink, &out)
 					}
 					stream, err = client.CallServerStream(ctx, spec, &in)
 				default:
@@ -261,7 +284,7 @@ func forward(specs []connect.Spec, transport connect.Transport) *dc.Server {
 							if e != nil {
 								return e
 							}
-							m := message(data)
+							m := message{data: data, path: spec.Procedure, request: true}
 							if e = stream.Send(&m); e != nil {
 								return e
 							}
@@ -279,19 +302,22 @@ func forward(specs []connect.Spec, transport connect.Transport) *dc.Server {
 				}
 				first := true
 				for {
-					var out message
+					out := message{path: spec.Procedure}
 					e := stream.Receive(&out)
 					if first {
 						dc.SetHeader(ctx, toDC(info.ResponseHeader()))
 						first = false
 					}
 					if errors.Is(e, io.EOF) {
+						if schema != nil {
+							return nativeErrorIfMismatch(schema, spec.Procedure, info.ResponseHeader())
+						}
 						return nil
 					}
 					if e != nil {
 						return nativeError(e)
 					}
-					if e := sink.Send(out); e != nil {
+					if e := sendReply(schema, info, sink, &out); e != nil {
 						return e
 					}
 					if spec.StreamType == connect.StreamTypeClient {

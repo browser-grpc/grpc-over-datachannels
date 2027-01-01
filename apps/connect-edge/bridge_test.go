@@ -16,6 +16,9 @@ import (
 )
 
 func TestRoundTrip(t *testing.T) {
+	testRoundTrip(t, nil, nil)
+}
+func testRoundTrip(t *testing.T, dcCodec, httpCodec dc.DCS1Schema) {
 	raw, err := os.ReadFile(bindingPath())
 	if err != nil {
 		t.Fatal(err)
@@ -26,18 +29,41 @@ func TestRoundTrip(t *testing.T) {
 	}
 	for _, name := range []string{"h2", "websocket"} {
 		t.Run(name, func(t *testing.T) {
-			opts := options(name == "websocket", []string{"x-echo", "traceparent"}, nil)
-			a, b := dc.MemoryTransportPair()
+			opts := codecOptions(httpCodec, name == "websocket", []string{"x-echo", "traceparent", schemaHeader}, nil)
+			pair := func() (dc.Transport, dc.Transport) {
+				a, b := dc.MemoryTransportPair()
+				a, err := wrapCodec(dcCodec, a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err = wrapCodec(dcCodec, b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return a, b
+			}
+			a, b := pair()
 			srv := dc.NewServer()
 			echo.RegisterEchoServer(srv, echo.EchoService{})
 			defer srv.ServeTransport(b).Close()
 			upstream := dc.NewChannel(a)
 			defer upstream.Endpoint().Close()
 			var upgrades, h2 atomic.Int32
-			edge := listener(specs, upstream, opts...)
+			edge := listenerWithCodec(specs, upstream, nil, httpCodec, opts...)
 			httpSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Upgrade") == "websocket" {
 					upgrades.Add(1)
+					if httpCodec != nil && r.Header.Get("Sec-Websocket-Protocol") != "connectrpc.1+dcs1" {
+						t.Error("missing DCS1 subprotocol")
+					}
+				} else if httpCodec != nil {
+					expected := "application/connect+dcs1"
+					if r.URL.Path == "/echo.Echo/Unary" {
+						expected = "application/dcs1"
+					}
+					if r.Header.Get("Content-Type") != expected || len(r.Header.Get(schemaHeader)) != 64 {
+						t.Error("wrong DCS1 headers", r.URL.Path, r.Header.Get("Content-Type"))
+					}
 				}
 				if r.ProtoMajor == 2 {
 					h2.Add(1)
@@ -47,8 +73,8 @@ func TestRoundTrip(t *testing.T) {
 			httpSrv.EnableHTTP2 = name == "h2"
 			httpSrv.StartTLS()
 			defer httpSrv.Close()
-			clientEdge := forward(specs, connecthttp.NewTransport(httpSrv.Client(), httpSrv.URL, opts...))
-			c, d := dc.MemoryTransportPair()
+			clientEdge := forwardWithCodec(specs, connecthttp.NewTransport(httpSrv.Client(), httpSrv.URL, opts...), httpCodec)
+			c, d := pair()
 			defer clientEdge.ServeTransport(c).Close()
 			ch := dc.NewChannel(d)
 			defer ch.Endpoint().Close()

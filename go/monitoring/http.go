@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -129,6 +130,20 @@ func (l *Listener) handler(o Options) http.Handler {
 }
 
 func metrics(w io.Writer, s Snapshot) {
+	// Gauges for the most recently sampled link. Connections can change
+	// between reads. Neither trace IDs nor arbitrary keys become labels.
+	for _, leg := range linkFields {
+		for _, field := range leg.fields {
+			if n, ok := s.Link[leg.name][field]; ok {
+				name := "grpc_dc_link_" + leg.name + "_" + strings.TrimPrefix(field, leg.name+"_")
+				if field == "handshake_rtt_ms" {
+					fmt.Fprintf(w, "grpc_dc_link_tcp_handshake_rtt_seconds %g\n", float64(n)/1000)
+				} else {
+					fmt.Fprintf(w, "%s %d\n", name, n)
+				}
+			}
+		}
+	}
 	fmt.Fprintf(w, "grpc_dc_peers %d\ngrpc_dc_sent_bytes_total %d\ngrpc_dc_received_bytes_total %d\n", s.Peers, s.Sent, s.Received)
 	for _, v := range s.Methods {
 		for _, x := range []struct {

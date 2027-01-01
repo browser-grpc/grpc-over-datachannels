@@ -31,6 +31,12 @@ const Setup = struct {
 
 /// Struct-codec negotiation: struct<->struct roundtrip, mismatch rejected, plain still works.
 pub fn testStructCodec(alloc: std.mem.Allocator) void {
+    for ([_]bool{ false, true }) |use_struct| {
+        var bad: EchoRequest = .{};
+        if (grpcdc.codec.unmarshalForCodecChecked(use_struct, alloc, &.{0x0a, 2, 'x'}, &bad)) {
+            @panic("truncated request accepted");
+        } else |_| {}
+    }
     var env: Setup = undefined;
     env.init(alloc, true, true);
     var client = examples.echo_grpc_dc.EchoClient.init(&env.channel);

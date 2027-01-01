@@ -15,8 +15,6 @@
 #[path = "../../../rust/gen/kafka_pb.rs"]
 pub mod pb;
 
-mod pb_message_impl;
-
 pub mod client;
 pub mod codecs;
 pub mod crypto;

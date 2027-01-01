@@ -239,3 +239,11 @@ test("rendezvous bounds stalled SDP, cancels late work and cleans up peers", asy
     if (stage === "local" || stage === "answer") assert.ok(events.includes(stage));
   }
 });
+
+test("rendezvous claims honor signed timestamps and protobuf field boundaries", () => {
+  const claims = {exp:-1, iat:-2, scopes:["", "profile"]};
+  assert.deepEqual(decodeRendezvousClaims(encodeRendezvousClaims(claims)), claims);
+  assert.throws(() => decodeRendezvousClaims(Uint8Array.of(10, 4, 97)), /truncated field/);
+  assert.throws(() => decodeRendezvousClaims(Uint8Array.of(32, ...Array(9).fill(128), 2)),
+    /varint overflow/);
+});

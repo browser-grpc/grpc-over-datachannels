@@ -119,3 +119,40 @@ fn invalid_method_and_ambiguous_metadata_fail_closed() {
         assert!(adapter.to_connect(false, &frame).is_err());
     }
 }
+
+#[test]
+fn split_headers_match_full_data_translation_in_both_directions() {
+    use dc_connect::adapter::{
+        data_header, translate_data_header, FRAME_HEADER_BYTES, MAX_PAYLOAD,
+    };
+
+    let adapter = Adapter::new(BINDING).unwrap();
+    for size in [0, 7, 65_536] {
+        let dc = grpc(2, &vec![0x39; size]);
+        let mux = adapter.to_connect(true, &dc).unwrap();
+        assert_eq!(adapter.to_grpc(false, &mux).unwrap(), dc);
+        for (to_connect, from, to) in [(true, &dc, &mux), (false, &mux, &dc)] {
+            let source = &from[..FRAME_HEADER_BYTES];
+            let converted = translate_data_header(to_connect, source, size).unwrap();
+            assert_eq!(converted, to[..FRAME_HEADER_BYTES]);
+            assert_eq!(from[FRAME_HEADER_BYTES..], to[FRAME_HEADER_BYTES..]);
+            for n in 0..FRAME_HEADER_BYTES {
+                assert_eq!(translate_data_header(to_connect, &source[..n], size), None);
+            }
+            assert_eq!(translate_data_header(to_connect, source, size + 1), None);
+            let mut other = source.to_vec();
+            other[if to_connect { 0 } else { 4 }] = 1;
+            assert_eq!(translate_data_header(to_connect, &other, size), None);
+        }
+    }
+    for to_connect in [false, true] {
+        let mut head = data_header(!to_connect, 9, MAX_PAYLOAD).unwrap();
+        assert_eq!(
+            translate_data_header(to_connect, &head, MAX_PAYLOAD),
+            data_header(to_connect, 9, MAX_PAYLOAD)
+        );
+        let n = MAX_PAYLOAD + 1;
+        head[5..].copy_from_slice(&(n as u32).to_be_bytes());
+        assert_eq!(translate_data_header(to_connect, &head, n), None);
+    }
+}

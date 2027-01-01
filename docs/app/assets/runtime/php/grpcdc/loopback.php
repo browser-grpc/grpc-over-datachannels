@@ -9,12 +9,12 @@ require_once __DIR__ . "/endpoint.php";
 
 class MemoryTransport extends Transport
 {
-    /** @var string[] shared inbox (by reference via ArrayObject) */
-    private \ArrayObject $inbox;
-    private \ArrayObject $outbox;
+    // Keep accepting callers' existing shared ArrayObject queues.
+    private \SplQueue|\ArrayObject $inbox;
+    private \SplQueue|\ArrayObject $outbox;
     private bool $closedFlag = false;
 
-    public function __construct(\ArrayObject $inbox, \ArrayObject $outbox)
+    public function __construct(\SplQueue|\ArrayObject $inbox, \SplQueue|\ArrayObject $outbox)
     {
         $this->inbox = $inbox;
         $this->outbox = $outbox;
@@ -25,17 +25,19 @@ class MemoryTransport extends Transport
         if ($this->closedFlag) {
             throw new CallClosed("transport closed");
         }
-        $this->outbox->append($data);
+        $this->outbox[] = $data;
     }
 
     public function recvMessage(): ?string
     {
         if ($this->inbox->count() > 0) {
-            $item = $this->inbox[0];
-            $this->inbox->offsetUnset(0);
-            // Reindex so count/offset stay consistent.
-            $rest = $this->inbox->getArrayCopy();
-            $this->inbox->exchangeArray(array_values($rest));
+            if ($this->inbox instanceof \SplQueue) {
+                $item = $this->inbox->dequeue();
+            } else {
+                $key = $this->inbox->getIterator()->key();
+                $item = $this->inbox[$key];
+                $this->inbox->offsetUnset($key);
+            }
             if ($item === null) {
                 $this->gone = true;
                 throw new CallClosed("transport closed");
@@ -48,14 +50,14 @@ class MemoryTransport extends Transport
     public function close(): void
     {
         $this->closedFlag = true;
-        $this->inbox->append(null);
+        $this->inbox[] = null;
     }
 }
 
 /** Two connected in-memory transports. */
 function memoryTransportPair(): array
 {
-    $aToB = new \ArrayObject([]);
-    $bToA = new \ArrayObject([]);
+    $aToB = new \SplQueue();
+    $bToA = new \SplQueue();
     return [new MemoryTransport($bToA, $aToB), new MemoryTransport($aToB, $bToA)];
 }

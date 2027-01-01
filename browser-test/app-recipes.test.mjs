@@ -4,6 +4,7 @@ import {mkdtemp,rm,readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {promisify} from "node:util";
+import {browserTargets} from "./runtime-targets.generated.mjs";
 import {launchBrowser,startStaticServer} from "./harness.mjs";
 
 const run=promisify(execFile);
@@ -22,6 +23,7 @@ try {
   for (const id of [...ids,"native"]) {
     await page.selectOption("#kit-project",id);
     if (id==="browser" && await page.isDisabled("#kit-download")) {
+      if (process.env.REQUIRE_BROWSER_KIT) assert.fail("Missing browser kit");
       console.log("Browser examples unavailable in this build");
       continue;
     }
@@ -45,10 +47,20 @@ try {
       await page.selectOption("#kit-protocol","connect");
     }
     if (id==="mesh") await run(process.execPath,["--input-type=module","-e",'import "./examples/mesh/main.mjs"'],{cwd});
-    if (id==="events") await node(cwd,"js/examples/eventbus_demo.js");
+    if (id==="events") {
+      const {stdout} = await node(cwd,"js/examples/eventbus_demo.js");
+      assert.match(stdout,/subscriber got: #1 order-1, #3 order-2/);
+      assert.match(stdout,/"published":3,"subscribers":0,"dropped":0/);
+    }
     if (id==="tracing") for (const file of ["multiservice","otlp"]) await node(cwd,"examples/tracing/"+file+".mjs");
-    if (id==="browser") for (const file of ["wasm/python/echo.py","browser-test/echo_go_server.wasm",
-      "browser-test/worker-echo.html","browser-test/java_gen/echo.js"]) await readFile(join(cwd,file));
+    if (id==="browser") {
+      const files = new Set(["wasm/python/echo.py","browser-test/echo_go_server.wasm",
+        "browser-test/worker-mailbox.mjs","browser-test/java_gen/echo.js",
+        "browser-test/worker-fixture.generated.mjs","browser-test/rtc-fixtures.generated.mjs"]);
+      for (const [, , client, , server] of browserTargets)
+        for (const name of [client,server]) files.add("browser-test/" + name.split("?")[0]);
+      for (const file of files) await readFile(join(cwd,file));
+    }
     console.log(id,"OK");
   }
 } finally {

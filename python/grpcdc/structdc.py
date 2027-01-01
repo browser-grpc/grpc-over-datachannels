@@ -51,8 +51,12 @@ def _fingerprint(full_name):
     return h
 
 
-def _slot_size(field):
+def _scalar_size(field):
     return 4 if field.type in _FIXED32 else 8
+
+
+def _slot_size(field):
+    return 8 if field.repeated else _scalar_size(field)
 
 
 def _s64(v):
@@ -301,7 +305,7 @@ def encode_struct(model, message, file_model):
             else:
                 for v in values:
                     _write_scalar(buf, vp, field, v)
-                    vp += _slot_size(field)
+                    vp += _scalar_size(field)
         elif field.type in (TYPE_STRING, TYPE_BYTES, TYPE_MESSAGE):
             if not _field_present(field, message, file_model):
                 continue
@@ -410,8 +414,8 @@ def decode_struct(model, data, file_model):
                     vend = max(vend, eo + el)
             else:
                 for j in range(n):
-                    message.add(field.number, _read_scalar(data, base + j * _slot_size(field), field))
-                vend = max(vend, base + n * _slot_size(field))
+                    message.add(field.number, _read_scalar(data, base + j * _scalar_size(field), field))
+                vend = max(vend, base + n * _scalar_size(field))
         elif field.type in (TYPE_STRING, TYPE_BYTES, TYPE_MESSAGE):
             base = _get_u32(data, off)
             length = _get_u32(data, off + 4)
@@ -653,6 +657,13 @@ _descriptor_cache = {}
 def transcode_struct(descriptor, type_name, data, encode):
     """Transcode protobuf <-> struct bytes for type_name under
     the FileDescriptorSet bytes `descriptor`."""
+    from .codec import _rust_control
+
+    transcode = getattr(_rust_control, "transcode", None)
+    if transcode:
+        result = transcode(descriptor, type_name, data, encode)
+        if result is not None:
+            return result
     key = id(descriptor)
     file_model = _descriptor_cache.get(key)
     if file_model is None:

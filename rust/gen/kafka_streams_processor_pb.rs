@@ -4,124 +4,9 @@
 // Cross-file message types resolve to crate::<base>_pb modules.
 #![allow(dead_code, clippy::all)]
 
-fn pb_append_varint(out: &mut Vec<u8>, value: u64) {
-    let mut v = value;
-    while v > 0x7f {
-        out.push(((v & 0x7f) as u8) | 0x80);
-        v >>= 7;
-    }
-    out.push(v as u8);
-}
+use ::grpc_dc::protobuf::*;
 
-fn pb_append_tag(out: &mut Vec<u8>, field: u32, wire: u32) {
-    pb_append_varint(out, ((field << 3) | wire) as u64);
-}
-
-fn pb_append_bytes_field(out: &mut Vec<u8>, field: u32, payload: &[u8]) {
-    pb_append_tag(out, field, 2);
-    pb_append_varint(out, payload.len() as u64);
-    out.extend_from_slice(payload);
-}
-
-fn pb_append_string_field(out: &mut Vec<u8>, field: u32, value: &str) {
-    if !value.is_empty() {
-        pb_append_bytes_field(out, field, value.as_bytes());
-    }
-}
-
-fn pb_append_fixed32(out: &mut Vec<u8>, value: u32) {
-    out.extend_from_slice(&value.to_le_bytes());
-}
-
-fn pb_append_fixed64(out: &mut Vec<u8>, value: u64) {
-    out.extend_from_slice(&value.to_le_bytes());
-}
-
-#[derive(Clone, Debug, Default)]
-struct PbField {
-    number: u32,
-    wire: u32,
-    varint_value: u64,
-    bytes_value: Vec<u8>,
-    fixed_value: u64,
-    raw_value: Vec<u8>,
-}
-
-struct PbReader<'a> {
-    buf: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> PbReader<'a> {
-    fn new(buf: &'a [u8]) -> Self {
-        PbReader { buf, pos: 0 }
-    }
-
-    fn done(&self) -> bool {
-        self.pos >= self.buf.len()
-    }
-
-    fn varint(&mut self) -> Result<u64, String> {
-        let mut result: u64 = 0;
-        let mut shift = 0;
-        loop {
-            if self.pos >= self.buf.len() {
-                return Err("truncated varint".to_string());
-            }
-            let b = self.buf[self.pos];
-            self.pos += 1;
-            result |= ((b & 0x7f) as u64) << shift;
-            if b & 0x80 == 0 {
-                return Ok(result);
-            }
-            shift += 7;
-            if shift >= 70 {
-                return Err("varint too long".to_string());
-            }
-        }
-    }
-
-    fn take(&mut self, n: usize) -> Result<Vec<u8>, String> {
-        if self.pos + n > self.buf.len() {
-            return Err("truncated field".to_string());
-        }
-        let v = self.buf[self.pos..self.pos + n].to_vec();
-        self.pos += n;
-        Ok(v)
-    }
-
-    fn next(&mut self) -> Result<Option<PbField>, String> {
-        if self.done() {
-            return Ok(None);
-        }
-        let start = self.pos;
-        let tag = self.varint()?;
-        let mut field = PbField {
-            number: (tag >> 3) as u32,
-            wire: (tag & 7) as u32,
-            ..Default::default()
-        };
-        match field.wire {
-            0 => field.varint_value = self.varint()?,
-            2 => {
-                let n = self.varint()? as usize;
-                field.bytes_value = self.take(n)?;
-            }
-            1 => {
-                field.bytes_value = self.take(8)?;
-                field.fixed_value = u64::from_le_bytes(field.bytes_value[..8].try_into().unwrap());
-            }
-            5 => {
-                field.bytes_value = self.take(4)?;
-                field.fixed_value = u32::from_le_bytes(field.bytes_value[..4].try_into().unwrap()) as u64;
-            }
-            _ => return Err("bad wire type".to_string()),
-        }
-        field.raw_value = self.buf[start..self.pos].to_vec();
-        Ok(Some(field))
-    }
-}
-
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProcessRecord {
     pub key: Vec<u8>,
@@ -148,7 +33,7 @@ impl ProcessRecord {
         let mut out = Vec::new();
         if !self.key.is_empty() { pb_append_bytes_field(&mut out, 1, &self.key); }
         if !self.value.is_empty() { pb_append_bytes_field(&mut out, 2, &self.value); }
-        if self.timestamp_ms != 0 { pb_append_tag(&mut out, 3, 0); pb_append_varint(&mut out, (self.timestamp_ms as u64)); }
+        if self.timestamp_ms != 0 { pb_append_tag(&mut out, 3, 0); pb_append_varint(&mut out, self.timestamp_ms as u64); }
         pb_append_string_field(&mut out, 4, &self.topology);
         out.extend_from_slice(&self.unknown_fields);
         out
@@ -158,21 +43,21 @@ impl ProcessRecord {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.key = field.bytes_value;
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.key = field.bytes_value.to_vec();
                 }
-                2 => {
-                    msg.value = field.bytes_value;
+                18 => {
+                    msg.value = field.bytes_value.to_vec();
                 }
-                3 => {
-                    msg.timestamp_ms = (field.varint_value as i64);
+                24 => {
+                    msg.timestamp_ms = field.varint_value as i64;
                 }
-                4 => {
-                    msg.topology = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                34 => {
+                    msg.topology = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -180,6 +65,9 @@ impl ProcessRecord {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(ProcessRecord);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutRecord {
     pub key: Vec<u8>,
@@ -210,15 +98,15 @@ impl OutRecord {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.key = field.bytes_value;
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.key = field.bytes_value.to_vec();
                 }
-                2 => {
-                    msg.value = field.bytes_value;
+                18 => {
+                    msg.value = field.bytes_value.to_vec();
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -226,6 +114,9 @@ impl OutRecord {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(OutRecord);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProcessResult {
     pub records: Vec<OutRecord>,
@@ -253,12 +144,12 @@ impl ProcessResult {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.records.push(OutRecord::decode(&field.bytes_value)?);
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.records.push(OutRecord::decode(field.bytes_value)?);
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -266,6 +157,9 @@ impl ProcessResult {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(ProcessResult);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct GetStateRequest {
     pub topology: String,
@@ -296,15 +190,15 @@ impl GetStateRequest {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.topology = String::from_utf8_lossy(&field.bytes_value).into_owned();
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.topology = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                2 => {
-                    msg.key = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                18 => {
+                    msg.key = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -312,6 +206,9 @@ impl GetStateRequest {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(GetStateRequest);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct GetStateResponse {
     pub found: bool,
@@ -332,8 +229,8 @@ impl Default for GetStateResponse {
 impl GetStateResponse {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        if self.found { pb_append_tag(&mut out, 1, 0); pb_append_varint(&mut out, (if self.found { 1u64 } else { 0u64 })); }
-        if self.value != 0 { pb_append_tag(&mut out, 2, 0); pb_append_varint(&mut out, (self.value as u64)); }
+        if self.found { pb_append_tag(&mut out, 1, 0); pb_append_varint(&mut out, if self.found { 1u64 } else { 0u64 }); }
+        if self.value != 0 { pb_append_tag(&mut out, 2, 0); pb_append_varint(&mut out, self.value as u64); }
         out.extend_from_slice(&self.unknown_fields);
         out
     }
@@ -342,15 +239,15 @@ impl GetStateResponse {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.found = (field.varint_value != 0);
+            match (field.number << 3) | field.wire {
+                8 => {
+                    msg.found = field.varint_value != 0;
                 }
-                2 => {
-                    msg.value = (field.varint_value as i64);
+                16 => {
+                    msg.value = field.varint_value as i64;
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -358,6 +255,9 @@ impl GetStateResponse {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(GetStateResponse);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PutStateRequest {
     pub topology: String,
@@ -382,7 +282,7 @@ impl PutStateRequest {
         let mut out = Vec::new();
         pb_append_string_field(&mut out, 1, &self.topology);
         pb_append_string_field(&mut out, 2, &self.key);
-        if self.value != 0 { pb_append_tag(&mut out, 3, 0); pb_append_varint(&mut out, (self.value as u64)); }
+        if self.value != 0 { pb_append_tag(&mut out, 3, 0); pb_append_varint(&mut out, self.value as u64); }
         out.extend_from_slice(&self.unknown_fields);
         out
     }
@@ -391,18 +291,18 @@ impl PutStateRequest {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.topology = String::from_utf8_lossy(&field.bytes_value).into_owned();
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.topology = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                2 => {
-                    msg.key = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                18 => {
+                    msg.key = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                3 => {
-                    msg.value = (field.varint_value as i64);
+                24 => {
+                    msg.value = field.varint_value as i64;
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -410,6 +310,9 @@ impl PutStateRequest {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(PutStateRequest);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PutStateResponse {
     pub unknown_fields: Vec<u8>,
@@ -434,13 +337,15 @@ impl PutStateResponse {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
+            match (field.number << 3) | field.wire {
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
         Ok(msg)
     }
 }
+
+::grpc_dc::impl_message_via_pb!(PutStateResponse);
 

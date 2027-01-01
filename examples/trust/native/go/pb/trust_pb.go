@@ -5,148 +5,27 @@
 package community
 
 import (
-	"encoding/binary"
-	"errors"
-	"math"
+	pbwire "github.com/browser-grpc/grpc-over-datachannels/go/protobuf"
 )
 
-func TrustPbBoolToUint64(b bool) uint64 {
-	if b {
-		return 1
-	}
-	return 0
-}
+type TrustPbReader = pbwire.Reader
+type TrustPbValue = pbwire.Value
 
-func TrustPbFixed32Bytes(v uint32) []byte {
-	var b [4]byte
-	binary.LittleEndian.PutUint32(b[:], v)
-	return b[:]
-}
-
-func TrustPbFixed64Bytes(v uint64) []byte {
-	var b [8]byte
-	binary.LittleEndian.PutUint64(b[:], v)
-	return b[:]
-}
-
-func TrustPbFloat32Bits(f float32) uint32 { return math.Float32bits(f) }
-
-func TrustPbFloat32FromBits(u uint32) float32 { return math.Float32frombits(u) }
-
-func TrustPbFloat64Bits(f float64) uint64 { return math.Float64bits(f) }
-
-func TrustPbFloat64FromBits(u uint64) float64 { return math.Float64frombits(u) }
-
-func TrustPbAppendVarint(out []byte, v uint64) []byte {
-	for v > 0x7f {
-		out = append(out, byte(v&0x7f)|0x80)
-		v >>= 7
-	}
-	return append(out, byte(v))
-}
-
-func TrustPbAppendTag(out []byte, field int, wire int) []byte {
-	return TrustPbAppendVarint(out, uint64(field<<3|wire))
-}
-
-func TrustPbAppendBytesField(out []byte, field int, payload []byte) []byte {
-	out = TrustPbAppendTag(out, field, 2)
-	out = TrustPbAppendVarint(out, uint64(len(payload)))
-	return append(out, payload...)
-}
-
-func TrustPbAppendStringField(out []byte, field int, value string) []byte {
-	if value == "" {
-		return out
-	}
-	return TrustPbAppendBytesField(out, field, []byte(value))
-}
-
-func TrustPbZz32(v int32) uint64 { return uint64(uint32((v << 1) ^ (v >> 31))) }
-
-func TrustPbZz64(v int64) uint64 { return uint64((v << 1) ^ (v >> 63)) }
-
-func TrustPbUnzz32(v uint64) int32 { return int32(uint32(v>>1) ^ uint32(-int32(v&1))) }
-
-func TrustPbUnzz64(v uint64) int64 { return int64(v>>1) ^ -int64(v&1) }
-
-type TrustPbReader struct {
-	buf []byte
-	pos int
-}
-
-func (r *TrustPbReader) varint() (uint64, error) {
-	var result uint64
-	var shift uint
-	for {
-		if r.pos >= len(r.buf) {
-			return 0, errors.New("truncated varint")
-		}
-		b := r.buf[r.pos]
-		r.pos++
-		if shift == 63 && b > 1 {
-			return 0, errors.New("varint overflow")
-		}
-		result |= uint64(b&0x7f) << shift
-		if b&0x80 == 0 {
-			return result, nil
-		}
-		shift += 7
-		if shift >= 64 {
-			return 0, errors.New("varint too long")
-		}
-	}
-}
-
-func (r *TrustPbReader) take(n int) ([]byte, error) {
-	if n < 0 || n > len(r.buf)-r.pos {
-		return nil, errors.New("truncated field")
-	}
-	v := r.buf[r.pos : r.pos+n]
-	r.pos += n
-	return v, nil
-}
-
-// field returns (number, value, done, error); value is uint64 for
-// varints and []byte for length-delimited/fixed fields.
-type TrustPbValue struct {
-	integer uint64
-	data []byte
-}
-
-func (r *TrustPbReader) field() (int, int, TrustPbValue, []byte, bool, error) {
-	var value TrustPbValue
-	if r.pos >= len(r.buf) {
-		return 0, 0, value, nil, true, nil
-	}
-	start := r.pos
-	tag, err := r.varint()
-	if err != nil {
-		return 0, 0, value, nil, false, err
-	}
-	num := int(tag >> 3)
-	wire := int(tag & 7)
-	switch wire {
-	case 0:
-		value.integer, err = r.varint()
-	case 2:
-		var n uint64
-		n, err = r.varint()
-		if err == nil {
-			if n > uint64(len(r.buf)-r.pos) {
-				return 0, 0, value, nil, false, errors.New("truncated field")
-			}
-			value.data, err = r.take(int(n))
-		}
-	case 1:
-		value.data, err = r.take(8)
-	case 5:
-		value.data, err = r.take(4)
-	default:
-		err = errors.New("bad wire type")
-	}
-	return num, wire, value, r.buf[start:r.pos], false, err
-}
+func TrustPbBoolToUint64(b bool) uint64 { return pbwire.BoolToUint64(b) }
+func TrustPbFixed32Bytes(v uint32) []byte { return pbwire.Fixed32Bytes(v) }
+func TrustPbFixed64Bytes(v uint64) []byte { return pbwire.Fixed64Bytes(v) }
+func TrustPbFloat32Bits(f float32) uint32 { return pbwire.Float32Bits(f) }
+func TrustPbFloat32FromBits(u uint32) float32 { return pbwire.Float32FromBits(u) }
+func TrustPbFloat64Bits(f float64) uint64 { return pbwire.Float64Bits(f) }
+func TrustPbFloat64FromBits(u uint64) float64 { return pbwire.Float64FromBits(u) }
+func TrustPbAppendVarint(out []byte, v uint64) []byte { return pbwire.AppendVarint(out, v) }
+func TrustPbAppendTag(out []byte, field int, wire int) []byte { return pbwire.AppendTag(out, field, wire) }
+func TrustPbAppendBytesField(out []byte, field int, payload []byte) []byte { return pbwire.AppendBytesField(out, field, payload) }
+func TrustPbAppendStringField(out []byte, field int, value string) []byte { return pbwire.AppendStringField(out, field, value) }
+func TrustPbZz32(v int32) uint64 { return pbwire.Zz32(v) }
+func TrustPbZz64(v int64) uint64 { return pbwire.Zz64(v) }
+func TrustPbUnzz32(v uint64) int32 { return pbwire.Unzz32(v) }
+func TrustPbUnzz64(v uint64) int64 { return pbwire.Unzz64(v) }
 
 type Empty struct {
 	UnknownFields []byte
@@ -166,16 +45,16 @@ func (m *Empty) MarshalDC() []byte {
 
 func (m *Empty) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &TrustPbReader{buf: data}
+	r := &TrustPbReader{Buf: data}
 	for {
-		num, _, _, raw, done, err := r.field()
+		num, wire, _, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
+		switch uint32(num)<<3 | uint32(wire) {
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -204,24 +83,20 @@ func (m *Action) MarshalDC() []byte {
 
 func (m *Action) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &TrustPbReader{buf: data}
+	r := &TrustPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Operation = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Argument = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Operation = string(value.Data)
+		case 18:
+			m.Argument = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -254,32 +129,26 @@ func (m *Confirmed) MarshalDC() []byte {
 
 func (m *Confirmed) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &TrustPbReader{buf: data}
+	r := &TrustPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				tmp1 := new(Action)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				m.Action = tmp1
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			tmp1 := new(Action)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Ceremony = string(b)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.Assertion = string(b)
-			}
+			m.Action = tmp1
+		case 18:
+			m.Ceremony = string(value.Data)
+		case 26:
+			m.Assertion = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -306,20 +175,18 @@ func (m *Result) MarshalDC() []byte {
 
 func (m *Result) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &TrustPbReader{buf: data}
+	r := &TrustPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Json = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Json = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -365,48 +232,32 @@ func (m *Roster) MarshalDC() []byte {
 
 func (m *Roster) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &TrustPbReader{buf: data}
+	r := &TrustPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Members = append(m.Members, string(b))
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Scope = string(b)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.Root = string(b)
-			}
-		case 4:
-			if b := value.data; wire != 0 {
-				m.Day = string(b)
-			}
-		case 5:
-			if b := value.data; wire != 0 {
-				m.Policy = string(b)
-			}
-		case 6:
-			if b := value.data; wire != 0 {
-				m.Checkpoint = string(b)
-			}
-		case 7:
-			if v := value.integer; wire == 0 {
-				m.Quota = uint32(v)
-			}
-		case 8:
-			if b := value.data; wire != 0 {
-				m.Witness = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Members = append(m.Members, string(value.Data))
+		case 18:
+			m.Scope = string(value.Data)
+		case 26:
+			m.Root = string(value.Data)
+		case 34:
+			m.Day = string(value.Data)
+		case 42:
+			m.Policy = string(value.Data)
+		case 50:
+			m.Checkpoint = string(value.Data)
+		case 56:
+			m.Quota = uint32(value.Integer)
+		case 66:
+			m.Witness = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -435,24 +286,20 @@ func (m *Submission) MarshalDC() []byte {
 
 func (m *Submission) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &TrustPbReader{buf: data}
+	r := &TrustPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Choice = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Proof = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Choice = string(value.Data)
+		case 18:
+			m.Proof = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -482,20 +329,18 @@ func (m *Receipt) MarshalDC() []byte {
 
 func (m *Receipt) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &TrustPbReader{buf: data}
+	r := &TrustPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.Accepted = v != 0
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.Accepted = value.Integer != 0
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -522,20 +367,18 @@ func (m *Comment) MarshalDC() []byte {
 
 func (m *Comment) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &TrustPbReader{buf: data}
+	r := &TrustPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Text = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Text = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -564,20 +407,18 @@ func (m *Comments) MarshalDC() []byte {
 
 func (m *Comments) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &TrustPbReader{buf: data}
+	r := &TrustPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Items = append(m.Items, string(b))
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Items = append(m.Items, string(value.Data))
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -606,24 +447,20 @@ func (m *RosterQuery) MarshalDC() []byte {
 
 func (m *RosterQuery) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &TrustPbReader{buf: data}
+	r := &TrustPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Path = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Nonce = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Path = string(value.Data)
+		case 18:
+			m.Nonce = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}

@@ -7,11 +7,11 @@ use crate::status::{code, code_from_string};
 use crate::wire_gen::frame_type as grpc;
 use crate::{EndStream, Envelope, HeadersPayload, Mux};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub const MAX_PAYLOAD: usize = 16 * 1024 * 1024;
-type Metadata = BTreeMap<String, String>;
+use crate::control_json::{self, Headers, Metadata};
+pub use crate::wire_gen::{FRAME_HEADER_BYTES, MAX_PAYLOAD};
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Deserialize)]
@@ -27,52 +27,13 @@ struct Method {
     kind: String,
 }
 
-#[derive(Deserialize)]
-struct Headers {
-    path: Option<String>,
-    #[serde(default)]
-    metadata: Metadata,
-}
-
-#[derive(Deserialize)]
-struct Status {
-    code: u8,
-    #[serde(default)]
-    message: String,
-    #[serde(default)]
-    metadata: Metadata,
-    #[serde(default)]
-    details: Vec<Value>,
-}
-
 /// Method shapes from the protoc plugin's .connect.json output.
 pub struct Adapter {
-    kinds: BTreeMap<String, &'static str>,
+    kinds: Option<BTreeMap<String, &'static str>>,
 }
 
 fn parse<T: serde::de::DeserializeOwned>(data: &[u8]) -> Result<T> {
     serde_json::from_slice(data).map_err(|e| e.to_string())
-}
-
-fn timeout_ms(value: &str) -> Result<u64> {
-    let (digits, unit) = value
-        .as_bytes()
-        .split_last()
-        .map(|(u, d)| (d, u))
-        .ok_or("empty timeout")?;
-    if digits.is_empty() || digits.len() > 8 || !digits.iter().all(u8::is_ascii_digit) {
-        return Err("invalid grpc-timeout".into());
-    }
-    let v = digits.iter().fold(0_u64, |n, b| n * 10 + (b - b'0') as u64);
-    match unit {
-        b'H' => Ok(v * 3600000),
-        b'M' => Ok(v * 60000),
-        b'S' => Ok(v * 1000),
-        b'm' => Ok(v),
-        b'u' => Ok(v.div_ceil(1000)),
-        b'n' => Ok(v.div_ceil(1000000)),
-        _ => Err("invalid grpc-timeout unit".into()),
-    }
 }
 
 fn grpc_timeout(value: &str) -> Result<String> {
@@ -82,11 +43,9 @@ fn grpc_timeout(value: &str) -> Result<String> {
     let ms = value
         .parse::<u64>()
         .map_err(|_| "invalid connect-timeout-ms")?;
-    Ok(if ms > 99999999 {
-        format!("{}S", ms.div_ceil(1000))
-    } else {
-        format!("{ms}m")
-    })
+    Ok(crate::control::encode_timeout(
+        std::time::Duration::from_millis(ms),
+    ))
 }
 
 fn check_metadata(name: &str) -> Result<()> {
@@ -116,21 +75,71 @@ fn metadata(pairs: Vec<(String, String)>) -> Result<Metadata> {
     Ok(md)
 }
 
-fn grpc_frame(ty: u8, id: u32, payload: &[u8]) -> Result<Vec<u8>> {
+/// Wire prefix for one borrowed, uncompressed DATA payload. The prefix and
+/// the advertised bytes must be delivered in a single transport message.
+pub fn data_header(connect: bool, id: u32, len: usize) -> Option<[u8; FRAME_HEADER_BYTES]> {
+    if len > MAX_PAYLOAD || id == 0 {
+        return None;
+    }
+    Some(if connect {
+        Mux::frame_header(id, 0, len as u32)
+    } else {
+        crate::wire_gen::frame_header(grpc::DATA, id, len as u32)
+    })
+}
+
+/// Return the replacement header for uncompressed DATA without touching
+/// its payload. For any other frame (including invalid input) use the full
+/// adapter, which validates control frames and reports stream errors.
+pub fn translate_data_header(
+    to_connect: bool,
+    header: &[u8],
+    payload_len: usize,
+) -> Option<[u8; FRAME_HEADER_BYTES]> {
+    let header = header.get(..FRAME_HEADER_BYTES)?;
+    if !valid_length(header, payload_len) {
+        return None;
+    }
+    let id = match to_connect {
+        true if header[0] == grpc::DATA => &header[1..5],
+        false if header[4] == 0 => &header[..4],
+        _ => return None,
+    };
+    data_header(
+        to_connect,
+        u32::from_be_bytes(id.try_into().ok()?),
+        payload_len,
+    )
+}
+
+pub(crate) fn valid_length(header: &[u8], len: usize) -> bool {
+    len <= MAX_PAYLOAD && header.get(5..FRAME_HEADER_BYTES) == Some(&(len as u32).to_be_bytes()[..])
+}
+
+pub(crate) fn grpc_frame(ty: u8, id: u32, payload: &[u8]) -> Result<Vec<u8>> {
     if payload.len() > MAX_PAYLOAD {
         return Err("oversized grpc-dc payload".into());
     }
-    let mut frame = Vec::with_capacity(payload.len() + 9);
-    frame.push(ty);
-    frame.extend_from_slice(&id.to_be_bytes());
-    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    let mut frame = Vec::with_capacity(payload.len() + FRAME_HEADER_BYTES);
+    let header = crate::frame::encode(ty.into(), id.into(), payload.len() as u64)
+        .map_err(|_| "invalid grpc-dc header")?;
+    frame.extend_from_slice(&header);
     frame.extend_from_slice(payload);
     Ok(frame)
 }
 
-fn payload(frame: &[u8]) -> Result<&[u8]> {
-    let data = frame.get(9..).ok_or("truncated frame")?;
-    if data.len() > MAX_PAYLOAD || frame[5..9] != (data.len() as u32).to_be_bytes() {
+pub(crate) fn grpc_parts(frame: &[u8]) -> Result<(u8, u32, &[u8])> {
+    let body = frame.get(FRAME_HEADER_BYTES..).ok_or("truncated frame")?;
+    if body.len() > MAX_PAYLOAD {
+        return Err("invalid payload length".into());
+    }
+    let h = crate::frame::split(frame, frame.len() as u64).map_err(|_| "invalid payload length")?;
+    Ok((h.kind, h.id, body))
+}
+
+pub(crate) fn payload(frame: &[u8]) -> Result<&[u8]> {
+    let data = frame.get(FRAME_HEADER_BYTES..).ok_or("truncated frame")?;
+    if !valid_length(frame, data.len()) {
         return Err("invalid payload length".into());
     }
     Ok(data)
@@ -153,11 +162,20 @@ impl Adapter {
                 return Err("duplicate method".into());
             }
         }
-        Ok(Self { kinds })
+        Ok(Self { kinds: Some(kinds) })
+    }
+
+    /// For inbound dispatch when an endpoint already owns the service table.
+    /// The endpoint must reject unknown paths and dispatch by its local schema.
+    /// This mode cannot originate calls. Bound clients still validate kinds.
+    pub fn for_server() -> Self {
+        Self { kinds: None }
     }
 
     fn kind(&self, path: &str) -> Result<&'static str> {
         self.kinds
+            .as_ref()
+            .ok_or("a client must provide a binding")?
             .get(path)
             .copied()
             .ok_or_else(|| format!("unbound method {path}"))
@@ -165,11 +183,11 @@ impl Adapter {
 
     /// Outbound from a generated endpoint. Set request=true for a client.
     pub fn to_connect(&self, request: bool, frame: &[u8]) -> Result<Vec<u8>> {
-        let bytes = payload(frame)?;
-        let id = u32::from_be_bytes(frame[1..5].try_into().unwrap());
-        let env = match frame[0] {
+        let (kind, id, bytes) = grpc_parts(frame)?;
+        let env = match kind {
             grpc::HEADERS => {
-                let Headers { path, mut metadata } = parse(bytes)?;
+                let Headers { path, mut metadata } =
+                    control_json::read_headers::<Metadata>(bytes).map_err(|e| e.to_string())?;
                 if path.is_some() != request {
                     return Err("wrong headers direction".into());
                 }
@@ -180,7 +198,7 @@ impl Adapter {
                 if let Some(ref path) = path {
                     metadata.insert("connect-kind".into(), self.kind(path)?.into());
                     if let Some(t) = timeout {
-                        let ms = timeout_ms(&t)?;
+                        let ms = crate::control::timeout_ms(&t).ok_or("invalid grpc-timeout")?;
                         if ms > 9999999999 {
                             return Err("timeout exceeds Connect range".into());
                         }
@@ -193,15 +211,13 @@ impl Adapter {
                 })
                 .map_err(|e| e.to_string())?
             }
-            grpc::DATA => Envelope::data(bytes.to_vec()),
+            grpc::DATA => return Ok(Mux::frame_bytes(id, 0, bytes)),
             grpc::HALF_CLOSE if request && bytes.is_empty() => {
                 Envelope::end_stream(&EndStream::ok(vec![])).map_err(|e| e.to_string())?
             }
             grpc::TRAILERS if !request => {
-                let status: Status = parse(bytes)?;
-                if status.code > 16 {
-                    return Err("invalid status".into());
-                }
+                let status =
+                    control_json::read_status::<Metadata>(bytes).map_err(|e| e.to_string())?;
                 for name in status.metadata.keys() {
                     check_metadata(name)?;
                 }
@@ -216,7 +232,8 @@ impl Adapter {
                 Envelope::end_stream(&end).map_err(|e| e.to_string())?
             }
             grpc::RST => {
-                let status: Status = parse(bytes)?;
+                let status =
+                    control_json::read_status::<Metadata>(bytes).map_err(|e| e.to_string())?;
                 Envelope::reset(status.code, &status.message)
             }
             _ => return Err("unexpected grpc-dc frame".into()),
@@ -225,6 +242,16 @@ impl Adapter {
             return Err("oversized Connect payload".into());
         }
         Ok(Mux::frame(id, &env))
+    }
+
+    /// Existing mux clients expect DATA first unless the handler sent
+    /// initial metadata. Suppress only the empty response headers.
+    pub fn server_reply(&self, frame: &[u8]) -> Result<Vec<u8>> {
+        let bytes = self.to_connect(false, frame)?;
+        if bytes[4] == FLAG_HEADERS && &bytes[FRAME_HEADER_BYTES..] == b"{}" {
+            return Ok(Vec::new());
+        }
+        Ok(bytes)
     }
 
     /// Inbound to a generated endpoint. Set request=true for a server.
@@ -253,15 +280,20 @@ impl Adapter {
                 if let Some(t) = timeout {
                     md.insert("grpc-timeout".into(), t);
                 }
-                let mut obj = json!({"metadata": md});
-                if let Some(path) = h.path {
-                    let expected = self.kind(&path)?;
-                    if kind.as_deref().is_some_and(|k| k != expected) {
-                        return Err("wrong RPC kind".into());
+                if let Some(ref path) = h.path {
+                    if self.kinds.is_some() {
+                        let expected = self.kind(path)?;
+                        if kind.as_deref().is_some_and(|k| k != expected) {
+                            return Err("wrong RPC kind".into());
+                        }
                     }
-                    obj["path"] = Value::String(path);
                 }
-                grpc_frame(grpc::HEADERS, id, obj.to_string().as_bytes())
+                let body = control_json::write_headers(&Headers {
+                    path: h.path,
+                    metadata: md,
+                })
+                .map_err(|e| e.to_string())?;
+                grpc_frame(grpc::HEADERS, id, &body)
             }
             0 => grpc_frame(grpc::DATA, id, bytes),
             FLAG_END_STREAM => {
@@ -272,16 +304,14 @@ impl Adapter {
                     }
                     return grpc_frame(grpc::HALF_CLOSE, id, &[]);
                 }
-                let mut status =
-                    json!({"code":0, "message":"", "metadata":metadata(end.metadata)?});
-                if let Some(err) = end.error {
-                    status["code"] = err.code.into();
-                    status["message"] = err.message.into();
-                    if !err.details.is_empty() {
-                        status["details"] = err.details.into();
-                    }
-                }
-                grpc_frame(grpc::TRAILERS, id, status.to_string().as_bytes())
+                let md = metadata(end.metadata)?;
+                let (code, message, details) = match &end.error {
+                    Some(e) => (e.code, e.message.as_str(), e.details.as_slice()),
+                    None => (code::OK, "", &[][..]),
+                };
+                let body = control_json::write_status(code, message, Some(&md), details)
+                    .map_err(|e| e.to_string())?;
+                grpc_frame(grpc::TRAILERS, id, &body)
             }
             FLAG_RESET => {
                 let reset: Value = parse(bytes)?;
@@ -290,11 +320,8 @@ impl Adapter {
                     .and_then(code_from_string)
                     .unwrap_or(code::CANCELED);
                 let msg = reset["message"].as_str().unwrap_or("");
-                grpc_frame(
-                    grpc::RST,
-                    id,
-                    json!({"code":code,"message":msg}).to_string().as_bytes(),
-                )
+                let body = control_json::status_payload(code, msg).ok_or("invalid reset")?;
+                grpc_frame(grpc::RST, id, &body)
             }
             _ => Err("unsupported Connect envelope flag".into()),
         }

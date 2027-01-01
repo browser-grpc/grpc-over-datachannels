@@ -8,6 +8,7 @@
 //
 // Conformance: test/sctp_wasm_vectors.test.js runs the
 // shared fixtures against this adapter.
+import { associationStats } from "./link_stats_gen.js";
 import init, { SctpAssoc } from "../../browser-test/dc_sctp_gen/dc_sctp_wasm.js";
 
 export const SCTP_PORT = 5000;
@@ -36,6 +37,10 @@ class WasmAssociation {
 
   static newServer(localPort = SCTP_PORT, peerPort = SCTP_PORT) {
     return new WasmAssociation(SctpAssoc.newServer(localPort, peerPort));
+  }
+
+  setChunkMessages(enabled) {
+    this.#inner.setChunkMessages(enabled);
   }
 
   get isEstablished() {
@@ -68,17 +73,7 @@ class WasmAssociation {
   }
 
   stats() {
-    const [packetsSent, packetsReceived, chunksSent, chunksReceived, retransmits, fastRetransmits, dupChunks] =
-      this.#inner.stats();
-    return {
-      packetsSent,
-      packetsReceived,
-      chunksSent,
-      chunksReceived,
-      retransmits,
-      fastRetransmits,
-      dupChunks,
-    };
+    return associationStats(this.#inner.stats());
   }
 
   closeStream(stream) {
@@ -93,6 +88,6 @@ class WasmAssociation {
 /// Instantiate the Wasm core and return the
 /// Association-compatible surface ({ Association, SCTP_PORT }).
 export async function loadSctpWasm(wasmBytes) {
-  await init(wasmBytes);
+  await init({ module_or_path: wasmBytes });
   return { Association: WasmAssociation, SCTP_PORT };
 }

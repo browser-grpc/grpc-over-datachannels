@@ -7,6 +7,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'endpoint.dart';
+import 'rust_control.dart';
 import 'server.dart';
 import 'status.dart';
 import 'transport.dart';
@@ -104,6 +105,12 @@ class ConnectMuxEvent {
 class _Lib {
   final DynamicLibrary d;
   _Lib(this.d);
+  late final scatterNew = d.lookupFunction<Pointer<Void> Function(),
+      Pointer<Void> Function()>('dc_scatter_new');
+  late final scatterFree = d.lookupFunction<_MuxFreeC, _MuxFreeD>('dc_scatter_free');
+  late final scatterStep = d.lookupFunction<
+      Pointer<Uint8> Function(Pointer<Void>, Pointer<Uint8>, IntPtr),
+      Pointer<Uint8> Function(Pointer<Void>, Pointer<Uint8>, int)>('dc_scatter_step');
   late final muxNew = d.lookupFunction<_MuxNewC, _MuxNewD>('dc_connect_mux_new');
   late final muxFree = d.lookupFunction<_MuxFreeC, _MuxFreeD>('dc_connect_mux_free');
   late final muxOpen = d.lookupFunction<_OpenC, _OpenD>('dc_connect_mux_open_stream');
@@ -142,6 +149,139 @@ _Lib _loadLib() {
   throw ConnectMuxException('libdc_connect not found (set GRPC_DC_CONNECT_LIB): $last');
 }
 
+/// Enable the shared Rust frame, protobuf, deadline and tracing codecs on this isolate.
+/// Importing the native adapter leaves the standalone implementation active.
+void useRustControl() {
+  final core = _RustControl(_loadLib().d);
+  core.bind();
+  setRpcControl(core);
+}
+
+class _RustControl extends RustControlBinding {
+  final DynamicLibrary lib;
+  _RustControl(this.lib);
+
+  late final _parts = lib.lookupFunction<
+      Int64 Function(Pointer<Uint8>, UintPtr, Pointer<Uint32>),
+      int Function(Pointer<Uint8>, int, Pointer<Uint32>)>('dc_control_timeout_parts');
+  late final _encode = lib.lookupFunction<
+      UintPtr Function(Uint64, Pointer<Uint8>, UintPtr),
+      int Function(int, Pointer<Uint8>, int)>('dc_control_timeout_encode');
+  late final _trace = lib.lookupFunction<
+      Int32 Function(Pointer<Uint8>, UintPtr),
+      int Function(Pointer<Uint8>, int)>('dc_control_traceparent');
+  late final _frameWrite = lib.lookupFunction<
+      Int64 Function(Uint64, Uint64, Uint64, Pointer<Uint8>, UintPtr),
+      int Function(int, int, int, Pointer<Uint8>, int)>('dc_control_frame_write');
+  late final _frameRead = lib.lookupFunction<
+      Int64 Function(Pointer<Uint8>, UintPtr, Uint64),
+      int Function(Pointer<Uint8>, int, int)>('dc_control_frame_read');
+  late final _controlJson = lib.lookupFunction<
+      Int64 Function(Int32, Pointer<Uint8>, UintPtr, Pointer<Uint8>, UintPtr),
+      int Function(int, Pointer<Uint8>, int, Pointer<Uint8>, int)>('dc_control_json');
+  late final _pbWrite = lib.lookupFunction<
+      UintPtr Function(Uint64, Pointer<Uint8>, UintPtr),
+      int Function(int, Pointer<Uint8>, int)>('dc_control_pb_write');
+  late final _pbScan = lib.lookupFunction<
+      Int64 Function(Pointer<Uint8>, UintPtr, UintPtr, Int32, Pointer<Uint8>, UintPtr),
+      int Function(Pointer<Uint8>, int, int, int, Pointer<Uint8>, int)>('dc_control_pb_scan');
+
+  void bind() {
+    // Resolve all symbols before switching the runtime.
+    _trace;
+    _parts;
+    _encode;
+    _frameRead;
+    _frameWrite;
+    _controlJson;
+    _pbWrite;
+    _pbScan;
+  }
+
+  T _withBytes<T>(int size, T Function(Pointer<Uint8>) body) {
+    final p = _allocBytes(size == 0 ? 1 : size);
+    if (p == nullptr) throw StateError('RPC control allocation failed');
+    try {
+      return body(p);
+    } finally {
+      _libcFree(p.cast<Void>());
+    }
+  }
+
+  @override
+  Uint8List controlJson(int op, List<int> data) => _withBytes(data.length, (input) {
+    input.asTypedList(data.length).setAll(0, data);
+    Uint8List run(int size) => _withBytes(size, (output) {
+      final n = _controlJson(op, input, data.length, output, size);
+      if (n < 0) throw const FormatException('invalid control payload');
+      if (n > size) return run(n);
+      return Uint8List.fromList(output.asTypedList(n));
+    });
+    return run(data.length < 4096 ? data.length + 64 : 4096);
+  });
+
+  @override
+  int writeVarint(int value, Uint8List output) => _withBytes(10, (p) {
+    final n = _pbWrite(value, p, 10);
+    if (n <= 0) throw StateError('invalid varint');
+    output.setRange(0, n, p.asTypedList(n));
+    return n;
+  });
+
+  @override
+  int scanField(Uint8List data, int pos, int wire, Uint8List output) => _withBytes(36, (p) {
+    if (pos < 0 || pos >= data.length) return -1;
+    final remaining = data.length - pos;
+    final n = remaining < 20 ? remaining : 20;
+    p.asTypedList(n).setRange(0, n, data, pos);
+    final result = Pointer<Uint8>.fromAddress(p.address + 20);
+    final used = _pbScan(p, n, remaining, wire, result, 16);
+    if (used > 0) output.setRange(0, 16, result.asTypedList(16));
+    return used;
+  });
+
+  @override
+  int readFrame(Uint8List packet, int headerSize) => _withBytes(headerSize, (p) {
+    p.asTypedList(headerSize).setRange(0, headerSize, packet);
+    return _frameRead(p, headerSize, packet.length);
+  });
+
+  @override
+  int writeFrame(int type, int streamId, int length, Uint8List header) =>
+      _withBytes(header.length, (p) {
+    final n = _frameWrite(type, streamId & 0xffffffff, length, p, header.length);
+    if (n == header.length) header.setAll(0, p.asTypedList(n));
+    return n;
+  });
+
+  @override
+  String encodeTimeout(int ms) => _withBytes(10, (p) {
+    final length = _encode(ms, p, 10);
+    return ascii.decode(p.asTypedList(length));
+  });
+
+  @override
+  Duration? parseTimeout(String text) {
+    final bytes = utf8.encode(text);
+    return _withBytes(bytes.length + 4, (p) {
+      final nanos = p.cast<Uint32>();
+      final input = p + 4;
+      input.asTypedList(bytes.length).setAll(0, bytes);
+      final sec = _parts(input, bytes.length, nanos);
+      return duration(sec, nanos.value);
+    });
+  }
+
+  @override
+  int traceSampled(String value) {
+    final bytes = utf8.encode(value);
+    return _withBytes(bytes.length, (p) {
+      p.asTypedList(bytes.length).setAll(0, bytes);
+      return _trace(p, bytes.length);
+    });
+  }
+}
+
 Uint8List _writeCall(String what, int Function(Pointer<Uint8>, int) fn) {
   var size = 64 * 1024;
   for (var i = 0; i < 2; i++) {
@@ -149,7 +289,7 @@ Uint8List _writeCall(String what, int Function(Pointer<Uint8>, int) fn) {
     try {
       final rc = fn(buf, size);
       if (rc == -2) {
-        size = 16 * 1024 * 1024;
+        size = 16 * 1024 * 1024 + 9;
         continue;
       }
       if (rc < 0) {
@@ -164,6 +304,37 @@ Uint8List _writeCall(String what, int Function(Pointer<Uint8>, int) fn) {
 }
 
 /// A dc-connect stream multiplexer handle.
+/// One optional unary scatter/gather operation. Close it in a finally block.
+class Scatter {
+  final _Lib _lib = _loadLib();
+  Pointer<Void> _handle = nullptr;
+
+  Scatter() {
+    _handle = _lib.scatterNew();
+    if (_handle == nullptr) throw ConnectMuxException('dc_scatter_new failed');
+  }
+
+  String step(String command) {
+    if (_handle == nullptr) throw StateError('scatter closed');
+    final data = utf8.encode(command);
+    final bytes = _allocBytes(data.length + 1);
+    if (bytes == nullptr) throw StateError('scatter allocation failed');
+    try {
+      bytes.asTypedList(data.length).setAll(0, data);
+      final out = _lib.scatterStep(_handle, bytes, data.length);
+      if (out == nullptr) throw ConnectMuxException('dc_scatter_step failed');
+      return _cString(out);
+    } finally {
+      _libcFree(bytes.cast<Void>());
+    }
+  }
+
+  void close() {
+    if (_handle != nullptr) _lib.scatterFree(_handle);
+    _handle = nullptr;
+  }
+}
+
 class ConnectMux {
   final _Lib _lib;
   Pointer<Void> _handle;
@@ -242,9 +413,9 @@ class ConnectMux {
   }
 
   List<int> onClose() {
-    final idsPtr = _allocBytes(4 * 1024).cast<Uint32>();
+    final idsPtr = _allocBytes(4 * 4096).cast<Uint32>();
     try {
-      final n = _lib.muxOnClose(_handle, idsPtr, 1024);
+      final n = _lib.muxOnClose(_handle, idsPtr, 4096);
       if (n < 0) {
         throw ConnectMuxException('dc_connect on_close failed: $n');
       }
@@ -335,6 +506,8 @@ Future<void> serveConnectMux(Server server, Transport transport) async {
               input,
               (payload) => transport.send(mux.data(ev.stream, payload)),
             );
+            if (!identical(inputs[ev.stream], input)) return;
+            inputs.remove(ev.stream);
             final String endJson;
             if (status == null || status.code == 0) {
               endJson = '{}';
@@ -368,12 +541,93 @@ Future<void> serveConnectMux(Server server, Transport transport) async {
             if (parsed >= 0) code = parsed;
             message = '${doc['message'] ?? message}';
           } catch (_) {}
-          inputs[ev.stream]?.put(StreamEvent(EventKind.rst,
-              status: StatusException(code, message)));
+          final resetInput = inputs.remove(ev.stream);
+          resetInput?.put(StreamEvent(EventKind.rst, status: StatusException(code, message)));
+          resetInput?.close();
           break;
       }
     }
   } finally {
+    for (final input in inputs.values) {
+      input.close();
+    }
+    inputs.clear();
     mux.close();
+  }
+}
+
+class RpcSession {
+  static const int OPEN = 1;
+  static const int PUSH = 2;
+  static const int TAKE = 3;
+  static const int RELEASE = 4;
+  static const int CAN_SEND = 5;
+  static const int CLOSE = 6;
+  static const int SLEEP = 7;
+  static const int ADVANCE = 8;
+  static const int READY = 9;
+  static const int FRAME = 10;
+  static const int WAIT = 11;
+  static const int ENCODE = 12;
+  static const int DECODE = 13;
+  static const int ACTIVE = 14;
+  static const int PB_GUARD = 15;
+  static const int PB_VALIDATE = 16;
+  static const int PB_BEGIN = 17;
+  static const int PB_NEXT = 18;
+  static const int PB_RAW = 19;
+  static const int PB_COPY = 20;
+  static const int PB_PUT = 21;
+  static const int PB_FINISH = 22;
+  static const int TIMEOUT_READ = 23;
+  static const int TIMEOUT_WRITE = 24;
+  static const int TRACE_READ = 25;
+  static const int STATUS_READ = 26;
+  static const int STATUS_WRITE = 27;
+  static const int CONNECT_ERROR = 28;
+  static const int CONNECT_CODE = 29;
+  static const int HTTP_ERROR = 30;
+  static const int CONTROL_GUARD = 31;
+
+  final DynamicLibrary _lib = _loadLib().d;
+  Pointer<Void> _handle = nullptr;
+
+  late final _step = _lib.lookupFunction<
+      Int64 Function(Pointer<Void>, Uint32, Uint32, Uint32, Pointer<Uint8>, UintPtr),
+      int Function(Pointer<Void>, int, int, int, Pointer<Uint8>, int)>('dc_session_step');
+  late final _size = _lib.lookupFunction<UintPtr Function(Pointer<Void>),
+      int Function(Pointer<Void>)>('dc_session_size');
+  late final _data = _lib.lookupFunction<Pointer<Uint8> Function(Pointer<Void>),
+      Pointer<Uint8> Function(Pointer<Void>)>('dc_session_data');
+  late final _free = _lib.lookupFunction<_MuxFreeC, _MuxFreeD>('dc_session_free');
+
+  static int _uint(int n) => RangeError.checkValueInInterval(n, 0, 0xffffffff);
+
+  RpcSession(bool incoming, [int limit = 64]) {
+    final create = _lib.lookupFunction<Pointer<Void> Function(Uint8, Uint32),
+        Pointer<Void> Function(int, int)>('dc_session_new');
+    _handle = create(incoming ? 1 : 0, _uint(limit));
+    if (_handle == nullptr) throw ArgumentError('invalid RPC concurrency limit');
+  }
+
+  ({int code, Uint8List bytes}) step(int op, int id, int arg, Uint8List data) {
+    if (_handle == nullptr) throw StateError('RPC session disposed');
+    final bytes = _allocBytes(data.isEmpty ? 1 : data.length);
+    if (bytes == nullptr) throw StateError('RPC session allocation failed');
+    try {
+      bytes.asTypedList(data.length).setAll(0, data);
+      final code = _step(_handle, _uint(op), _uint(id), _uint(arg), bytes, data.length);
+      if (code < -1) throw ArgumentError('invalid RPC session step');
+      final n = _size(_handle);
+      final out = n == 0 ? Uint8List(0) : Uint8List.fromList(_data(_handle).asTypedList(n));
+      return (code: code, bytes: out);
+    } finally {
+      _libcFree(bytes.cast<Void>());
+    }
+  }
+
+  void close() {
+    if (_handle != nullptr) _free(_handle);
+    _handle = nullptr;
   }
 }

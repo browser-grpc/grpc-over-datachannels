@@ -6,39 +6,14 @@
 //! core; this crate is only the language boundary.
 
 use dc_webrtc::ice::{Candidate, IceAgent, IceEvent};
-use dc_webrtc::platform::{ManualClock, Rng};
+use dc_webrtc::platform::ManualClock;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
-/// Entropy from JS crypto.getRandomValues (same pattern
-/// as dc-sctp-wasm): /dev/urandom does not exist on wasm32.
-struct JsRng;
-
-impl Rng for JsRng {
-    fn fill(&self, dest: &mut [u8]) {
-        let global = js_sys::global();
-        let crypto = js_sys::Reflect::get(&global, &JsValue::from_str("crypto"))
-            .expect("crypto global");
-        let get_random = js_sys::Reflect::get(&crypto, &JsValue::from_str("getRandomValues"))
-            .expect("crypto.getRandomValues");
-        let get_random: &js_sys::Function = get_random.unchecked_ref();
-        for chunk in dest.chunks_mut(65536) {
-            let arr = js_sys::Uint8Array::new_with_length(chunk.len() as u32);
-            get_random
-                .call1(&crypto, &JsValue::from(arr.clone()))
-                .expect("getRandomValues call");
-            arr.copy_to(chunk);
-        }
-    }
-}
-
-fn ensure_entropy() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        dc_webrtc::platform::install_rng(Arc::new(JsRng));
-    });
-}
+#[path = "../../wasm-support/entropy.rs"]
+mod entropy;
+use entropy::ensure_entropy;
 
 fn packet_obj(bytes: &[u8], addr: &SocketAddr) -> JsValue {
     let obj = js_sys::Object::new();

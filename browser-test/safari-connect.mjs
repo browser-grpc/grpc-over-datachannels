@@ -6,9 +6,10 @@ import {connectFrameChannel,createConnectMuxChannel} from "../js/src/connectmux.
 import {connectTraceHeaders} from "../js/src/tracing.js";
 import {newTraceContext,setTracer,traceEnd} from "../js/src/codec.js";
 
+export const muxOptions={};
 setTracer({});
 async function opened(dc) {
-  const client=new EchoClient(createConnectMuxChannel(connectFrameChannel(dc)));
+  const client=new EchoClient(createConnectMuxChannel(connectFrameChannel(dc),muxOptions));
   const req=(message,count=0)=>new EchoRequest({message,count});
   try {
     await client.unary(req("no credentials"));

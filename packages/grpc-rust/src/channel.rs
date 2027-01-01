@@ -228,25 +228,32 @@ impl Channel {
                 );
             }
         }
-        let (id, rx) = self.ep.open_stream();
+        let (id, rx) = self.ep.try_open_stream().inspect_err(|status| {
+            crate::status::trace_end("client", path, trace_ctx.as_ref(), status.code.name());
+        })?;
         let guard = CancelOnDrop { ep: self.ep.clone(), id };
         if let Some(ctx) = trace_ctx {
             self.ep.set_stream_trace(id, ctx, path.to_string());
         }
         let headers = Headers { path: Some(path.to_string()), metadata };
-        match self.ep.send_frame(Frame::headers(id, &headers)?).await {
+        match async { self.ep.send_frame(Frame::headers(id, &headers)?).await }.await {
             Ok(()) => Ok((guard, rx, deadline, capture)),
             Err(e) => {
-                self.ep.end_stream_trace(id, "UNAVAILABLE");
+                self.ep.end_stream_trace(id, e.code.name());
                 self.ep.close_stream(id);
                 Err(e)
             }
         }
     }
 
-    async fn send_data<Req: Message>(&self, id: u32, req: &Req) -> Result<(), Status> {
-        let bytes = if self.use_struct_codec() { req.encode_struct()? } else { req.encode() };
-        self.ep.send_request(Frame::data(id, bytes)).await
+    async fn send_single_request<Req: Message>(&self, id: u32, req: &Req) -> Result<(), Status> {
+        let result = async {
+            let bytes = if self.use_struct_codec() { req.encode_struct()? } else { req.encode() };
+            self.ep.send_request(Frame::data(id, bytes)).await?;
+            self.ep.send_request(Frame::half_close(id)).await
+        }.await;
+        if let Err(e) = &result { self.ep.end_stream_trace(id, e.code.name()); }
+        result
     }
 
     async fn collect_one_with_deadline<Resp: Message>(
@@ -279,7 +286,6 @@ impl Channel {
                 },
                 Ok(Some(StreamEvent::Trailers(status))) => {
                     fill_capture(&capture.1, &status.trailers);
-                    self.ep.end_stream_trace(id, status.code.name());
                     if status.is_ok() {
                         match response {
                             Some(msg) => break Ok(msg),
@@ -293,13 +299,13 @@ impl Channel {
                 }
                 Ok(Some(StreamEvent::Rst(status))) => {
                     fill_capture(&capture.1, &status.trailers);
-                    self.ep.end_stream_trace(id, status.code.name());
                     break Err(status)
                 }
                 Ok(Some(StreamEvent::HalfClose)) => continue,
                 Ok(None) => break Err(Status::unavailable("data channel closed")),
             }
         };
+        self.ep.end_stream_trace(id, result.as_ref().err().map_or("OK", |status| status.code.name()));
         result
     }
 
@@ -338,8 +344,7 @@ impl Channel {
     {
         let (guard, rx, deadline, capture) = self.open_with_options(path, options).await?;
         let id = guard.id;
-        self.send_data(id, &req).await?;
-        self.ep.send_request(Frame::half_close(id)).await?;
+        self.send_single_request(id, &req).await?;
         self.collect_one_with_deadline(id, rx, deadline, capture).await
     }
 
@@ -382,8 +387,7 @@ impl Channel {
     {
         let (guard, rx, deadline, capture) = self.open_with_options(path, options).await?;
         let id = guard.id;
-        self.send_data(id, &req).await?;
-        self.ep.send_request(Frame::half_close(id)).await?;
+        self.send_single_request(id, &req).await?;
         Ok(typed_response_stream(guard, rx, deadline, capture, self.use_struct_codec()))
     }
 
@@ -518,7 +522,7 @@ impl Channel {
     }
 }
 
-async fn reset_call(ep: &Endpoint, id: u32, status: Status) {
+pub(crate) async fn reset_call(ep: &Endpoint, id: u32, status: Status) {
     if ep.finish_stream(id, StreamEvent::Rst(status.clone())) {
         ep.end_stream_trace(id, status.code.name());
         if let Ok(frame) = Frame::rst(id, &status) {
@@ -529,9 +533,9 @@ async fn reset_call(ep: &Endpoint, id: u32, status: Status) {
 
 /// Own the call from stream allocation through the last response, including
 /// while the caller is awaiting a unary response or sending the request.
-struct CancelOnDrop {
-    ep: Arc<Endpoint>,
-    id: u32,
+pub(crate) struct CancelOnDrop {
+    pub(crate) ep: Arc<Endpoint>,
+    pub(crate) id: u32,
 }
 
 impl Drop for CancelOnDrop {
@@ -586,6 +590,7 @@ where
                 } {
                     Ok(msg) => return Some((Ok(msg), (guard, rx, false, capture))),
                     Err(e) => {
+                        guard.ep.end_stream_trace(id, e.code.name());
                         reset_call(&guard.ep, id, e.clone()).await;
                         return Some((Err(e), (guard, rx, true, capture)));
                     }
@@ -605,6 +610,7 @@ where
                     return Some((Err(status), (guard, rx, true, capture)))
                 }
                 None => {
+                    guard.ep.end_stream_trace(id, "UNAVAILABLE");
                     return Some((
                         Err(Status::unavailable("data channel closed")),
                         (guard, rx, true, capture),

@@ -44,15 +44,33 @@ class TestConnectServerGenerated(unittest.TestCase):
         echo_grpc_dc.register_echo_server(self.server, EchoService())
         ga, gb = grpcdc.memory_transport_pair()
         self.server.serve_transport(gb)
+        self.addCleanup(ga.close)
         self.grpc_client = echo_grpc_dc.EchoClient(grpcdc.Channel(ga))
-        self._thread = threading.Thread(
-            target=serve_connect_mux, args=(self.server, b), daemon=True)
-        self._thread.start()
+        self.errors = queue_mod.Queue()
+        self._thread = self._start(serve_connect_mux, self.server, b)
         self.transport = a
         self.mux = ConnectMux(client_side=True)
         self.events = queue_mod.Queue()
-        self._reader = threading.Thread(target=self._pump, daemon=True)
-        self._reader.start()
+        self._reader = self._start(self._pump)
+
+    def _start(self, fn, *args):
+        def run():
+            try:
+                fn(*args)
+            except Exception as error:
+                self.errors.put(error)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread
+
+    def tearDown(self):
+        self.transport.close()
+        for thread in (self._thread, self._reader):
+            thread.join(timeout=5)
+            self.assertFalse(thread.is_alive(), "Connect worker did not stop")
+        self.mux.close()
+        if not self.errors.empty():
+            raise self.errors.get_nowait()
 
     def _pump(self):
         while True:
@@ -97,6 +115,93 @@ class TestConnectServerGenerated(unittest.TestCase):
             self._send(stream, payload)
         self.transport.send(self.mux.half_close(stream))
         return self._collect(stream)
+
+    def _expect_overload(self, stream):
+        ev = self._next_event(stream, timeout=2)
+        self.assertEqual(ev.kind, "reset")
+        self.assertEqual(json.loads(ev.payload)["code"], "resource_exhausted")
+
+    def _expect_recovery(self):
+        from echo_pb import EchoRequest
+        out, end = self._call("/echo.Echo/Unary",
+                              [EchoRequest(message="after").marshal_dc()])
+        self.assertEqual([r.message for r in out], ["echo: after"])
+        self.assertEqual(end, b"{}")
+
+    def test_call_limit_keeps_first_stream_live(self):
+        from grpcdc import endpoint
+        from unittest.mock import patch
+        with patch.object(endpoint, "_MAX_ACTIVE_STREAMS", 1):
+            first = self._open("/echo.Echo/Bidi")
+            rejected = self._open("/echo.Echo/Bidi")
+            self._expect_overload(rejected)
+            self.transport.send(self.mux.half_close(first))
+            self.assertEqual(self._collect(first), ([], b"{}"))
+            self._expect_recovery()
+
+    def test_queued_data_is_shared_and_reset_discards_it(self):
+        from grpcdc import endpoint
+        from unittest.mock import patch
+        gate = threading.Event()
+        def block(ctx, headers, inbox, sink):
+            gate.wait(5)
+            return None
+        try:
+            with patch.object(endpoint, "_MAX_QUEUE_BYTES", 1024), \
+                 patch.object(self.server, "_dispatch", block):
+                first = self._open("/echo.Echo/Bidi")
+                self._send(first, b"x" * 600)
+                second = self._open("/echo.Echo/Bidi")
+                data = self.mux.data(second, b"x" * 600)
+                half = self.mux.half_close(second)
+                self.transport.send(data)
+                self.transport.send(half)
+                self._expect_overload(second)
+                self.transport.send(self.mux.reset(first, 1, "stop"))
+            self._expect_recovery()
+        finally:
+            gate.set()
+
+    def test_headers_count_toward_the_endpoint_budget(self):
+        from grpcdc import endpoint
+        from unittest.mock import patch
+        with patch.object(endpoint, "_MAX_QUEUE_BYTES", 512):
+            stream, frame = self.mux.open_stream(
+                "/echo.Echo/Bidi", metadata={"label": ["m" * 500]})
+            self.transport.send(frame)
+            self._expect_overload(stream)
+            self._expect_recovery()
+
+    def test_worker_start_failure_releases_capacity(self):
+        from unittest.mock import patch
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError("busy")):
+            self._expect_overload(self._open("/echo.Echo/Bidi"))
+        self._expect_recovery()
+
+    def test_disconnect_wakes_handlers_and_stops_response_writes(self):
+        from grpcdc import endpoint
+        from grpcdc.wire_gen import CODE_CANCELLED, CODE_UNAVAILABLE
+        from unittest.mock import patch
+        started = threading.Event()
+        result = queue_mod.Queue()
+
+        def read(ctx, headers, inbox, sink):
+            started.set()
+            event = inbox.get(timeout=3)
+            result.put(event)
+            try:
+                sink.send(b"too late")
+            except Exception as error:
+                result.put(error)
+
+        with patch.object(self.server, "_dispatch", read):
+            self._open("/echo.Echo/Bidi")
+            self.assertTrue(started.wait(2))
+            self.transport.close()
+            event = result.get(timeout=2)
+            self.assertEqual(event.kind, endpoint.EVENT_RST)
+            self.assertEqual(event.status.code, CODE_UNAVAILABLE)
+            self.assertEqual(result.get(timeout=2).code, CODE_CANCELLED)
 
     def test_dual_grpc(self):
         from echo_pb import EchoRequest

@@ -10,17 +10,12 @@ public sealed class ClientConfigureResponse : IMarshaler, IUnmarshaler {
     public ClientConfigureResponse() {}
     public byte[] MarshalDc() {
         var w = new MessagesPb.Writer();
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
-        var r = new MessagesPb.Reader(data);
-        MessagesPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
-            }
-        }
+        UnknownFields = MessagesPb.ReadFields(data, field => {
+            return false;
+        });
     }
 }

@@ -12,11 +12,7 @@ namespace Tests;
 ///
 /// Env-gated: set KAFKA_E2E_PROXY_ADDR=host:port of a running
 /// kafka_proxy (see scripts/kafka-e2e.sh / `make test-kafka`).
-/// Brokers that cannot run share state skip: Redpanda refuses
-/// the open, and a combined-mode SASL fixture cannot
-/// initialize the share persister (the reference share
-/// consumer stalls identically there). Delivery failures
-/// WITH an assignment still fail.
+/// An independent broker API probe selects the negative case.
 /// </summary>
 public static class TestKafkaShareE2E
 {
@@ -72,31 +68,23 @@ public static class TestKafkaShareE2E
             "create topic");
         try
         {
+            var missing = Environment.GetEnvironmentVariable("KAFKA_E2E_SHARE_ERROR");
             OpenShareGroupResponse opened;
             try
             {
                 opened = client.OpenShareGroup(new OpenShareGroupRequest(
                     group, new List<string> { topic }, "", 0));
             }
-            catch (Exception e)
+            catch (StatusException e) when (!string.IsNullOrEmpty(missing)
+                && e.Code == 12 && e.Message == missing)
             {
-                Console.WriteLine($"TestKafkaShareE2E SKIP (share open raised: {e.Message})");
+                Console.WriteLine($"TestKafkaShareE2E OK (unsupported KIP-932: {missing})");
                 return;
             }
-            if (opened.ErrorCode != 0)
-            {
-                Console.WriteLine(
-                    $"TestKafkaShareE2E SKIP (broker refused share group, error {opened.ErrorCode})");
-                return;
-            }
+            Program.Check(string.IsNullOrEmpty(missing) && opened.ErrorCode == 0,
+                "unexpected share group result: " + opened.ErrorCode);
             var session = opened.SessionId;
             Program.Check(session.Length > 0, "empty share session");
-            // Assignment settles asynchronously (bounded in the
-            // service); it may still be empty here. Delivery
-            // below proves it arrived.
-            var assignmentEmpty = opened.Assignment == null
-                || opened.Assignment.Partitions.Count == 0;
-
             // A share partition's start offset is taken at its
             // first fetch; initialize it before producing.
             var init = client.SharePoll(new SharePollRequest(session, 10, 500));
@@ -105,12 +93,6 @@ public static class TestKafkaShareE2E
             ProduceOne(client, topic, "s1");
             ProduceOne(client, topic, "s2");
             var first = Poll(client, session, 2);
-            if (first.Count == 0 && assignmentEmpty)
-            {
-                Console.WriteLine(
-                    "TestKafkaShareE2E SKIP (share assignment never delivered on this broker)");
-                return;
-            }
             Program.Check(first.Count == 2, "share delivery timed out");
             Program.Check(first.Select(r => Encoding.UTF8.GetString(r.Value))
                 .SequenceEqual(new[] { "s1", "s2" }), "first values");

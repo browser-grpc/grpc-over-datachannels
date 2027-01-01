@@ -15,17 +15,11 @@
  * drops. Tag is a C enum cast from the wire number, so
  * unknown (user-defined) tag numbers pass through unchanged.
  * Header-only, like the rest of the C runtime; needs
- * -pthread. Events handed out are shallow copies of the
- * broker's stamped event (payload/tags point at the
- * caller's publish buffers or the wire decode); the broker
- * never frees them.
- *
- * One runtime limitation: the C server dispatches inline on
- * its serve thread, so the Subscribe adapter's blocking send
- * loop starves other calls on the same connection. Hosts
- * that need concurrent Subscribe RPC streams should use
- * subscribe_local in-process, or a language whose runtime
- * dispatches streaming handlers on their own thread.
+ * -pthread. Queues own their snapshots. A successful local_take or
+ * RPC receive transfers decoded fields to the caller (Event_clear_decoded).
+ * Use grpcdc_server_serve_concurrent to overlap Publish and Subscribe
+ * on a connection. Inline servers can subscribe locally or use separate
+ * connections. Close local subscriptions before the broker is destroyed.
  */
 
 #include <pthread.h>
@@ -34,7 +28,15 @@
 #include <string.h>
 #include <time.h>
 
+#ifndef GRPCDC_AUTO_CLEAR_REQUESTS
+#define GRPCDC_EVENTBUS_OWNS_REQUESTS
+#define GRPCDC_AUTO_CLEAR_REQUESTS
+#endif
 #include "events_grpc_dc.h"
+#ifdef GRPCDC_EVENTBUS_OWNS_REQUESTS
+#undef GRPCDC_AUTO_CLEAR_REQUESTS
+#undef GRPCDC_EVENTBUS_OWNS_REQUESTS
+#endif
 #include "events_messages.h"
 #include "grpcdc/grpcdc.h"
 
@@ -147,7 +149,7 @@ typedef struct grpcdc_eventbus_subscriber {
   size_t capacity;
   pthread_mutex_t mutex;
   pthread_cond_t cond;
-  Event *queue;
+  EventsPbBytes *queue;
   size_t head;
   size_t count;
   int dropped;
@@ -159,39 +161,50 @@ static inline grpcdc_eventbus_subscriber *grpcdc_eventbus_subscriber_new(
       (grpcdc_eventbus_subscriber *)calloc(1, sizeof(*sub));
   sub->filter = (TagValue *)filter;
   sub->filter_count = filter_count;
-  sub->capacity = capacity;
-  sub->queue = (Event *)calloc(capacity ? capacity : 1, sizeof(Event));
+  sub->capacity = capacity ? capacity : GRPCDC_EVENTBUS_QUEUE_CAPACITY;
+  sub->queue = (EventsPbBytes *)calloc(sub->capacity, sizeof(*sub->queue));
   pthread_mutex_init(&sub->mutex, NULL);
   pthread_cond_init(&sub->cond, NULL);
   return sub;
 }
 
-static inline int grpcdc_eventbus_subscriber_push(
-    grpcdc_eventbus_subscriber *sub, const Event *event) {
+/* Unregister first so no publisher or receiver can still use the queue. */
+static inline void grpcdc_eventbus_subscriber_free(grpcdc_eventbus_subscriber *sub) {
+  for (size_t i = 0; i < sub->capacity; i++) free(sub->queue[i].data);
+  free(sub->queue);
+  pthread_cond_destroy(&sub->cond);
+  pthread_mutex_destroy(&sub->mutex);
+  free(sub);
+}
+
+static inline int grpcdc_eventbus_enqueue(
+    grpcdc_eventbus_subscriber *sub, EventsPbBytes snapshot) {
   int was_dropped = 0;
   pthread_mutex_lock(&sub->mutex);
-  if (sub->count >= sub->capacity) {
-    sub->head = (sub->head + 1) % (sub->capacity ? sub->capacity : 1);
+  if (sub->count == sub->capacity) {
+    free(sub->queue[sub->head].data);
+    sub->head = (sub->head + 1) % sub->capacity;
     sub->count--;
     sub->dropped++;
     was_dropped = 1;
   }
-  sub->queue[(sub->head + sub->count) % (sub->capacity ? sub->capacity : 1)] =
-      *event;
+  sub->queue[(sub->head + sub->count) % sub->capacity] = snapshot;
   sub->count++;
-  pthread_cond_broadcast(&sub->cond);
+  pthread_cond_signal(&sub->cond);
   pthread_mutex_unlock(&sub->mutex);
   return was_dropped;
 }
 
-/* Next queued event, or 0 when the wait times out. The
- * broker re-checks every tick; a cancelled call is reaped
- * when its next matching send fails (the runtime surfaces
- * cancellation only at send time). */
+static inline int grpcdc_eventbus_subscriber_push(
+    grpcdc_eventbus_subscriber *sub, const Event *event) {
+  return grpcdc_eventbus_enqueue(sub, Event_marshal(event));
+}
+
+/* Transfer one queued message, or return 0 on timeout. */
 static inline int grpcdc_eventbus_subscriber_take(
     grpcdc_eventbus_subscriber *sub, Event *out, int timeout_ms) {
   struct timespec deadline;
-  int ok = 0;
+  EventsPbBytes snapshot = {0};
   clock_gettime(CLOCK_REALTIME, &deadline);
   deadline.tv_sec += timeout_ms / 1000;
   deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
@@ -206,13 +219,16 @@ static inline int grpcdc_eventbus_subscriber_take(
     }
   }
   if (sub->count > 0) {
-    *out = sub->queue[sub->head];
-    sub->head = (sub->head + 1) % (sub->capacity ? sub->capacity : 1);
+    snapshot = sub->queue[sub->head];
+    sub->queue[sub->head] = (EventsPbBytes){0};
+    sub->head = (sub->head + 1) % sub->capacity;
     sub->count--;
-    ok = 1;
   }
   pthread_mutex_unlock(&sub->mutex);
-  return ok;
+  if (!snapshot.data) return 0;
+  Event_unmarshal(out, snapshot.data, snapshot.len);
+  free(snapshot.data);
+  return 1;
 }
 
 typedef struct grpcdc_eventbus_broker {
@@ -244,8 +260,9 @@ static inline void grpcdc_eventbus_broker_publish_event(
     const uint8_t *payload, size_t payload_len, const char *publisher_id,
     Event *out) {
   Event event;
-  grpcdc_eventbus_subscriber **current = NULL;
-  size_t current_count = 0, i;
+  EventsPbBytes snapshot = {0};
+  grpcdc_eventbus_subscriber *first = NULL;
+  size_t i;
   Event_init(&event);
   pthread_mutex_lock(&broker->mutex);
   broker->seq++;
@@ -257,25 +274,23 @@ static inline void grpcdc_eventbus_broker_publish_event(
   event.publisher_id = (char *)(publisher_id ? publisher_id : "");
   event.timestamp_unix_ms = (int64_t)time(NULL) * 1000;
   broker->published++;
-  current_count = broker->subscribers_count;
-  current = (grpcdc_eventbus_subscriber **)malloc(
-      (current_count ? current_count : 1) * sizeof(*current));
-  if (current_count) {
-    memcpy(current, broker->subscribers,
-           current_count * sizeof(*current));
-  }
-  pthread_mutex_unlock(&broker->mutex);
-  for (i = 0; i < current_count; i++) {
-    if (grpcdc_eventbus_tags_match(event.tags, event.tags_count,
-                                   current[i]->filter,
-                                   current[i]->filter_count) &&
-        grpcdc_eventbus_subscriber_push(current[i], &event)) {
-      pthread_mutex_lock(&broker->mutex);
-      broker->dropped++;
-      pthread_mutex_unlock(&broker->mutex);
+  /* The broker lock serializes publication and unsubscribe. Queue locks
+     are always taken second. Sending and decoding happen outside both.
+     Encode once and give the first matching queue the original buffer. */
+  for (i = 0; i < broker->subscribers_count; i++) {
+    grpcdc_eventbus_subscriber *sub = broker->subscribers[i];
+    if (!grpcdc_eventbus_tags_match(event.tags, event.tags_count,
+                                    sub->filter, sub->filter_count)) continue;
+    if (!first) {
+      snapshot = Event_marshal(&event);
+      first = sub;
+    } else {
+      broker->dropped += grpcdc_eventbus_enqueue(
+          sub, EventsPb_bytes_copy(snapshot.data, snapshot.len));
     }
   }
-  free(current);
+  if (first) broker->dropped += grpcdc_eventbus_enqueue(first, snapshot);
+  pthread_mutex_unlock(&broker->mutex);
   if (out) *out = event;
 }
 
@@ -299,6 +314,11 @@ static inline void grpcdc_eventbus_broker_remove(
       memmove(&broker->subscribers[i], &broker->subscribers[i + 1],
               (broker->subscribers_count - i - 1) * sizeof(*broker->subscribers));
       broker->subscribers_count--;
+      if (!broker->subscribers_count) {
+        free(broker->subscribers);
+        broker->subscribers = NULL;
+        broker->subscribers_cap = 0;
+      }
       break;
     }
   }
@@ -349,10 +369,15 @@ static inline grpcdc_status grpcdc_eventbus_subscribe_adapter(
     Event event;
     if (grpcdc_eventbus_subscriber_take(sub, &event, 100)) {
       st = EventBusSubscribeStream_send(stream, &event);
+      Event_clear_decoded(&event);
       if (!grpcdc_status_is_ok(st)) break;
+    } else if (grpcdc_server_stream_cancelled(stream->raw)) {
+      st = grpcdc_status_make(GRPCDC_CANCELLED, "subscription cancelled");
+      break;
     }
   }
   grpcdc_eventbus_broker_remove(broker, sub);
+  grpcdc_eventbus_subscriber_free(sub);
   return st;
 }
 
@@ -389,11 +414,17 @@ static inline int grpcdc_eventbus_local_take(grpcdc_eventbus_local *local,
 }
 
 static inline int grpcdc_eventbus_local_dropped(grpcdc_eventbus_local *local) {
-  return local->sub->dropped;
+  pthread_mutex_lock(&local->sub->mutex);
+  int dropped = local->sub->dropped;
+  pthread_mutex_unlock(&local->sub->mutex);
+  return dropped;
 }
 
 static inline void grpcdc_eventbus_local_close(grpcdc_eventbus_local *local) {
+  if (!local->sub) return;
   grpcdc_eventbus_broker_remove(local->broker, local->sub);
+  grpcdc_eventbus_subscriber_free(local->sub);
+  local->sub = NULL;
 }
 
 /* Publish through a generated EventBusClient; returns the

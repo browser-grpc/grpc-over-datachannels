@@ -9,10 +9,8 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "lauxlib.h"
-#include "lua.h"
-#include "lualib.h"
-#include "modules.h"
+#include "vm.h"
+#include <modules.h>
 
 /* env imports (worker JS) */
 #define IMPORT(name) __attribute__((import_module("env"), import_name(name)))
@@ -87,23 +85,8 @@ static const EmbeddedModule *find_module(const char *name) {
 }
 
 int main(void) {
-    lua_State *L = luaL_newstate();
+    lua_State *L = grpcdc_open_lua();
     if (L == NULL) return 1;
-    luaL_requiref(L, "_G", luaopen_base, 1);
-    lua_pop(L, 1);
-    luaL_requiref(L, "package", luaopen_package, 1);
-    lua_pop(L, 1);
-    luaL_requiref(L, "string", luaopen_string, 1);
-    lua_pop(L, 1);
-    luaL_requiref(L, "table", luaopen_table, 1);
-    lua_pop(L, 1);
-    luaL_requiref(L, "math", luaopen_math, 1);
-    lua_pop(L, 1);
-    luaL_requiref(L, "coroutine", luaopen_coroutine, 1);
-    lua_pop(L, 1);
-    luaL_requiref(L, "utf8", luaopen_utf8, 1);
-    lua_pop(L, 1);
-
     lua_register(L, "host_now", l_host_now);
     lua_register(L, "dc_send", l_dc_send);
     lua_register(L, "dc_try_recv", l_dc_try_recv);
@@ -117,6 +100,13 @@ int main(void) {
         return 1;
     }
 
+#ifdef GRPCDC_RUST_CORE
+    if (luaL_dostring(L, "require('grpcdc.codec').useRustControl()") != LUA_OK) {
+        const char *msg = lua_tostring(L, -1);
+        on_error(msg ? msg : "control install failed", msg ? strlen(msg) : 22);
+        return 1;
+    }
+#endif
     const EmbeddedModule *main_chunk = find_module("@main");
     if (main_chunk == NULL) {
         on_error("missing @main chunk", 19);

@@ -100,7 +100,7 @@ class Channel(val endpoint: Endpoint) {
     def close(): Unit = cancel()
 
     private def nextEvent(): Endpoint#StreamEvent = {
-      if (deadlineNanos < 0) {
+      if (deadlineNanos == -1L) {
         val event = input.get()
         if (event == null) {
           terminated = true
@@ -185,7 +185,7 @@ class Channel(val endpoint: Endpoint) {
         md = md + (Codec.STRUCT_CODEC_HEADER -> Codec.STRUCT_CODEC_V1)
       }
       if (timeout != null) {
-        deadlineNanos = System.nanoTime() + timeout.toNanos
+        deadlineNanos = Codec.deadlineNanos(timeout)
         md = md + ("grpc-timeout" -> Codec.encodeTimeout(timeout))
       }
       if (Tracing.enabled) {

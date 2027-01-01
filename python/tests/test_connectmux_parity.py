@@ -64,13 +64,27 @@ class TestConnectMuxParity(unittest.TestCase):
         try:
             stream, frame = client.open_stream("/svc/Method", "streaming")
             server.on_message(frame)
-            big = bytes(i % 251 for i in range(200_000))
+            big = bytes(range(256)) * (16 * 1024 * 1024 // 256)
             ev = server.on_message(client.data(stream, big))
             self.assertEqual(ev.kind, "data")
             self.assertEqual(ev.payload, big)
         finally:
             client.close()
             server.close()
+
+    def test_retry_large_metadata_and_report_every_active_stream(self):
+        client, server = self.pair()
+        with client, server:
+            value = "m" * (64 * 1024 + 1)
+            stream, frame = client.open_stream("/svc/A", metadata={"x-large": [value]})
+            self.assertEqual(stream, 1)
+            self.assertEqual(json.loads(server.on_message(frame).payload)["x-large"], [value])
+            end = json.dumps({"error": {"code": "invalid_argument", "message": value}})
+            event = client.on_message(server.end(stream, end))
+            self.assertEqual(json.loads(event.payload)["error"]["message"], value)
+            ids = [client.open_stream("/svc/A")[0] for _ in range(4096)]
+            self.assertEqual(client.on_close(), ids)
+            self.assertEqual(client.on_close(), [])
 
     def test_concurrent_streams(self):
         client, server = self.pair()

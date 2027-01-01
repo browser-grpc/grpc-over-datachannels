@@ -23,8 +23,7 @@ public final class BrokerMetadata implements grpcdc.Marshaler, grpcdc.Unmarshale
         pbW.stringField(2, host);
         if (port != 0) { pbW.tag(3, 0); pbW.varint(port); }
         pbW.stringField(4, rack);
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -34,24 +33,23 @@ public final class BrokerMetadata implements grpcdc.Marshaler, grpcdc.Unmarshale
         host = "";
         port = 0;
         rack = "";
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     nodeId = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     host = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     port = (int) pbField.varintValue;
                 }
-                case 4 -> {
+                case (4 << 3) | 2 -> {
                     rack = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

@@ -1,6 +1,5 @@
 import {fileURLToPath} from "node:url";
 import {spawn} from "node:child_process";
-import {Duplex} from "node:stream";
 import {app,base,config,ice,service,trusted} from "./node.mjs";
 import {dataClient,localPair,webClient,callOptions} from "./core.mjs";
 
@@ -8,20 +7,20 @@ async function connect() {
   const t=config.transport;
   if (t.endsWith("local")) return localPair(app,await service());
   if (t.endsWith("stdio")) {
-    const {StreamDataChannel}=await import("../runtime/js/stdio.js");
+    const {pipeChannel}=await import("./stdio.mjs");
     const child=spawn(process.execPath,[fileURLToPath(new URL("./start.mjs",import.meta.url))],{stdio:["pipe","pipe","inherit"]});
-    const dc=new StreamDataChannel(Duplex.from({readable:child.stdout,writable:child.stdin}));
-    dc.readyState="open";
+    const dc=pipeChannel(child.stdout,child.stdin);
     return {call:dataClient(app,dc),close:()=>child.kill()};
   }
   if (!trusted(base)) throw Error("RPC_URL must be HTTPS or local HTTP.");
   if (t.endsWith("-dc")) {
     const {dial}=await import("./rtc.mjs");
-    return dial(base,ice(),dc=>dataClient(app,dc),AbortSignal.timeout(30000));
+    return dial(base,ice(),dc=>dataClient(app,dc),AbortSignal.timeout(30000),
+      {browserServer:config.server==="browser"});
   }
   if (t==="grpc") {
     const {grpcClient}=await import("../native/http.mjs");
-    return {call:grpcClient(app.methods,base)};
+    return {call:grpcClient(app.methods,base,app.dcs1)};
   }
   return {call:webClient(app,base)};
 }

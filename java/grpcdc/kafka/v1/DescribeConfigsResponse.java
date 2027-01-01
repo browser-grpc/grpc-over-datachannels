@@ -17,8 +17,7 @@ public final class DescribeConfigsResponse implements grpcdc.Marshaler, grpcdc.U
         KafkaPb.Writer pbW = new KafkaPb.Writer();
         if (errorCode != 0) { pbW.tag(1, 0); pbW.varint(errorCode); }
         if (values != null) for (ConfigValue pbX : values) pbW.bytesField(2, pbX.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,20 +25,19 @@ public final class DescribeConfigsResponse implements grpcdc.Marshaler, grpcdc.U
         unknownFields = new byte[0];
         errorCode = 0;
         values = new java.util.ArrayList<>();
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     errorCode = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     ConfigValue pbItem = new ConfigValue();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     values.add(pbItem);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

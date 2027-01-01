@@ -15,7 +15,7 @@ static inline grpcdc_status KafkaStreamsClient_create_topology(KafkaStreamsClien
     Kafka_streamsPbBytes rb = CreateTopologyRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpcdc.kafka.streams.v1.KafkaStreams/CreateTopology", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); TopologyInfo_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(TopologyInfo_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -23,7 +23,7 @@ static inline grpcdc_status KafkaStreamsClient_describe_topology(KafkaStreamsCli
     Kafka_streamsPbBytes rb = DescribeTopologyRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpcdc.kafka.streams.v1.KafkaStreams/DescribeTopology", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); TopologyInfo_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(TopologyInfo_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -31,7 +31,7 @@ static inline grpcdc_status KafkaStreamsClient_list_topologies(KafkaStreamsClien
     Kafka_streamsPbBytes rb = ListTopologiesRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpcdc.kafka.streams.v1.KafkaStreams/ListTopologies", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); ListTopologiesResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(ListTopologiesResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -39,7 +39,7 @@ static inline grpcdc_status KafkaStreamsClient_delete_topology(KafkaStreamsClien
     Kafka_streamsPbBytes rb = DeleteTopologyRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpcdc.kafka.streams.v1.KafkaStreams/DeleteTopology", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); DeleteTopologyResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(DeleteTopologyResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -47,7 +47,7 @@ static inline grpcdc_status KafkaStreamsClient_get_store_value(KafkaStreamsClien
     Kafka_streamsPbBytes rb = GetStoreValueRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpcdc.kafka.streams.v1.KafkaStreams/GetStoreValue", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); GetStoreValueResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(GetStoreValueResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -55,7 +55,7 @@ static inline grpcdc_status KafkaStreamsClient_fetch_window(KafkaStreamsClient *
     Kafka_streamsPbBytes rb = FetchWindowRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpcdc.kafka.streams.v1.KafkaStreams/FetchWindow", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); FetchWindowResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(FetchWindowResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -63,7 +63,7 @@ static inline grpcdc_status KafkaStreamsClient_fetch_range(KafkaStreamsClient *c
     Kafka_streamsPbBytes rb = FetchRangeRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpcdc.kafka.streams.v1.KafkaStreams/FetchRange", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); FetchRangeResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(FetchRangeResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -71,7 +71,7 @@ static inline grpcdc_status KafkaStreamsClient_fetch_window_range(KafkaStreamsCl
     Kafka_streamsPbBytes rb = FetchWindowRangeRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpcdc.kafka.streams.v1.KafkaStreams/FetchWindowRange", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); FetchWindowRangeResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(FetchWindowRangeResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -89,73 +89,97 @@ typedef struct {
 
 static grpcdc_status KafkaStreams_create_topology_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     KafkaStreamsServerImpl *impl_ = (KafkaStreamsServerImpl *)impl;
-    CreateTopologyRequest req; memset(&req, 0, sizeof(req)); CreateTopologyRequest_unmarshal(&req, reqb.data, reqb.len);
+    CreateTopologyRequest req; memset(&req, 0, sizeof(req)); if (!(CreateTopologyRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     TopologyInfo resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->create_topology(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { Kafka_streamsPbBytes rb = TopologyInfo_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    CreateTopologyRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status KafkaStreams_describe_topology_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     KafkaStreamsServerImpl *impl_ = (KafkaStreamsServerImpl *)impl;
-    DescribeTopologyRequest req; memset(&req, 0, sizeof(req)); DescribeTopologyRequest_unmarshal(&req, reqb.data, reqb.len);
+    DescribeTopologyRequest req; memset(&req, 0, sizeof(req)); if (!(DescribeTopologyRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     TopologyInfo resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->describe_topology(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { Kafka_streamsPbBytes rb = TopologyInfo_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    DescribeTopologyRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status KafkaStreams_list_topologies_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     KafkaStreamsServerImpl *impl_ = (KafkaStreamsServerImpl *)impl;
-    ListTopologiesRequest req; memset(&req, 0, sizeof(req)); ListTopologiesRequest_unmarshal(&req, reqb.data, reqb.len);
+    ListTopologiesRequest req; memset(&req, 0, sizeof(req)); if (!(ListTopologiesRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     ListTopologiesResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->list_topologies(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { Kafka_streamsPbBytes rb = ListTopologiesResponse_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    ListTopologiesRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status KafkaStreams_delete_topology_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     KafkaStreamsServerImpl *impl_ = (KafkaStreamsServerImpl *)impl;
-    DeleteTopologyRequest req; memset(&req, 0, sizeof(req)); DeleteTopologyRequest_unmarshal(&req, reqb.data, reqb.len);
+    DeleteTopologyRequest req; memset(&req, 0, sizeof(req)); if (!(DeleteTopologyRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     DeleteTopologyResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->delete_topology(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { Kafka_streamsPbBytes rb = DeleteTopologyResponse_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    DeleteTopologyRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status KafkaStreams_get_store_value_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     KafkaStreamsServerImpl *impl_ = (KafkaStreamsServerImpl *)impl;
-    GetStoreValueRequest req; memset(&req, 0, sizeof(req)); GetStoreValueRequest_unmarshal(&req, reqb.data, reqb.len);
+    GetStoreValueRequest req; memset(&req, 0, sizeof(req)); if (!(GetStoreValueRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     GetStoreValueResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->get_store_value(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { Kafka_streamsPbBytes rb = GetStoreValueResponse_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    GetStoreValueRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status KafkaStreams_fetch_window_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     KafkaStreamsServerImpl *impl_ = (KafkaStreamsServerImpl *)impl;
-    FetchWindowRequest req; memset(&req, 0, sizeof(req)); FetchWindowRequest_unmarshal(&req, reqb.data, reqb.len);
+    FetchWindowRequest req; memset(&req, 0, sizeof(req)); if (!(FetchWindowRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     FetchWindowResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->fetch_window(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { Kafka_streamsPbBytes rb = FetchWindowResponse_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    FetchWindowRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status KafkaStreams_fetch_range_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     KafkaStreamsServerImpl *impl_ = (KafkaStreamsServerImpl *)impl;
-    FetchRangeRequest req; memset(&req, 0, sizeof(req)); FetchRangeRequest_unmarshal(&req, reqb.data, reqb.len);
+    FetchRangeRequest req; memset(&req, 0, sizeof(req)); if (!(FetchRangeRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     FetchRangeResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->fetch_range(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { Kafka_streamsPbBytes rb = FetchRangeResponse_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    FetchRangeRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status KafkaStreams_fetch_window_range_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     KafkaStreamsServerImpl *impl_ = (KafkaStreamsServerImpl *)impl;
-    FetchWindowRangeRequest req; memset(&req, 0, sizeof(req)); FetchWindowRangeRequest_unmarshal(&req, reqb.data, reqb.len);
+    FetchWindowRangeRequest req; memset(&req, 0, sizeof(req)); if (!(FetchWindowRangeRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     FetchWindowRangeResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->fetch_window_range(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { Kafka_streamsPbBytes rb = FetchWindowRangeResponse_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    FetchWindowRangeRequest_clear_decoded(&req);
+#endif
     return st;
 }
 

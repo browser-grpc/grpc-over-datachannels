@@ -6,6 +6,8 @@
 
 require "grpcdc"
 
+Grpcdc.use_rust_control if ENV["GRPC_DC_RUST_CORE"] == "1"
+
 class StdioTransport < Grpcdc::Transport
   # Set to exit the process when the driver goes away.
   attr_accessor :on_eof

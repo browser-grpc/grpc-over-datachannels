@@ -4,6 +4,8 @@
 //! byte-for-byte, in both directions. The descriptor models are
 //! built by hand here so the check runs under plain `cargo test`.
 
+mod structdc_cases;
+
 use grpc_dc::dynamic::{
     FieldModel, FileModel, GenericMessage, GenericValue, MessageModel,
 };
@@ -31,7 +33,7 @@ fn model(full_name: &str, fields: Vec<FieldModel>, map_entry: bool) -> Arc<Messa
     })
 }
 
-fn corpus_file() -> FileModel {
+fn corpus_file(nums_type: i32) -> FileModel {
     // proto types: string=9 int32=5 message=11 enum=14 bytes=12
     // double=1 float=2 bool=8 fixed64=6 sint32=17
     let inner = model(
@@ -57,7 +59,7 @@ fn corpus_file() -> FileModel {
         vec![
             field(1, "inner", 11, false, ".shapes.Inner"),
             field(2, "hue", 14, false, ".shapes.Hue"),
-            field(3, "nums", 5, true, ""),
+            field(3, "nums", nums_type, true, ""),
             field(4, "by_name", 11, true, ".shapes.Outer.ByNameEntry"),
             field(5, "s", 9, false, ""),
             field(6, "num", 5, false, ""),
@@ -162,24 +164,9 @@ fn sample2() -> GenericMessage {
     m
 }
 
-fn golden2() -> Vec<u8> {
-    let hex = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../conformance/struct/golden2.hex"
-    ))
-    .expect("read golden2.hex");
-    let hex = hex.trim();
-    (0..hex.len() / 2)
-        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
-        .collect()
-}
-
-fn golden() -> Vec<u8> {
-    let hex = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../conformance/struct/golden.hex"
-    ))
-    .expect("read golden.hex");
+fn read_golden(name: &str) -> Vec<u8> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../conformance/struct");
+    let hex = std::fs::read_to_string(dir.join(name)).expect("read golden");
     let hex = hex.trim();
     (0..hex.len() / 2)
         .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
@@ -188,21 +175,28 @@ fn golden() -> Vec<u8> {
 
 #[test]
 fn shared_struct_codec_matches_corpus_golden() {
-    let file = corpus_file();
-    let outer = file.message(".shapes.Outer").unwrap();
-    let golden = golden();
-    let encoded = encode_struct(&outer, &sample(), &file).unwrap();
-    assert_eq!(encoded, golden, "shared Rust struct codec must match the Go golden");
-    let back = decode_struct(&outer, &golden, &file).unwrap();
-    let re = encode_struct(&outer, &back, &file).unwrap();
-    assert_eq!(re, golden, "shared Rust struct codec roundtrip mismatch");
+    use grpc_dc::dynamic::{TYPE_INT32, TYPE_SFIXED32};
+
+    for (kind, fixture) in [
+        (TYPE_INT32, "golden.hex"),
+        (TYPE_SFIXED32, "golden-sfixed32.hex"),
+    ] {
+        let file = corpus_file(kind);
+        let outer = file.message(".shapes.Outer").unwrap();
+        let golden = read_golden(fixture);
+        let encoded = encode_struct(&outer, &sample(), &file).unwrap();
+        assert_eq!(encoded, golden, "shared Rust encoder vs {fixture}");
+        let back = decode_struct(&outer, &golden, &file).unwrap();
+        let re = encode_struct(&outer, &back, &file).unwrap();
+        assert_eq!(re, golden, "shared Rust round trip vs {fixture}");
+    }
 }
 
 #[test]
 fn shared_struct_codec_matches_corpus_golden2() {
     let file = corpus_file2();
     let p2 = file.message(".shapes.P2").unwrap();
-    let golden = golden2();
+    let golden = read_golden("golden2.hex");
     let encoded = encode_struct(&p2, &sample2(), &file).unwrap();
     assert_eq!(encoded, golden, "shared Rust struct codec (P2) must match the Go golden2");
     // Decode into a zero-value GenericMessage: decode_struct only
@@ -215,9 +209,9 @@ fn shared_struct_codec_matches_corpus_golden2() {
 
 #[test]
 fn shared_struct_codec_rejects_garbage() {
-    let file = corpus_file();
+    let file = corpus_file(grpc_dc::dynamic::TYPE_INT32);
     let outer = file.message(".shapes.Outer").unwrap();
-    let golden = golden();
+    let golden = read_golden("golden.hex");
     // bad magic
     let mut bad = golden.clone();
     bad[0] = 0;
@@ -238,4 +232,52 @@ fn shared_struct_codec_rejects_garbage() {
     assert!(decode_struct(&outer, &bad, &file).is_err());
     // unknown message type propagates as error from encode path
     assert!(file.message(".shapes.Nope").is_err());
+}
+
+#[test]
+fn variable_regions_counts_and_unknown_tail_must_be_consistent() {
+    use grpc_dc::dynamic::{decode_generic, TYPE_SFIXED32};
+    let file = corpus_file(TYPE_SFIXED32);
+    let outer = file.message(".shapes.Outer").unwrap();
+    let golden = read_golden("golden-sfixed32.hex");
+    structdc_cases::check_outer(&golden, |data| {
+        let value = decode_struct(&outer, data, &file).ok()?;
+        Some(encode_struct(&outer, &value, &file).unwrap())
+    });
+
+    assert!(decode_generic(&outer, &[0x08, 1], &file).is_err());
+    let mut overflow = vec![0x0a];
+    overflow.extend([0xff; 9]);
+    overflow.push(1);
+    assert!(decode_generic(&outer, &overflow, &file).is_err());
+}
+
+#[test]
+fn recursive_values_are_bounded_in_both_encodings() {
+    use grpc_dc::dynamic::{decode_generic, encode_generic, TYPE_MESSAGE};
+    let mut file = FileModel::default();
+    let node = model("Node", vec![field(1, "child", TYPE_MESSAGE, false, ".Node")], false);
+    file.messages.insert(".Node".into(), node.clone());
+    let mut tree = GenericMessage::new();
+    for _ in 0..63 {
+        let mut parent = GenericMessage::new();
+        parent.set(1, tree);
+        tree = parent;
+    }
+    let valid = encode_struct(&node, &tree, &file).unwrap();
+    assert_eq!(decode_struct(&node, &valid, &file).unwrap(), tree);
+    // Add the 65th record by hand. The local encoder now rejects that
+    // depth, and the decoder must independently enforce the same limit.
+    let mut packed = valid[..24].to_vec();
+    packed[4..8].copy_from_slice(&((24 + valid.len()) as u32).to_le_bytes());
+    packed[20..24].copy_from_slice(&(valid.len() as u32).to_le_bytes());
+    packed.extend_from_slice(&valid);
+    let mut parent = GenericMessage::new();
+    parent.set(1, tree);
+    assert_eq!(encode_struct(&node, &parent, &file).unwrap_err().code,
+               grpc_dc::Code::ResourceExhausted);
+    let proto = encode_generic(&node, &parent, &file).unwrap();
+    for result in [decode_generic(&node, &proto, &file), decode_struct(&node, &packed, &file)] {
+        assert_eq!(result.unwrap_err().code, grpc_dc::Code::ResourceExhausted);
+    }
 }

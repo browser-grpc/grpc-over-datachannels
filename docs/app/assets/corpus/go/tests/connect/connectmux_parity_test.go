@@ -13,9 +13,14 @@ package connectmux
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
+	"time"
+
+	grpcdc "github.com/browser-grpc/grpc-over-datachannels/go"
 )
 
 func parityPair(t *testing.T) (*Mux, *Mux) {
@@ -103,7 +108,7 @@ func TestParityLargeFrame(t *testing.T) {
 	if _, err := server.OnMessage(frame); err != nil {
 		t.Fatal(err)
 	}
-	big := make([]byte, 200000)
+	big := make([]byte, 16*1024*1024)
 	for i := range big {
 		big[i] = byte(i % 251)
 	}
@@ -153,6 +158,202 @@ func TestParityConcurrentStreams(t *testing.T) {
 		if ev.Stream != step.id || string(ev.Payload) != step.msg {
 			t.Fatalf("routed event = %+v want stream %d %q", ev, step.id, step.msg)
 		}
+	}
+}
+
+func TestParityOnClose(t *testing.T) {
+	client := NewMux(true)
+	defer client.Close()
+	for i := 0; i < 4096; i++ {
+		if _, _, err := client.OpenStream("/svc/A", "streaming", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids, err := client.OnClose()
+	if err != nil || len(ids) != 4096 {
+		t.Fatalf("OnClose returned %d ids: %v", len(ids), err)
+	}
+	for i, id := range ids {
+		if id != uint32(2*i+1) {
+			t.Fatal("unexpected live stream", id)
+		}
+	}
+	if ids, err := client.OnClose(); err != nil || len(ids) != 0 {
+		t.Fatalf("second OnClose returned %v: %v", ids, err)
+	}
+}
+
+// Exercise the public server entry point. Its endpoint owns registration,
+// metadata, cancellation and handler lifetimes even when using Connect frames.
+type parityConn struct {
+	requests, replies chan []byte
+	calls             chan string
+}
+
+func (c *parityConn) RecvFrame() ([]byte, error) {
+	frame, ok := <-c.requests
+	if !ok {
+		return nil, io.EOF
+	}
+	return frame, nil
+}
+
+func (c *parityConn) SendFrame(frame []byte) error { c.replies <- frame; return nil }
+func (c *parityConn) Peer(int)                     {}
+func (c *parityConn) Bytes(int, int)               {}
+func (c *parityConn) BeginRPC(path string) func(string, string, string) {
+	return func(status, _, _ string) { c.calls <- path + " " + status }
+}
+
+func TestParityServerEndpoint(t *testing.T) {
+	conn := &parityConn{make(chan []byte, 32), make(chan []byte, 32), make(chan string, 8)}
+	server := grpcdc.NewServer()
+	server.SetMonitor(conn)
+	server.AddInterceptor(func(ctx context.Context, info grpcdc.CallInfo) (context.Context, *grpcdc.StatusError) {
+		if info.Metadata["x-policy"] == "deny" {
+			return nil, grpcdc.NewStatus(grpcdc.CodePermissionDenied, "denied")
+		}
+		return ctx, nil
+	})
+	const path = "/svc/Watch"
+	started := make(chan context.Context, 8)
+	handler := func(ctx context.Context, req *grpcdc.RequestStream, sink grpcdc.ServerSink) error {
+		started <- ctx
+		for {
+			payload, err := req.RecvRaw()
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if err := sink.Send(payload); err != nil {
+				return err
+			}
+		}
+	}
+	server.RegisterService(grpcdc.ServiceDesc{Methods: []grpcdc.Method{
+		{Path: path, Kind: grpcdc.KindBidi, Handler: handler},
+	}})
+	closed := make(chan error, 1)
+	go func() { closed <- ServeConnectMuxServer(server, conn) }()
+	client := NewMux(true)
+	defer client.Close()
+	disconnected := false
+	defer func() {
+		if !disconnected {
+			close(conn.requests)
+		}
+	}()
+	send := func(frame []byte, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.requests <- frame
+	}
+	open := func(md map[string][]string) uint32 {
+		t.Helper()
+		id, frame, err := client.OpenStream(path, "streaming", md)
+		send(frame, err)
+		return id
+	}
+	reply := func(id uint32, kind int, want string) {
+		t.Helper()
+		select {
+		case frame := <-conn.replies:
+			ev, err := client.OnMessage(frame)
+			if err != nil || ev.Stream != id || ev.Kind != kind || !bytes.Contains(ev.Payload, []byte(want)) {
+				t.Fatalf("want stream %d kind %d containing %q, got %+v, %v", id, kind, want, ev, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no response for stream %d", id)
+		}
+	}
+	checkCall := func(status string) {
+		t.Helper()
+		select {
+		case result := <-conn.calls:
+			if status != "" && result != path+" "+status {
+				t.Fatalf("monitor reported %q", result)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("handler did not finish")
+		}
+	}
+
+	denied := open(map[string][]string{"x-policy": {"deny"}})
+	send(client.HalfClose(denied))
+	reply(denied, EventEnd, "permission_denied")
+	if len(started) != 0 {
+		t.Fatal("denied call reached the handler")
+	}
+	idle := func() (uint32, context.Context) {
+		t.Helper()
+		id := open(map[string][]string{"connect-timeout-ms": {"20000"}})
+		select {
+		case ctx := <-started:
+			if _, ok := ctx.Deadline(); !ok {
+				t.Fatal("Connect timeout was lost")
+			}
+			return id, ctx
+		case <-time.After(3 * time.Second):
+			t.Fatal("handler did not start")
+			return 0, nil
+		}
+	}
+	first, ctx := idle()
+	send(client.Reset(first, 1, "stop"))
+	checkCall("CANCELLED")
+	if ctx.Err() != context.Canceled {
+		t.Fatal("reset did not cancel handler context")
+	}
+
+	next, _ := idle()
+	invalid := open(map[string][]string{"connect-timeout-ms": {"invalid"}})
+	reply(invalid, EventReset, "invalid_argument")
+	broken, ctx := idle()
+	bad, err := client.Data(broken, []byte("broken"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.requests <- bad[:len(bad)-1]
+	reply(broken, EventReset, "invalid_argument")
+	checkCall(grpcdc.CodeInvalidArgument.Name())
+	if ctx.Err() != context.Canceled {
+		t.Fatal("malformed DATA did not wake its own handler")
+	}
+
+	resetID, _ := idle()
+	reset, err := client.Reset(resetID, 1, "stop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Even a malformed reset wakes the handler. No reset is echoed
+	// to the peer before the still-open call's next response.
+	conn.requests <- reset[:len(reset)-1]
+	checkCall(grpcdc.CodeInvalidArgument.Name())
+
+	send(client.Data(next, []byte("after")))
+	send(client.HalfClose(next))
+	reply(next, EventData, "after")
+	reply(next, EventEnd, "{}")
+	checkCall("OK")
+
+	_, ctx = idle()
+	close(conn.requests)
+	disconnected = true
+	select {
+	case err := <-closed:
+		if err != io.EOF {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("server did not return on disconnect")
+	}
+	checkCall("")
+	if ctx.Err() != context.Canceled {
+		t.Fatal("disconnect did not cancel handler context")
 	}
 }
 

@@ -21,85 +21,12 @@
 //!   --sasl-scram-sha-256 USER PASS
 //!   --sasl-scram-sha-512 USER PASS
 
-use bytes::Bytes;
-use grpc_dc::{DcTransport, Server, Status};
+use grpc_dc::{DcTransport, Server};
 use kafka_service::stub::kafka_service;
 use kafka_native::{KafkaConfig, SaslConfig, TlsConfig};
 use kafka_service::{processor_context_service, streams_service, KafkaService, StreamsService};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-struct StdioDc {
-    tx: tokio::sync::Mutex<tokio::io::Stdout>,
-    rx: tokio::sync::Mutex<tokio::io::Stdin>,
-}
-
-#[grpc_dc::async_trait]
-impl DcTransport for StdioDc {
-    async fn send(&self, msg: Bytes) -> Result<(), Status> {
-        let mut tx = self.tx.lock().await;
-        tx.write_u32(msg.len() as u32)
-            .await
-            .map_err(|e| Status::unavailable(format!("stdio write: {e}")))?;
-        tx.write_all(&msg)
-            .await
-            .map_err(|e| Status::unavailable(format!("stdio write: {e}")))?;
-        tx.flush()
-            .await
-            .map_err(|e| Status::unavailable(format!("stdio write: {e}")))?;
-        Ok(())
-    }
-
-    async fn next(&self) -> Option<Result<Bytes, Status>> {
-        let mut rx = self.rx.lock().await;
-        let len = match rx.read_u32().await {
-            Ok(n) => n as usize,
-            Err(_) => return None,
-        };
-        let mut buf = vec![0u8; len];
-        match rx.read_exact(&mut buf).await {
-            Ok(_) => Some(Ok(Bytes::from(buf))),
-            Err(e) => Some(Err(Status::unavailable(format!("stdio read: {e}")))),
-        }
-    }
-}
-
-/// One accepted length-prefixed TCP connection as a DcTransport.
-struct TcpDc {
-    tx: tokio::sync::Mutex<tokio::net::tcp::OwnedWriteHalf>,
-    rx: tokio::sync::Mutex<tokio::net::tcp::OwnedReadHalf>,
-}
-
-#[grpc_dc::async_trait]
-impl DcTransport for TcpDc {
-    async fn send(&self, msg: Bytes) -> Result<(), Status> {
-        let mut tx = self.tx.lock().await;
-        tx.write_u32(msg.len() as u32)
-            .await
-            .map_err(|e| Status::unavailable(format!("tcp write: {e}")))?;
-        tx.write_all(&msg)
-            .await
-            .map_err(|e| Status::unavailable(format!("tcp write: {e}")))?;
-        tx.flush()
-            .await
-            .map_err(|e| Status::unavailable(format!("tcp write: {e}")))?;
-        Ok(())
-    }
-
-    async fn next(&self) -> Option<Result<Bytes, Status>> {
-        let mut rx = self.rx.lock().await;
-        let len = match rx.read_u32().await {
-            Ok(n) => n as usize,
-            Err(_) => return None,
-        };
-        let mut buf = vec![0u8; len];
-        match rx.read_exact(&mut buf).await {
-            Ok(_) => Some(Ok(Bytes::from(buf))),
-            Err(e) => Some(Err(Status::unavailable(format!("tcp read: {e}")))),
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HostMode {
@@ -143,7 +70,7 @@ impl Options {
         let mut index = 0;
         while index < args.len() {
             let arg = &args[index];
-            let mut value = |index: &mut usize| -> Result<String, String> {
+            let value = |index: &mut usize| -> Result<String, String> {
                 *index += 1;
                 args.get(*index)
                     .cloned()
@@ -213,6 +140,10 @@ fn usage() -> String {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.as_slice(), [arg] if arg == "--help" || arg == "-h") {
+        println!("{}", usage());
+        return Ok(());
+    }
     let options = match Options::parse(&args) {
         Ok(options) => options,
         Err(error) => {
@@ -243,10 +174,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let streams = Arc::new(StreamsService::new(service.broker.clone()));
     match options.mode {
         HostMode::Stdio => {
-            let transport: Arc<dyn DcTransport> = Arc::new(StdioDc {
-                tx: tokio::sync::Mutex::new(tokio::io::stdout()),
-                rx: tokio::sync::Mutex::new(tokio::io::stdin()),
-            });
+            let transport: Arc<dyn DcTransport> = Arc::new(grpc_dc::stdio_dc());
             Server::serve(transport, service_defs(&service, &streams)).await;
         }
         HostMode::Tcp => {
@@ -279,10 +207,7 @@ async fn serve_tcp(
         let streams = streams.clone();
         tokio::spawn(async move {
             let (read_half, write_half) = socket.into_split();
-            let transport: Arc<dyn DcTransport> = Arc::new(TcpDc {
-                tx: tokio::sync::Mutex::new(write_half),
-                rx: tokio::sync::Mutex::new(read_half),
-            });
+            let transport: Arc<dyn DcTransport> = Arc::new(grpc_dc::StreamDc::new(read_half, write_half));
             Server::serve(transport, service_defs(&service, &streams)).await;
         });
     }

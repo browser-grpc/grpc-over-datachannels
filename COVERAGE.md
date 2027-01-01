@@ -4,22 +4,22 @@ Follow the counts to inspect matching files. Names come from the linked test and
 
 | Language | Echo | Behavior | Deadline | Cancel | Tracing | Interop | Dynamic | Struct | Event bus | Kafka | HTTP/2 | Connect | Signaling | Rendezvous | WebRTC | Wire |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| [C](c/TESTS.md) | [7](#c-echo) | [2](#c-behavior) | — | — | — | [13](#c-interop) | — | [2](#c-struct) | [2](#c-eventbus) | — | — | [3](#c-connect) | — | — | [1](#c-webrtc) | [1](#c-wire) |
-| [C++](cpp/TESTS.md) | [10](#cpp-echo) | [6](#cpp-behavior) | [1](#cpp-deadline) | — | [1](#cpp-tracing) | [7](#cpp-interop) | [3](#cpp-dynamic) | [2](#cpp-struct) | [2](#cpp-eventbus) | [8](#cpp-kafka) | — | [2](#cpp-connect) | — | — | [1](#cpp-webrtc) | [2](#cpp-wire) |
+| [C](c/TESTS.md) | [7](#c-echo) | [2](#c-behavior) | — | — | — | [14](#c-interop) | — | [2](#c-struct) | [2](#c-eventbus) | — | — | [3](#c-connect) | — | — | [1](#c-webrtc) | [1](#c-wire) |
+| [C++](cpp/TESTS.md) | [10](#cpp-echo) | [6](#cpp-behavior) | [1](#cpp-deadline) | — | [1](#cpp-tracing) | [7](#cpp-interop) | [3](#cpp-dynamic) | [3](#cpp-struct) | [2](#cpp-eventbus) | [8](#cpp-kafka) | — | [2](#cpp-connect) | — | — | [1](#cpp-webrtc) | [2](#cpp-wire) |
 | [C#](csharp/TESTS.md) | [15](#csharp-echo) | [4](#csharp-behavior) | [1](#csharp-deadline) | — | [1](#csharp-tracing) | [40](#csharp-interop) | [3](#csharp-dynamic) | [4](#csharp-struct) | [2](#csharp-eventbus) | [4](#csharp-kafka) | [1](#csharp-http2) | [5](#csharp-connect) | — | — | [1](#csharp-webrtc) | [2](#csharp-wire) |
 | [Dart](dart/TESTS.md) | [14](#dart-echo) | [4](#dart-behavior) | [1](#dart-deadline) | — | [1](#dart-tracing) | [7](#dart-interop) | [3](#dart-dynamic) | [6](#dart-struct) | [2](#dart-eventbus) | [4](#dart-kafka) | [1](#dart-http2) | [3](#dart-connect) | — | — | [1](#dart-webrtc) | [2](#dart-wire) |
-| [Go](go/TESTS.md) | [13](#go-echo) | [5](#go-behavior) | [1](#go-deadline) | [2](#go-cancel) | [1](#go-tracing) | [4](#go-interop) | [3](#go-dynamic) | [3](#go-struct) | [5](#go-eventbus) | [5](#go-kafka) | [2](#go-http2) | [3](#go-connect) | [1](#go-signaling) | [2](#go-rendezvous) | [3](#go-webrtc) | [3](#go-wire) |
+| [Go](go/TESTS.md) | [11](#go-echo) | [5](#go-behavior) | [1](#go-deadline) | [2](#go-cancel) | [1](#go-tracing) | [4](#go-interop) | [3](#go-dynamic) | [1](#go-struct) | [5](#go-eventbus) | [5](#go-kafka) | [2](#go-http2) | [3](#go-connect) | [1](#go-signaling) | [2](#go-rendezvous) | [3](#go-webrtc) | [3](#go-wire) |
 | [Java](java/TESTS.md) | [14](#java-echo) | [4](#java-behavior) | [1](#java-deadline) | — | [1](#java-tracing) | [40](#java-interop) | [3](#java-dynamic) | [3](#java-struct) | [2](#java-eventbus) | [4](#java-kafka) | [1](#java-http2) | [5](#java-connect) | — | — | [1](#java-webrtc) | [2](#java-wire) |
-| [JavaScript](js/TESTS.md) | [8](#js-echo) | [4](#js-behavior) | [1](#js-deadline) | — | [5](#js-tracing) | [18](#js-interop) | [3](#js-dynamic) | [1](#js-struct) | [2](#js-eventbus) | [6](#js-kafka) | [3](#js-http2) | [10](#js-connect) | [1](#js-signaling) | [1](#js-rendezvous) | [2](#js-webrtc) | [1](#js-wire) |
+| [JavaScript](js/TESTS.md) | [8](#js-echo) | [4](#js-behavior) | [2](#js-deadline) | — | [5](#js-tracing) | [18](#js-interop) | [3](#js-dynamic) | [1](#js-struct) | [2](#js-eventbus) | [6](#js-kafka) | [6](#js-http2) | [11](#js-connect) | [2](#js-signaling) | [1](#js-rendezvous) | [2](#js-webrtc) | [3](#js-wire) |
 | [Kotlin](kotlin/TESTS.md) | [11](#kotlin-echo) | [4](#kotlin-behavior) | [1](#kotlin-deadline) | — | [1](#kotlin-tracing) | [16](#kotlin-interop) | [3](#kotlin-dynamic) | [3](#kotlin-struct) | [2](#kotlin-eventbus) | [2](#kotlin-kafka) | [1](#kotlin-http2) | [3](#kotlin-connect) | — | — | [1](#kotlin-webrtc) | [2](#kotlin-wire) |
 | [Lua](lua/TESTS.md) | [9](#lua-echo) | [4](#lua-behavior) | [1](#lua-deadline) | — | [1](#lua-tracing) | [7](#lua-interop) | [3](#lua-dynamic) | [1](#lua-struct) | [3](#lua-eventbus) | [8](#lua-kafka) | — | [4](#lua-connect) | — | — | [1](#lua-webrtc) | [2](#lua-wire) |
 | [PHP](php/TESTS.md) | [9](#php-echo) | [4](#php-behavior) | [1](#php-deadline) | — | [1](#php-tracing) | [7](#php-interop) | [3](#php-dynamic) | [1](#php-struct) | [2](#php-eventbus) | [2](#php-kafka) | — | [3](#php-connect) | — | — | [1](#php-webrtc) | [2](#php-wire) |
 | [Python](python/TESTS.md) | [8](#python-echo) | [5](#python-behavior) | [1](#python-deadline) | — | [2](#python-tracing) | [5](#python-interop) | [3](#python-dynamic) | [1](#python-struct) | [2](#python-eventbus) | [4](#python-kafka) | [1](#python-http2) | [3](#python-connect) | — | — | [1](#python-webrtc) | [2](#python-wire) |
-| [Ruby](ruby/TESTS.md) | [9](#ruby-echo) | [4](#ruby-behavior) | [1](#ruby-deadline) | — | [1](#ruby-tracing) | [16](#ruby-interop) | [3](#ruby-dynamic) | [1](#ruby-struct) | [2](#ruby-eventbus) | [2](#ruby-kafka) | — | [3](#ruby-connect) | — | — | [1](#ruby-webrtc) | [2](#ruby-wire) |
-| [Rust](rust/TESTS.md) | [10](#rust-echo) | [4](#rust-behavior) | [1](#rust-deadline) | — | [2](#rust-tracing) | [6](#rust-interop) | [3](#rust-dynamic) | [3](#rust-struct) | [2](#rust-eventbus) | [6](#rust-kafka) | [1](#rust-http2) | [1](#rust-connect) | [1](#rust-signaling) | [3](#rust-rendezvous) | [3](#rust-webrtc) | [1](#rust-wire) |
+| [Ruby](ruby/TESTS.md) | [9](#ruby-echo) | [4](#ruby-behavior) | [1](#ruby-deadline) | — | [1](#ruby-tracing) | [17](#ruby-interop) | [3](#ruby-dynamic) | [1](#ruby-struct) | [2](#ruby-eventbus) | [2](#ruby-kafka) | — | [3](#ruby-connect) | — | — | [1](#ruby-webrtc) | [2](#ruby-wire) |
+| [Rust](rust/TESTS.md) | [12](#rust-echo) | [4](#rust-behavior) | [1](#rust-deadline) | — | [2](#rust-tracing) | [7](#rust-interop) | [3](#rust-dynamic) | [5](#rust-struct) | [2](#rust-eventbus) | [6](#rust-kafka) | [2](#rust-http2) | [1](#rust-connect) | [1](#rust-signaling) | [3](#rust-rendezvous) | [3](#rust-webrtc) | [3](#rust-wire) |
 | [Scala](scala/TESTS.md) | [11](#scala-echo) | [4](#scala-behavior) | [1](#scala-deadline) | — | [1](#scala-tracing) | [16](#scala-interop) | [3](#scala-dynamic) | [3](#scala-struct) | [2](#scala-eventbus) | [2](#scala-kafka) | [1](#scala-http2) | [3](#scala-connect) | — | — | [1](#scala-webrtc) | [2](#scala-wire) |
-| [Swift](swift/TESTS.md) | [11](#swift-echo) | [4](#swift-behavior) | [1](#swift-deadline) | — | [1](#swift-tracing) | [16](#swift-interop) | [3](#swift-dynamic) | [5](#swift-struct) | [2](#swift-eventbus) | [2](#swift-kafka) | [1](#swift-http2) | [3](#swift-connect) | — | — | [1](#swift-webrtc) | [2](#swift-wire) |
-| [Zig](zig/TESTS.md) | [10](#zig-echo) | [4](#zig-behavior) | [1](#zig-deadline) | — | [1](#zig-tracing) | [16](#zig-interop) | [3](#zig-dynamic) | [2](#zig-struct) | [4](#zig-eventbus) | [8](#zig-kafka) | [1](#zig-http2) | [3](#zig-connect) | — | — | [1](#zig-webrtc) | [2](#zig-wire) |
+| [Swift](swift/TESTS.md) | [11](#swift-echo) | [4](#swift-behavior) | [1](#swift-deadline) | — | [1](#swift-tracing) | [16](#swift-interop) | [3](#swift-dynamic) | [5](#swift-struct) | [2](#swift-eventbus) | [2](#swift-kafka) | [2](#swift-http2) | [3](#swift-connect) | — | — | [1](#swift-webrtc) | [2](#swift-wire) |
+| [Zig](zig/TESTS.md) | [10](#zig-echo) | [4](#zig-behavior) | [1](#zig-deadline) | — | [1](#zig-tracing) | [17](#zig-interop) | [3](#zig-dynamic) | [3](#zig-struct) | [4](#zig-eventbus) | [8](#zig-kafka) | [2](#zig-http2) | [3](#zig-connect) | — | — | [1](#zig-webrtc) | [2](#zig-wire) |
 
 ### c-echo
 
@@ -41,6 +41,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 - [tests/interop_cases.h](c/tests/interop_cases.h)
 - [examples/interop/empty_grpc_dc.h](c/examples/interop/empty_grpc_dc.h)
 - [examples/interop/empty_messages.h](c/examples/interop/empty_messages.h)
+- [examples/interop/grpc_dc_protobuf.h](c/examples/interop/grpc_dc_protobuf.h)
 - [examples/interop/interop_service_impl.h](c/examples/interop/interop_service_impl.h)
 - [examples/interop/messages_grpc_dc.h](c/examples/interop/messages_grpc_dc.h)
 - [examples/interop/messages_messages.h](c/examples/interop/messages_messages.h)
@@ -126,6 +127,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 
 - [tests/test_struct_codec.cpp](cpp/tests/test_struct_codec.cpp)
 - [examples/echo_struct.hpp](cpp/examples/echo_struct.hpp)
+- [examples/grpc_dc_struct.hpp](cpp/examples/grpc_dc_struct.hpp)
 
 ### cpp-eventbus
 
@@ -380,8 +382,6 @@ Follow the counts to inspect matching files. Names come from the linked test and
 - [examples/echo_pb.go](go/examples/echo_pb.go)
 - [examples/echo_server_stdio/main.go](go/examples/echo_server_stdio/main.go)
 - [examples/echo_service.go](go/examples/echo_service.go)
-- [examples/echo_structdc.go](go/examples/echo_structdc.go)
-- [examples/echo_structdc_nocgo.go](go/examples/echo_structdc_nocgo.go)
 
 ### go-behavior
 
@@ -420,8 +420,6 @@ Follow the counts to inspect matching files. Names come from the linked test and
 ### go-struct
 
 - [struct_codec_test.go](go/struct_codec_test.go)
-- [examples/echo_structdc.go](go/examples/echo_structdc.go)
-- [examples/echo_structdc_nocgo.go](go/examples/echo_structdc_nocgo.go)
 
 ### go-eventbus
 
@@ -612,6 +610,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 ### js-deadline
 
 - [test/deadline.test.js](js/test/deadline.test.js)
+- [test/signaling_deadline.test.js](js/test/signaling_deadline.test.js)
 
 ### js-tracing
 
@@ -668,6 +667,9 @@ Follow the counts to inspect matching files. Names come from the linked test and
 
 ### js-http2
 
+- [test/http2-stack-matrix.mjs](js/test/http2-stack-matrix.mjs)
+- [test/http2-test-identity.mjs](js/test/http2-test-identity.mjs)
+- [test/http2_lifecycle.test.js](js/test/http2_lifecycle.test.js)
 - [test/http2_oracle.test.js](js/test/http2_oracle.test.js)
 - [test/http2_stats.test.js](js/test/http2_stats.test.js)
 - [test/http2_tls_fixture.mjs](js/test/http2_tls_fixture.mjs)
@@ -677,6 +679,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 - [test/connect-http-matrix.mjs](js/test/connect-http-matrix.mjs)
 - [test/connect-matrix.mjs](js/test/connect-matrix.mjs)
 - [test/connect-native.mjs](js/test/connect-native.mjs)
+- [test/connect_flow.test.js](js/test/connect_flow.test.js)
 - [test/connectbridge.test.js](js/test/connectbridge.test.js)
 - [test/connectdc.test.js](js/test/connectdc.test.js)
 - [test/connectmux.test.js](js/test/connectmux.test.js)
@@ -688,6 +691,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 ### js-signaling
 
 - [test/signaling.test.js](js/test/signaling.test.js)
+- [test/signaling_deadline.test.js](js/test/signaling_deadline.test.js)
 
 ### js-rendezvous
 
@@ -700,6 +704,8 @@ Follow the counts to inspect matching files. Names come from the linked test and
 
 ### js-wire
 
+- [test/codec-wire.mjs](js/test/codec-wire.mjs)
+- [test/dcs1-mux-wire.mjs](js/test/dcs1-mux-wire.mjs)
 - [test/struct_codec.test.js](js/test/struct_codec.test.js)
 
 ### kotlin-echo
@@ -1055,6 +1061,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 - [tests/test_interop_server_oracle.rb](ruby/tests/test_interop_server_oracle.rb)
 - [examples/interop/empty_grpc_dc.rb](ruby/examples/interop/empty_grpc_dc.rb)
 - [examples/interop/empty_pb.rb](ruby/examples/interop/empty_pb.rb)
+- [examples/interop/grpc_dc_support.rb](ruby/examples/interop/grpc_dc_support.rb)
 - [examples/interop/messages_grpc_dc.rb](ruby/examples/interop/messages_grpc_dc.rb)
 - [examples/interop/messages_pb.rb](ruby/examples/interop/messages_pb.rb)
 - [examples/interop/orca_grpc_dc.rb](ruby/examples/interop/orca_grpc_dc.rb)
@@ -1104,12 +1111,14 @@ Follow the counts to inspect matching files. Names come from the linked test and
 ### rust-echo
 
 - [tests/echo_e2e.rs](rust/tests/echo_e2e.rs)
+- [tests/support/echo_service.rs](rust/tests/support/echo_service.rs)
 - [examples/direct_echo.rs](rust/examples/direct_echo.rs)
 - [examples/dynamic_echo_server_stdio/main.rs](rust/examples/dynamic_echo_server_stdio/main.rs)
 - [examples/dynamic_echo_server_stdio/service.rs](rust/examples/dynamic_echo_server_stdio/service.rs)
 - [examples/echo_client_stdio.rs](rust/examples/echo_client_stdio.rs)
+- [examples/echo_demo/calls.rs](rust/examples/echo_demo/calls.rs)
 - [examples/echo_demo/main.rs](rust/examples/echo_demo/main.rs)
-- [examples/echo_demo/pb_message_impl.rs](rust/examples/echo_demo/pb_message_impl.rs)
+- [examples/echo_demo/service.rs](rust/examples/echo_demo/service.rs)
 - [examples/echo_server_stdio.rs](rust/examples/echo_server_stdio.rs)
 - [examples/eth_echo.rs](rust/examples/eth_echo.rs)
 - [examples/rendezvous_echo.rs](rust/examples/rendezvous_echo.rs)
@@ -1135,6 +1144,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 - [tests/interop_oracle.rs](rust/tests/interop_oracle.rs)
 - [tests/interop_wrapper.rs](rust/tests/interop_wrapper.rs)
 - [tests/interop_wrapper_server.rs](rust/tests/interop_wrapper_server.rs)
+- [tests/oracle_support/interop.rs](rust/tests/oracle_support/interop.rs)
 - [examples/interop_server_stdio/main.rs](rust/examples/interop_server_stdio/main.rs)
 - [examples/interop_server_stdio/pb_glue.rs](rust/examples/interop_server_stdio/pb_glue.rs)
 - [../js/test/interop-matrix.mjs](rust/../js/test/interop-matrix.mjs)
@@ -1148,6 +1158,8 @@ Follow the counts to inspect matching files. Names come from the linked test and
 ### rust-struct
 
 - [tests/struct_codec.rs](rust/tests/struct_codec.rs)
+- [tests/struct_ffi.rs](rust/tests/struct_ffi.rs)
+- [tests/structdc_cases/mod.rs](rust/tests/structdc_cases/mod.rs)
 - [tests/structdc_corpus.rs](rust/tests/structdc_corpus.rs)
 - [tests/structdc_negotiation.rs](rust/tests/structdc_negotiation.rs)
 
@@ -1168,6 +1180,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 ### rust-http2
 
 - [tests/http2_robustness.rs](rust/tests/http2_robustness.rs)
+- [tests/http2_tls.rs](rust/tests/http2_tls.rs)
 
 ### rust-connect
 
@@ -1192,6 +1205,8 @@ Follow the counts to inspect matching files. Names come from the linked test and
 ### rust-wire
 
 - [tests/struct_codec.rs](rust/tests/struct_codec.rs)
+- [examples/codec_bench.rs](rust/examples/codec_bench.rs)
+- [examples/codec_bench/scatter.rs](rust/examples/codec_bench/scatter.rs)
 
 ### scala-echo
 
@@ -1356,6 +1371,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 
 ### swift-http2
 
+- [tests/Http2TlsChecks.swift](swift/tests/Http2TlsChecks.swift)
 - [tests/TestHttp2Oracle.swift](swift/tests/TestHttp2Oracle.swift)
 
 ### swift-connect
@@ -1409,6 +1425,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 - [tests/test_interop_server_oracle.zig](zig/tests/test_interop_server_oracle.zig)
 - [examples/interop/empty_grpc_dc.zig](zig/examples/interop/empty_grpc_dc.zig)
 - [examples/interop/empty_messages.zig](zig/examples/interop/empty_messages.zig)
+- [examples/interop/grpc_dc_protobuf.zig](zig/examples/interop/grpc_dc_protobuf.zig)
 - [examples/interop/messages_grpc_dc.zig](zig/examples/interop/messages_grpc_dc.zig)
 - [examples/interop/messages_messages.zig](zig/examples/interop/messages_messages.zig)
 - [examples/interop/orca_grpc_dc.zig](zig/examples/interop/orca_grpc_dc.zig)
@@ -1430,6 +1447,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 
 - [tests/test_struct_codec.zig](zig/tests/test_struct_codec.zig)
 - [examples/echo_struct.zig](zig/examples/echo_struct.zig)
+- [examples/grpc_dc_struct.zig](zig/examples/grpc_dc_struct.zig)
 
 ### zig-eventbus
 
@@ -1451,6 +1469,7 @@ Follow the counts to inspect matching files. Names come from the linked test and
 
 ### zig-http2
 
+- [tests/http2_tls_checks.zig](zig/tests/http2_tls_checks.zig)
 - [tests/test_http2_oracle.zig](zig/tests/test_http2_oracle.zig)
 
 ### zig-connect

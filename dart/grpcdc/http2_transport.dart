@@ -23,6 +23,7 @@ class Http2Transport implements Transport {
   static const int h2Ping = 0x6;
   static const int h2WindowUpdate = 0x8;
   static const int h2Continuation = 0x9;
+  static const _resetCodes = <int>[13, 13, 13, 8, 13, 13, 13, 14, 1, 13, 13, 8, 7, 13];
   static const int flagEndStream = 0x1;
   static const int flagEndHeaders = 0x4;
   static const int flagAck = 0x1;
@@ -191,10 +192,16 @@ class Http2Transport implements Transport {
     _writeFrame(h2Settings, 0, 0, Uint8List(0));
   }
 
+  static Future<Socket> _connect(String host, int port) async {
+    final socket = await Socket.connect(host, port);
+    socket.setOption(SocketOption.tcpNoDelay, true);
+    return socket;
+  }
+
   /// Cleartext (h2c, prior knowledge) connection to authority.
   static Future<Http2Transport> dial(String authority) async {
     final (host, port) = _splitAuthority(authority, 80);
-    final socket = await Socket.connect(host, port);
+    final socket = await _connect(host, port);
     return Http2Transport._(authority, 'http', socket);
   }
 
@@ -204,7 +211,7 @@ class Http2Transport implements Transport {
   static Future<Http2Transport> dialTls(String authority, SecurityContext context,
       {String? serverName}) async {
     final (host, port) = _splitAuthority(authority, 443);
-    final raw = await Socket.connect(host, port);
+    final raw = await _connect(host, port);
     final secure = await SecureSocket.secure(raw,
         host: serverName ?? host,
         context: context,
@@ -384,8 +391,14 @@ class Http2Transport implements Transport {
         }
         break;
       case h2RstStream:
-        _emit(Wire.frameRst, streamId,
-            utf8.encode('{"code":8,"message":"rst stream"}'));
+        final reset = payload.length == 4
+            ? ByteData.sublistView(payload).getUint32(0)
+            : _resetCodes.length;
+        final code = reset < _resetCodes.length ? _resetCodes[reset] : Wire.codeUnknown;
+        if (!_controller.isClosed) {
+          _controller.add(Codec.statusFrame(
+              Wire.frameRst, streamId, StatusException(code, 'rst stream')));
+        }
         break;
       case h2Headers:
       case h2Continuation:

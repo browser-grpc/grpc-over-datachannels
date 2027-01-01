@@ -44,7 +44,34 @@ public static class Program {
         return sb.ToString();
     }
 
+    static void CheckProtobuf<T>(string path) where T : Grpcdc.IMarshaler, Grpcdc.IUnmarshaler, new() {
+#if GRPC_DC_WORKER
+        var lines = path.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+#else
+        var lines = System.IO.File.ReadLines(path);
+#endif
+        foreach (string line in lines) {
+            var test = line.Split(' ');
+            var message = new T();
+            var bytes = Convert.FromHexString(test[0]);
+            try {
+                message.UnmarshalDc(bytes);
+            } catch (ArgumentException) when (test[1] == "-") {
+                continue;
+            }
+            if (test[1] == "-" || !message.MarshalDc().AsSpan().SequenceEqual(Convert.FromHexString(test[1])))
+                throw new Exception($"protobuf round trip failed for {bytes.Length} bytes");
+        }
+    }
+
     public static int Main(string[] args) {
+#if GRPC_DC_WORKER
+        WorkerControl.Install();
+#else
+        if (Environment.GetEnvironmentVariable("GRPC_DC_CORPUS_LINKED") == "1") Grpcdc.RustControl.Install();
+#endif
+        CheckProtobuf<Inner>(args[2]);
+        CheckProtobuf<WireSample>(args[3]);
         var goldenHex = args[0];
         var golden = new byte[goldenHex.Length / 2];
         for (var i = 0; i < golden.Length; i++)

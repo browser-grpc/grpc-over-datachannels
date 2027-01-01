@@ -13,35 +13,22 @@ public final class CreateAclsResponse implements grpcdc.Marshaler, grpcdc.Unmars
     @Override
     public byte[] marshalDc() {
         KafkaPb.Writer pbW = new KafkaPb.Writer();
-        if (errorCodes != null && !errorCodes.isEmpty()) {
-            KafkaPb.Writer pbPayload = new KafkaPb.Writer();
-            for (Integer pbX : errorCodes) pbPayload.varint(pbX);
-            pbW.bytesField(1, pbPayload.toBytes());
-        }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        pbW.packed(1, errorCodes, (pbOut, pbX) -> pbOut.varint(pbX));
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         errorCodes = new java.util.ArrayList<>();
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
-                    if (pbField.wire == 2) {
-                        KafkaPb.Reader pbSub = new KafkaPb.Reader(pbField.bytesValue);
-                        while (!pbSub.done()) {
-                            errorCodes.add((int) pbSub.varint());
-                        }
-                    } else {
-                        errorCodes.add((int) pbField.varintValue);
-                    }
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0, (1 << 3) | 2 -> {
+                    pbField.numbers(0, pbValue -> errorCodes.add((int) pbValue));
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

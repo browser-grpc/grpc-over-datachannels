@@ -55,14 +55,16 @@ pub(crate) mod batch {
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
     use std::os::unix::io::AsRawFd;
 
-    pub const BATCH: usize = 16;
+    pub const BATCH: usize = crate::dtls::RECORD_BATCH;
 
+    #[derive(Clone, Copy, Default)]
     #[repr(C)]
     struct Iovec {
         base: *mut c_void,
         len: usize,
     }
 
+    #[derive(Clone, Copy, Default)]
     #[repr(C)]
     struct Msghdr {
         name: *mut c_void,
@@ -74,6 +76,7 @@ pub(crate) mod batch {
         flags: i32,
     }
 
+    #[derive(Clone, Copy, Default)]
     #[repr(C)]
     struct Mmsghdr {
         hdr: Msghdr,
@@ -116,46 +119,100 @@ pub(crate) mod batch {
         }
     }
 
-    /// Send every packet to `dest` in one sendmmsg syscall;
-    /// a partial batch (rare) finishes with plain send_to.
     pub fn sendmmsg_batch(
         socket: &UdpSocket,
         packets: &[Vec<u8>],
         dest: SocketAddr,
     ) -> io::Result<()> {
-        if packets.is_empty() {
-            return Ok(());
-        }
+        send_parts(socket, packets, dest, |p| [p.as_slice()])
+    }
+
+    pub fn send_records(
+        socket: &UdpSocket,
+        records: &[crate::dtls::SealedRecord],
+        dest: SocketAddr,
+    ) -> io::Result<()> {
+        send_parts(socket, records, dest, crate::dtls::SealedRecord::parts)
+    }
+
+    // The iovecs for each datagram share one message header. The kernel
+    // sends whole UDP datagrams, so partial progress is counted in messages.
+    pub(super) fn send_parts<T, const N: usize>(
+        socket: &UdpSocket,
+        packets: &[T],
+        dest: SocketAddr,
+        parts: fn(&T) -> [&[u8]; N],
+    ) -> io::Result<()> {
         let (storage, namelen) = encode_addr(&dest);
-        let mut iovecs: Vec<Iovec> = packets
-            .iter()
-            .map(|p| Iovec {
-                base: p.as_ptr() as *mut c_void,
-                len: p.len(),
-            })
-            .collect();
-        let mut msgs: Vec<Mmsghdr> = (0..packets.len())
-            .map(|i| Mmsghdr {
-                hdr: Msghdr {
-                    name: storage.as_ptr() as *mut c_void,
-                    namelen,
-                    iov: &mut iovecs[i],
-                    iovlen: 1,
-                    control: std::ptr::null_mut(),
-                    controllen: 0,
-                    flags: 0,
-                },
-                len: 0,
-            })
-            .collect();
-        let ret = unsafe { sendmmsg(socket.as_raw_fd(), msgs.as_mut_ptr(), packets.len() as u32, 0) };
-        if ret < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        for p in &packets[ret as usize..] {
-            socket.send_to(p, dest)?;
+        let mut iovecs = [[Iovec::default(); N]; BATCH];
+        let mut msgs = [Mmsghdr::default(); BATCH];
+        for chunk in packets.chunks(BATCH) {
+            for ((pkt, iov), msg) in chunk.iter().zip(&mut iovecs).zip(&mut msgs) {
+                *iov = parts(pkt).map(|part| Iovec {
+                    base: part.as_ptr() as *mut c_void,
+                    len: part.len(),
+                });
+                *msg = Mmsghdr {
+                    hdr: Msghdr {
+                        name: storage.as_ptr() as *mut c_void,
+                        namelen,
+                        iov: iov.as_mut_ptr(),
+                        iovlen: N,
+                        ..Msghdr::default()
+                    },
+                    len: 0,
+                };
+            }
+            send_suffix(&mut msgs[..chunk.len()], |remaining| {
+                // SAFETY: addresses and iovecs stay live and stationary
+                // through the synchronous call. The kernel reads the slices,
+                // and can update only the message headers in this suffix.
+                let count = unsafe {
+                    sendmmsg(socket.as_raw_fd(), remaining.as_mut_ptr(), remaining.len() as u32, 0)
+                };
+                if count < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(count as usize)
+                }
+            })?;
         }
         Ok(())
+    }
+
+    fn send_suffix<T>(
+        mut rest: &mut [T],
+        mut send: impl FnMut(&mut [T]) -> io::Result<usize>,
+    ) -> io::Result<()> {
+        while !rest.is_empty() {
+            match send(rest) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(sent) => rest = &mut rest[sent..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn partial_send_resumes_at_first_unsent_datagram() {
+        let mut calls = 0;
+        send_suffix(&mut [1, 2, 3], |rest| {
+            calls += 1;
+            match calls {
+                1 => { assert_eq!(rest, [1, 2, 3]); Ok(2) }
+                2 => { assert_eq!(rest, [3]); Err(io::ErrorKind::Interrupted.into()) }
+                _ => { assert_eq!(rest, [3]); Ok(1) }
+            }
+        }).unwrap();
+        assert_eq!(calls, 3);
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::WriteZero] {
+            let error = send_suffix(&mut [1], |_| {
+                if kind == io::ErrorKind::WriteZero { Ok(0) } else { Err(kind.into()) }
+            }).unwrap_err();
+            assert_eq!(error.kind(), kind);
+        }
     }
 
     fn parse_addr(storage: &[u8; 128]) -> Option<SocketAddr> {
@@ -397,8 +454,8 @@ impl MuxEndpoint {
 }
 
 impl DatagramIo for MuxEndpoint {
-    fn send_to(&self, buf: &[u8], dest: SocketAddr) -> io::Result<usize> {
-        self.inner.socket.send_to(buf, dest)
+    fn write_socket(&self) -> &UdpSocket {
+        &self.inner.socket
     }
 
     fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
@@ -702,6 +759,30 @@ mod batch_tests {
         want.sort();
         assert_eq!(got, want);
         assert_eq!(from.unwrap().port(), client.local_addr().unwrap().port());
+    }
+
+    #[test]
+    fn sendmmsg_scatter_keeps_udp_boundaries_across_batches() {
+        for bind in ["127.0.0.1:0", "[::1]:0"] {
+            let server = match UdpSocket::bind(bind) {
+                Err(e) if bind.starts_with('[') && matches!(e.raw_os_error(), Some(97 | 99)) => continue,
+                other => other.unwrap(),
+            };
+            server.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let client = UdpSocket::bind(bind).unwrap();
+            let packets: Vec<_> = (0..batch::BATCH * 2 + 1)
+                .map(|i| ([i as u8], vec![0x5a; i], [0xfe, 0xff]))
+                .collect();
+            batch::send_parts(&client, &packets, server.local_addr().unwrap(), |p| {
+                [&p.0, p.1.as_slice(), &p.2]
+            }).unwrap();
+            let mut buf = [0; 128];
+            for (prefix, payload, tag) in packets {
+                let (n, src) = server.recv_from(&mut buf).unwrap();
+                assert_eq!(src, client.local_addr().unwrap());
+                assert_eq!(&buf[..n], [&prefix[..], &payload, &tag].concat());
+            }
+        }
     }
 
     #[test]

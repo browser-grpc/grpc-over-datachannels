@@ -5,50 +5,7 @@ package grpcdc.kafka.streams.processor.v1
 import grpcdc.Marshaler
 import grpcdc.Unmarshaler
 
-object Kafka_streams_processorPb {
-    class Writer {
-        private val out = java.io.ByteArrayOutputStream()
-        fun varint(value: Long) { var v = value; while ((v and -0x80L) != 0L) { out.write(((v and 0x7f) or 0x80).toInt()); v = v ushr 7 }; out.write(v.toInt()) }
-        fun varint(value: ULong) { varint(value.toLong()) }
-        fun tag(field: Int, wire: Int) { varint(((field shl 3) or wire).toLong()) }
-        fun bytesField(field: Int, payload: ByteArray) { tag(field, 2); varint(payload.size.toLong()); out.write(payload) }
-        fun stringField(field: Int, value: String) { if (value.isEmpty()) return; bytesField(field, value.toByteArray(Charsets.UTF_8)) }
-        fun fixedInt(value: Int) { for (i in 0 until 4) out.write((value shr (8 * i)) and 0xff) }
-        fun fixedUInt(value: UInt) { fixedInt(value.toInt()) }
-        fun fixedLong(value: Long) { for (i in 0 until 8) out.write(((value shr (8 * i)) and 0xff).toInt()) }
-        fun fixedULong(value: ULong) { fixedLong(value.toLong()) }
-        fun fixedFloat(value: Float) { fixedInt(value.toBits()) }
-        fun fixedDouble(value: Double) { fixedLong(value.toBits()) }
-        fun raw(payload: ByteArray) { out.write(payload) }
-        fun toBytes(): ByteArray = out.toByteArray()
-    }
-
-    fun bitsToFloat(u: UInt): Float = Float.fromBits(u.toInt())
-    fun bitsToDouble(u: ULong): Double = Double.fromBits(u.toLong())
-
-    class Field(val number: Int, val wire: Int, val varintValue: Long, val bytesValue: ByteArray, val fixedValue: Long, val rawValue: ByteArray)
-
-    class Reader(private val buf: ByteArray) {
-        private var pos = 0
-        fun done(): Boolean = pos >= buf.size
-        fun varint(): Long { var result = 0L; var shift = 0; while (true) { if (pos >= buf.size) throw IllegalArgumentException("truncated varint"); val b = buf[pos++].toInt() and 0xff; result = result or ((b and 0x7f).toLong() shl shift); if ((b and 0x80) == 0) return result; shift += 7; if (shift >= 64) throw IllegalArgumentException("varint too long") } }
-        fun take(n: Int): ByteArray { if (pos + n > buf.size) throw IllegalArgumentException("truncated field"); val v = buf.copyOfRange(pos, pos + n); pos += n; return v }
-        fun fixed32(): UInt { val b = take(4); return (b[0].toInt() and 0xff).toUInt() or ((b[1].toInt() and 0xff).toUInt() shl 8) or ((b[2].toInt() and 0xff).toUInt() shl 16) or ((b[3].toInt() and 0xff).toUInt() shl 24) }
-        fun fixed64(): ULong { val b = take(8); var v = 0UL; for (i in 0 until 8) v = v or ((b[i].toInt() and 0xff).toULong() shl (8 * i)); return v }
-        fun next(): Field? {
-            if (pos >= buf.size) return null
-            val start = pos
-            val tag = varint(); val number = (tag shr 3).toInt(); val wire = (tag and 7).toInt()
-            return when (wire) {
-                0 -> { val v = varint(); Field(number, wire, v, ByteArray(0), 0, buf.copyOfRange(start, pos)) }
-                2 -> { val n = varint().toInt(); val b = take(n); Field(number, wire, 0, b, 0, buf.copyOfRange(start, pos)) }
-                1 -> { val b = take(8); var v = 0L; for (i in 0 until 8) v = v or ((b[i].toInt() and 0xff).toLong() shl (8 * i)); Field(number, wire, 0, b, v, buf.copyOfRange(start, pos)) }
-                5 -> { val b = take(4); val v = (b[0].toInt() and 0xff) or ((b[1].toInt() and 0xff) shl 8) or ((b[2].toInt() and 0xff) shl 16) or ((b[3].toInt() and 0xff) shl 24); Field(number, wire, 0, b, v.toLong(), buf.copyOfRange(start, pos)) }
-                else -> throw IllegalArgumentException("bad wire type " + wire)
-            }
-        }
-    }
-
+object Kafka_streams_processorPb : grpcdc.GrpcDcProtobuf() {
 }
 
  class ProcessRecord(
@@ -68,7 +25,7 @@ object Kafka_streams_processorPb {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = Kafka_streams_processorPb.Writer()
         key = ByteArray(0)
         value = ByteArray(0)
         timestampMs = 0L
@@ -76,22 +33,23 @@ object Kafka_streams_processorPb {
         val pbR = Kafka_streams_processorPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     key = pbField.bytesValue
                 }
-                2 -> {
+                18L -> {
                     value = pbField.bytesValue
                 }
-                3 -> {
+                24L -> {
                     timestampMs = pbField.varintValue
                 }
-                4 -> {
-                    topology = String(pbField.bytesValue, Charsets.UTF_8)
+                34L -> {
+                    topology = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class OutRecord(
@@ -107,22 +65,23 @@ object Kafka_streams_processorPb {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = Kafka_streams_processorPb.Writer()
         key = ByteArray(0)
         value = ByteArray(0)
         val pbR = Kafka_streams_processorPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     key = pbField.bytesValue
                 }
-                2 -> {
+                18L -> {
                     value = pbField.bytesValue
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ProcessResult(
@@ -136,20 +95,21 @@ object Kafka_streams_processorPb {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = Kafka_streams_processorPb.Writer()
         records = mutableListOf()
         val pbR = Kafka_streams_processorPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = OutRecord()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     records.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class GetStateRequest(
@@ -165,22 +125,23 @@ object Kafka_streams_processorPb {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = Kafka_streams_processorPb.Writer()
         topology = ""
         key = ""
         val pbR = Kafka_streams_processorPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topology = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topology = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
-                    key = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    key = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class GetStateResponse(
@@ -196,22 +157,23 @@ object Kafka_streams_processorPb {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = Kafka_streams_processorPb.Writer()
         found = false
         value = 0L
         val pbR = Kafka_streams_processorPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     found = pbField.varintValue != 0L
                 }
-                2 -> {
+                16L -> {
                     value = pbField.varintValue
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class PutStateRequest(
@@ -229,26 +191,27 @@ object Kafka_streams_processorPb {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = Kafka_streams_processorPb.Writer()
         topology = ""
         key = ""
         value = 0L
         val pbR = Kafka_streams_processorPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topology = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topology = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
-                    key = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    key = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
+                24L -> {
                     value = pbField.varintValue
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class PutStateResponse(
@@ -261,13 +224,14 @@ object Kafka_streams_processorPb {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = Kafka_streams_processorPb.Writer()
         val pbR = Kafka_streams_processorPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }

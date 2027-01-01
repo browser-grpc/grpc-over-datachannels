@@ -3,61 +3,38 @@
 #ifndef GRPCDC_KAFKA_STREAMS_PROCESSOR_MESSAGES_H
 #define GRPCDC_KAFKA_STREAMS_PROCESSOR_MESSAGES_H
 
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+#include "grpc_dc_protobuf.h"
 
-typedef struct { uint8_t *data; size_t len; } Kafka_streams_processorPbBytes;
-
-static inline Kafka_streams_processorPbBytes Kafka_streams_processorPb_bytes_empty(void) { Kafka_streams_processorPbBytes b; b.data = NULL; b.len = 0; return b; }
-static inline Kafka_streams_processorPbBytes Kafka_streams_processorPb_bytes_copy(const uint8_t *data, size_t len) { Kafka_streams_processorPbBytes b; b.data = (uint8_t *)malloc(len ? len : 1); if (len) memcpy(b.data, data, len); b.len = len; return b; }
-static inline char *Kafka_streams_processorPb_strdup_bytes(const uint8_t *data, size_t len) { char *s = (char *)malloc(len + 1); if (len) memcpy(s, data, len); s[len] = 0; return s; }
-
-typedef struct { uint8_t *data; size_t len; size_t cap; } Kafka_streams_processorPbWriter;
-
-static inline void Kafka_streams_processorPb_writer_init(Kafka_streams_processorPbWriter *w) { w->data = NULL; w->len = 0; w->cap = 0; }
-static inline void Kafka_streams_processorPb_writer_free(Kafka_streams_processorPbWriter *w) { free(w->data); w->data = NULL; w->len = w->cap = 0; }
-static inline void Kafka_streams_processorPb_writer_reserve(Kafka_streams_processorPbWriter *w, size_t n) { if (w->len + n > w->cap) { size_t cap = w->cap ? w->cap * 2 : 64; while (cap < w->len + n) cap *= 2; w->data = (uint8_t *)realloc(w->data, cap); w->cap = cap; } }
-static inline void Kafka_streams_processorPb_writer_varint(Kafka_streams_processorPbWriter *w, uint64_t v) { Kafka_streams_processorPb_writer_reserve(w, 10); while (v > 0x7f) { w->data[w->len++] = (uint8_t)((v & 0x7f) | 0x80); v >>= 7; } w->data[w->len++] = (uint8_t)v; }
-static inline void Kafka_streams_processorPb_writer_tag(Kafka_streams_processorPbWriter *w, int field, int wire) { Kafka_streams_processorPb_writer_varint(w, (uint64_t)((field << 3) | wire)); }
-static inline void Kafka_streams_processorPb_writer_bytes_field(Kafka_streams_processorPbWriter *w, int field, const uint8_t *payload, size_t len) { Kafka_streams_processorPb_writer_tag(w, field, 2); Kafka_streams_processorPb_writer_varint(w, (uint64_t)len); Kafka_streams_processorPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void Kafka_streams_processorPb_writer_string_field(Kafka_streams_processorPbWriter *w, int field, const char *value) { if (!value || !value[0]) return; Kafka_streams_processorPb_writer_bytes_field(w, field, (const uint8_t *)value, strlen(value)); }
-static inline void Kafka_streams_processorPb_writer_raw(Kafka_streams_processorPbWriter *w, const uint8_t *payload, size_t len) { Kafka_streams_processorPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void Kafka_streams_processorPb_writer_fixed_u32(Kafka_streams_processorPbWriter *w, uint32_t v) { Kafka_streams_processorPb_writer_reserve(w, 4); for (int i = 0; i < 4; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void Kafka_streams_processorPb_writer_fixed_u64(Kafka_streams_processorPbWriter *w, uint64_t v) { Kafka_streams_processorPb_writer_reserve(w, 8); for (int i = 0; i < 8; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void Kafka_streams_processorPb_writer_fixed_i32(Kafka_streams_processorPbWriter *w, int32_t v) { Kafka_streams_processorPb_writer_fixed_u32(w, (uint32_t)v); }
-static inline void Kafka_streams_processorPb_writer_fixed_i64(Kafka_streams_processorPbWriter *w, int64_t v) { Kafka_streams_processorPb_writer_fixed_u64(w, (uint64_t)v); }
-static inline void Kafka_streams_processorPb_writer_fixed_f32(Kafka_streams_processorPbWriter *w, float v) { uint32_t u; memcpy(&u, &v, 4); Kafka_streams_processorPb_writer_fixed_u32(w, u); }
-static inline void Kafka_streams_processorPb_writer_fixed_f64(Kafka_streams_processorPbWriter *w, double v) { uint64_t u; memcpy(&u, &v, 8); Kafka_streams_processorPb_writer_fixed_u64(w, u); }
-static inline float Kafka_streams_processorPb_fixed_to_f32(uint32_t u) { float v; memcpy(&v, &u, 4); return v; }
-static inline double Kafka_streams_processorPb_fixed_to_f64(uint64_t u) { double v; memcpy(&v, &u, 8); return v; }
-static inline Kafka_streams_processorPbBytes Kafka_streams_processorPb_writer_to_bytes(Kafka_streams_processorPbWriter *w) { Kafka_streams_processorPbBytes b; b.data = w->data; b.len = w->len; w->data = NULL; w->len = w->cap = 0; return b; }
-
-typedef struct { int number; int wire; uint64_t varint_value; Kafka_streams_processorPbBytes bytes_value; uint64_t fixed_value; Kafka_streams_processorPbBytes raw_value; } Kafka_streams_processorPbField;
-
-typedef struct { const uint8_t *buf; size_t len; size_t pos; } Kafka_streams_processorPbReader;
-
-static inline void Kafka_streams_processorPb_reader_init(Kafka_streams_processorPbReader *r, const uint8_t *buf, size_t len) { r->buf = buf; r->len = len; r->pos = 0; }
-static inline bool Kafka_streams_processorPb_reader_done(const Kafka_streams_processorPbReader *r) { return r->pos >= r->len; }
-static inline uint64_t Kafka_streams_processorPb_reader_varint(Kafka_streams_processorPbReader *r) { uint64_t result = 0; int shift = 0; while (1) { if (r->pos >= r->len) return result; uint8_t b = r->buf[r->pos++]; result |= (uint64_t)(b & 0x7f) << shift; if ((b & 0x80) == 0) return result; shift += 7; if (shift >= 64) return result; } }
-static inline uint32_t Kafka_streams_processorPb_reader_fixed_u32(Kafka_streams_processorPbReader *r) { uint32_t v = 0; for (int i = 0; i < 4; i++) { if (r->pos < r->len) v |= (uint32_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline uint64_t Kafka_streams_processorPb_reader_fixed_u64(Kafka_streams_processorPbReader *r) { uint64_t v = 0; for (int i = 0; i < 8; i++) { if (r->pos < r->len) v |= (uint64_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline bool Kafka_streams_processorPb_reader_next(Kafka_streams_processorPbReader *r, Kafka_streams_processorPbField *field) {
-    if (r->pos >= r->len) return false;
-    size_t start = r->pos;
-    uint64_t tag = Kafka_streams_processorPb_reader_varint(r); field->number = (int)(tag >> 3); field->wire = (int)(tag & 7);
-    field->varint_value = 0; field->fixed_value = 0; field->bytes_value.data = NULL; field->bytes_value.len = 0;
-    switch (field->wire) {
-        case 0: field->varint_value = Kafka_streams_processorPb_reader_varint(r); break;
-        case 2: { uint64_t n = Kafka_streams_processorPb_reader_varint(r); if (r->pos + (size_t)n > r->len) n = r->len - r->pos; field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = (size_t)n; r->pos += (size_t)n; break; }
-        case 1: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 8 <= r->len - r->pos ? 8 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        case 5: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 4 <= r->len - r->pos ? 4 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        default: return false;
-    }
-    field->raw_value.data = (uint8_t *)(r->buf + start); field->raw_value.len = r->pos - start;
-    return true;
-}
+typedef GrpcDcSharedPbBytes Kafka_streams_processorPbBytes;
+#define Kafka_streams_processorPb_bytes_empty GrpcDcSharedPb_bytes_empty
+#define Kafka_streams_processorPb_bytes_copy GrpcDcSharedPb_bytes_copy
+#define Kafka_streams_processorPb_strdup_bytes GrpcDcSharedPb_strdup_bytes
+typedef GrpcDcSharedPbWriter Kafka_streams_processorPbWriter;
+#define Kafka_streams_processorPb_writer_init GrpcDcSharedPb_writer_init
+#define Kafka_streams_processorPb_writer_free GrpcDcSharedPb_writer_free
+#define Kafka_streams_processorPb_writer_reserve GrpcDcSharedPb_writer_reserve
+#define Kafka_streams_processorPb_writer_varint GrpcDcSharedPb_writer_varint
+#define Kafka_streams_processorPb_writer_tag GrpcDcSharedPb_writer_tag
+#define Kafka_streams_processorPb_writer_bytes_field GrpcDcSharedPb_writer_bytes_field
+#define Kafka_streams_processorPb_writer_string_field GrpcDcSharedPb_writer_string_field
+#define Kafka_streams_processorPb_writer_raw GrpcDcSharedPb_writer_raw
+#define Kafka_streams_processorPb_writer_fixed_u32 GrpcDcSharedPb_writer_fixed_u32
+#define Kafka_streams_processorPb_writer_fixed_u64 GrpcDcSharedPb_writer_fixed_u64
+#define Kafka_streams_processorPb_writer_fixed_i32 GrpcDcSharedPb_writer_fixed_i32
+#define Kafka_streams_processorPb_writer_fixed_i64 GrpcDcSharedPb_writer_fixed_i64
+#define Kafka_streams_processorPb_writer_fixed_f32 GrpcDcSharedPb_writer_fixed_f32
+#define Kafka_streams_processorPb_writer_fixed_f64 GrpcDcSharedPb_writer_fixed_f64
+#define Kafka_streams_processorPb_fixed_to_f32 GrpcDcSharedPb_fixed_to_f32
+#define Kafka_streams_processorPb_fixed_to_f64 GrpcDcSharedPb_fixed_to_f64
+#define Kafka_streams_processorPb_writer_to_bytes GrpcDcSharedPb_writer_to_bytes
+typedef GrpcDcSharedPbField Kafka_streams_processorPbField;
+typedef GrpcDcSharedPbReader Kafka_streams_processorPbReader;
+#define Kafka_streams_processorPb_reader_init GrpcDcSharedPb_reader_init
+#define Kafka_streams_processorPb_reader_done GrpcDcSharedPb_reader_done
+#define Kafka_streams_processorPb_reader_varint GrpcDcSharedPb_reader_varint
+#define Kafka_streams_processorPb_reader_fixed_u32 GrpcDcSharedPb_reader_fixed_u32
+#define Kafka_streams_processorPb_reader_fixed_u64 GrpcDcSharedPb_reader_fixed_u64
+#define Kafka_streams_processorPb_reader_next GrpcDcSharedPb_reader_next
 
 typedef struct ProcessRecord ProcessRecord;
 typedef struct OutRecord OutRecord;
@@ -112,25 +89,39 @@ struct PutStateResponse {
 
 static inline void ProcessRecord_init(ProcessRecord *m);
 static inline Kafka_streams_processorPbBytes ProcessRecord_marshal(const ProcessRecord *m);
+static inline bool ProcessRecord_unmarshal_checked(ProcessRecord *m, const uint8_t *data, size_t len);
 static inline void ProcessRecord_unmarshal(ProcessRecord *m, const uint8_t *data, size_t len);
+static inline void ProcessRecord_clear_decoded(ProcessRecord *m);
 static inline void OutRecord_init(OutRecord *m);
 static inline Kafka_streams_processorPbBytes OutRecord_marshal(const OutRecord *m);
+static inline bool OutRecord_unmarshal_checked(OutRecord *m, const uint8_t *data, size_t len);
 static inline void OutRecord_unmarshal(OutRecord *m, const uint8_t *data, size_t len);
+static inline void OutRecord_clear_decoded(OutRecord *m);
 static inline void ProcessResult_init(ProcessResult *m);
 static inline Kafka_streams_processorPbBytes ProcessResult_marshal(const ProcessResult *m);
+static inline bool ProcessResult_unmarshal_checked(ProcessResult *m, const uint8_t *data, size_t len);
 static inline void ProcessResult_unmarshal(ProcessResult *m, const uint8_t *data, size_t len);
+static inline void ProcessResult_clear_decoded(ProcessResult *m);
 static inline void GetStateRequest_init(GetStateRequest *m);
 static inline Kafka_streams_processorPbBytes GetStateRequest_marshal(const GetStateRequest *m);
+static inline bool GetStateRequest_unmarshal_checked(GetStateRequest *m, const uint8_t *data, size_t len);
 static inline void GetStateRequest_unmarshal(GetStateRequest *m, const uint8_t *data, size_t len);
+static inline void GetStateRequest_clear_decoded(GetStateRequest *m);
 static inline void GetStateResponse_init(GetStateResponse *m);
 static inline Kafka_streams_processorPbBytes GetStateResponse_marshal(const GetStateResponse *m);
+static inline bool GetStateResponse_unmarshal_checked(GetStateResponse *m, const uint8_t *data, size_t len);
 static inline void GetStateResponse_unmarshal(GetStateResponse *m, const uint8_t *data, size_t len);
+static inline void GetStateResponse_clear_decoded(GetStateResponse *m);
 static inline void PutStateRequest_init(PutStateRequest *m);
 static inline Kafka_streams_processorPbBytes PutStateRequest_marshal(const PutStateRequest *m);
+static inline bool PutStateRequest_unmarshal_checked(PutStateRequest *m, const uint8_t *data, size_t len);
 static inline void PutStateRequest_unmarshal(PutStateRequest *m, const uint8_t *data, size_t len);
+static inline void PutStateRequest_clear_decoded(PutStateRequest *m);
 static inline void PutStateResponse_init(PutStateResponse *m);
 static inline Kafka_streams_processorPbBytes PutStateResponse_marshal(const PutStateResponse *m);
+static inline bool PutStateResponse_unmarshal_checked(PutStateResponse *m, const uint8_t *data, size_t len);
 static inline void PutStateResponse_unmarshal(PutStateResponse *m, const uint8_t *data, size_t len);
+static inline void PutStateResponse_clear_decoded(PutStateResponse *m);
 
 static inline void ProcessRecord_init(ProcessRecord *m) {
     memset(m, 0, sizeof(*m));
@@ -147,40 +138,56 @@ static inline Kafka_streams_processorPbBytes ProcessRecord_marshal(const Process
     return Kafka_streams_processorPb_writer_to_bytes(&w);
 }
 
-static inline void ProcessRecord_unmarshal(ProcessRecord *m, const uint8_t *data, size_t len) {
+static inline bool ProcessRecord_unmarshal_checked(ProcessRecord *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->key = Kafka_streams_processorPb_bytes_empty();
     m->value = Kafka_streams_processorPb_bytes_empty();
-    m->topology = "";
+    m->topology = NULL;
+    Kafka_streams_processorPbWriter unknown; Kafka_streams_processorPb_writer_init(&unknown);
     Kafka_streams_processorPbReader r; Kafka_streams_processorPb_reader_init(&r, data, len);
     Kafka_streams_processorPbField field;
     while (Kafka_streams_processorPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->key.data);
                     m->key = Kafka_streams_processorPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->value.data);
                     m->value = Kafka_streams_processorPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->timestamp_ms = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
+                case 34: {
+                    free(m->topology);
                     m->topology = Kafka_streams_processorPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                Kafka_streams_processorPbBytes raw = Kafka_streams_processorPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streams_processorPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streams_processorPb_writer_to_bytes(&unknown);
+    if (r.failed) { ProcessRecord_clear_decoded(m); return false; }
+    if (!m->topology) m->topology = Kafka_streams_processorPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void ProcessRecord_unmarshal(ProcessRecord *m, const uint8_t *data, size_t len) {
+    (void)ProcessRecord_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ProcessRecord_clear_decoded(ProcessRecord *m) {
+    if (!m) return;
+    free(m->key.data);
+    free(m->value.data);
+    free(m->topology);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void OutRecord_init(OutRecord *m) {
@@ -195,31 +202,44 @@ static inline Kafka_streams_processorPbBytes OutRecord_marshal(const OutRecord *
     return Kafka_streams_processorPb_writer_to_bytes(&w);
 }
 
-static inline void OutRecord_unmarshal(OutRecord *m, const uint8_t *data, size_t len) {
+static inline bool OutRecord_unmarshal_checked(OutRecord *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->key = Kafka_streams_processorPb_bytes_empty();
     m->value = Kafka_streams_processorPb_bytes_empty();
+    Kafka_streams_processorPbWriter unknown; Kafka_streams_processorPb_writer_init(&unknown);
     Kafka_streams_processorPbReader r; Kafka_streams_processorPb_reader_init(&r, data, len);
     Kafka_streams_processorPbField field;
     while (Kafka_streams_processorPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->key.data);
                     m->key = Kafka_streams_processorPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->value.data);
                     m->value = Kafka_streams_processorPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                Kafka_streams_processorPbBytes raw = Kafka_streams_processorPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streams_processorPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streams_processorPb_writer_to_bytes(&unknown);
+    if (r.failed) { OutRecord_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void OutRecord_unmarshal(OutRecord *m, const uint8_t *data, size_t len) {
+    (void)OutRecord_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void OutRecord_clear_decoded(OutRecord *m) {
+    if (!m) return;
+    free(m->key.data);
+    free(m->value.data);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void ProcessResult_init(ProcessResult *m) {
@@ -233,28 +253,41 @@ static inline Kafka_streams_processorPbBytes ProcessResult_marshal(const Process
     return Kafka_streams_processorPb_writer_to_bytes(&w);
 }
 
-static inline void ProcessResult_unmarshal(ProcessResult *m, const uint8_t *data, size_t len) {
+static inline bool ProcessResult_unmarshal_checked(ProcessResult *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    Kafka_streams_processorPbWriter unknown; Kafka_streams_processorPb_writer_init(&unknown);
     Kafka_streams_processorPbReader r; Kafka_streams_processorPb_reader_init(&r, data, len);
     Kafka_streams_processorPbField field;
     while (Kafka_streams_processorPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     OutRecord item; memset(&item, 0, sizeof(item));
-                    OutRecord_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!OutRecord_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->records = (OutRecord *)realloc(m->records, sizeof(OutRecord) * (m->records_count + 1));
                     m->records[m->records_count++] = item;
                     break;
                 }
-            default: {
-                Kafka_streams_processorPbBytes raw = Kafka_streams_processorPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streams_processorPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streams_processorPb_writer_to_bytes(&unknown);
+    if (r.failed) { ProcessResult_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void ProcessResult_unmarshal(ProcessResult *m, const uint8_t *data, size_t len) {
+    (void)ProcessResult_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void ProcessResult_clear_decoded(ProcessResult *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->records_count; i++) {
+        OutRecord_clear_decoded(&m->records[i]);
+    }
+    free(m->records);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void GetStateRequest_init(GetStateRequest *m) {
@@ -271,31 +304,46 @@ static inline Kafka_streams_processorPbBytes GetStateRequest_marshal(const GetSt
     return Kafka_streams_processorPb_writer_to_bytes(&w);
 }
 
-static inline void GetStateRequest_unmarshal(GetStateRequest *m, const uint8_t *data, size_t len) {
+static inline bool GetStateRequest_unmarshal_checked(GetStateRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topology = "";
-    m->key = "";
+    m->topology = NULL;
+    m->key = NULL;
+    Kafka_streams_processorPbWriter unknown; Kafka_streams_processorPb_writer_init(&unknown);
     Kafka_streams_processorPbReader r; Kafka_streams_processorPb_reader_init(&r, data, len);
     Kafka_streams_processorPbField field;
     while (Kafka_streams_processorPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topology);
                     m->topology = Kafka_streams_processorPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->key);
                     m->key = Kafka_streams_processorPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                Kafka_streams_processorPbBytes raw = Kafka_streams_processorPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streams_processorPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streams_processorPb_writer_to_bytes(&unknown);
+    if (r.failed) { GetStateRequest_clear_decoded(m); return false; }
+    if (!m->topology) m->topology = Kafka_streams_processorPb_strdup_bytes(NULL, 0);
+    if (!m->key) m->key = Kafka_streams_processorPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void GetStateRequest_unmarshal(GetStateRequest *m, const uint8_t *data, size_t len) {
+    (void)GetStateRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void GetStateRequest_clear_decoded(GetStateRequest *m) {
+    if (!m) return;
+    free(m->topology);
+    free(m->key);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void GetStateResponse_init(GetStateResponse *m) {
@@ -310,29 +358,38 @@ static inline Kafka_streams_processorPbBytes GetStateResponse_marshal(const GetS
     return Kafka_streams_processorPb_writer_to_bytes(&w);
 }
 
-static inline void GetStateResponse_unmarshal(GetStateResponse *m, const uint8_t *data, size_t len) {
+static inline bool GetStateResponse_unmarshal_checked(GetStateResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    Kafka_streams_processorPbWriter unknown; Kafka_streams_processorPb_writer_init(&unknown);
     Kafka_streams_processorPbReader r; Kafka_streams_processorPb_reader_init(&r, data, len);
     Kafka_streams_processorPbField field;
     while (Kafka_streams_processorPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->found = (field.varint_value != 0);
                     break;
                 }
-                case 2: {
+                case 16: {
                     m->value = ((int64_t)field.varint_value);
                     break;
                 }
-            default: {
-                Kafka_streams_processorPbBytes raw = Kafka_streams_processorPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streams_processorPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streams_processorPb_writer_to_bytes(&unknown);
+    if (r.failed) { GetStateResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void GetStateResponse_unmarshal(GetStateResponse *m, const uint8_t *data, size_t len) {
+    (void)GetStateResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void GetStateResponse_clear_decoded(GetStateResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void PutStateRequest_init(PutStateRequest *m) {
@@ -350,35 +407,50 @@ static inline Kafka_streams_processorPbBytes PutStateRequest_marshal(const PutSt
     return Kafka_streams_processorPb_writer_to_bytes(&w);
 }
 
-static inline void PutStateRequest_unmarshal(PutStateRequest *m, const uint8_t *data, size_t len) {
+static inline bool PutStateRequest_unmarshal_checked(PutStateRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
-    m->topology = "";
-    m->key = "";
+    m->topology = NULL;
+    m->key = NULL;
+    Kafka_streams_processorPbWriter unknown; Kafka_streams_processorPb_writer_init(&unknown);
     Kafka_streams_processorPbReader r; Kafka_streams_processorPb_reader_init(&r, data, len);
     Kafka_streams_processorPbField field;
     while (Kafka_streams_processorPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
+                    free(m->topology);
                     m->topology = Kafka_streams_processorPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->key);
                     m->key = Kafka_streams_processorPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->value = ((int64_t)field.varint_value);
                     break;
                 }
-            default: {
-                Kafka_streams_processorPbBytes raw = Kafka_streams_processorPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Kafka_streams_processorPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streams_processorPb_writer_to_bytes(&unknown);
+    if (r.failed) { PutStateRequest_clear_decoded(m); return false; }
+    if (!m->topology) m->topology = Kafka_streams_processorPb_strdup_bytes(NULL, 0);
+    if (!m->key) m->key = Kafka_streams_processorPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void PutStateRequest_unmarshal(PutStateRequest *m, const uint8_t *data, size_t len) {
+    (void)PutStateRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void PutStateRequest_clear_decoded(PutStateRequest *m) {
+    if (!m) return;
+    free(m->topology);
+    free(m->key);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void PutStateResponse_init(PutStateResponse *m) {
@@ -391,21 +463,30 @@ static inline Kafka_streams_processorPbBytes PutStateResponse_marshal(const PutS
     return Kafka_streams_processorPb_writer_to_bytes(&w);
 }
 
-static inline void PutStateResponse_unmarshal(PutStateResponse *m, const uint8_t *data, size_t len) {
+static inline bool PutStateResponse_unmarshal_checked(PutStateResponse *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    Kafka_streams_processorPbWriter unknown; Kafka_streams_processorPb_writer_init(&unknown);
     Kafka_streams_processorPbReader r; Kafka_streams_processorPb_reader_init(&r, data, len);
     Kafka_streams_processorPbField field;
     while (Kafka_streams_processorPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            default: {
-                Kafka_streams_processorPbBytes raw = Kafka_streams_processorPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            default: Kafka_streams_processorPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Kafka_streams_processorPb_writer_to_bytes(&unknown);
+    if (r.failed) { PutStateResponse_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void PutStateResponse_unmarshal(PutStateResponse *m, const uint8_t *data, size_t len) {
+    (void)PutStateResponse_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void PutStateResponse_clear_decoded(PutStateResponse *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 #endif /* GRPCDC_KAFKA_STREAMS_PROCESSOR_MESSAGES_H */

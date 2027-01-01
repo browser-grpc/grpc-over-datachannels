@@ -42,9 +42,20 @@ try {
   const page = await browser.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  page.on("response", response => {
+    if (response.request().resourceType() === "script" && !response.ok()) {
+      errors.push(response.status() + " " + new URL(response.url()).pathname);
+    }
+  });
+  page.on("console", msg => {
+    if (msg.text().startsWith("soak progress ")) console.log(msg.text());
+  });
   await page.goto(demo.url);
+  assert.deepEqual(errors, [], "Failed to load monitoring modules " + errors.join(", "));
   await page.click("#connect");
-  await page.waitForFunction(() => Number(document.querySelector("#calls").textContent) >= 3);
+  await page.waitForFunction(() => Number(document.querySelector("#calls").textContent) >= 3 ||
+    document.querySelector("#ice").textContent === "Failed");
+  assert.notEqual(await page.innerText("#ice"), "Failed", await page.innerText("#reply"));
   const [panel] = await Promise.all([page.waitForEvent("popup"), page.click("a")]);
   await panel.waitForFunction(() => document.querySelector("#link")?.textContent.includes("ms RTT"));
   assert.match(await panel.innerText("#route"), /ICE (connected|completed)/);
@@ -74,9 +85,15 @@ try {
             try {
               await session.sample();
               const until = performance.now() + ms;
+              let nextReport = performance.now() + 60000;
               let n = 0;
               do {
                 await session.call(label + "-" + i + "-" + n++);
+                if (i === 0 && performance.now() >= nextReport) {
+                  console.log("soak progress " + label + " peer 0 calls=" + n +
+                    " remainingSeconds=" + Math.ceil((until - performance.now()) / 1000));
+                  nextReport += 60000;
+                }
                 if (ms) await new Promise((done) => setTimeout(done, 10));
               } while (performance.now() < until);
               return n;

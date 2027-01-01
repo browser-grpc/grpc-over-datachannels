@@ -3,6 +3,8 @@ require_once __DIR__ . "/../grpcdc.php";
 require_once __DIR__ . "/echo_grpc_dc.php";
 require_once __DIR__ . "/echo_service.php";
 
+if (($argv[2] ?? "") === "rust") \Grpcdc\RustControl::enableBrowser();
+
 class WorkerTransport extends \Grpcdc\Transport
 {
     private $input;

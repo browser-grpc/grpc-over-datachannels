@@ -10,14 +10,17 @@ extern "C" {
 #endif
 
 /* In-memory transport pair for tests: two endpoints whose sent
-   messages are queued for the peer to receive. Not thread-safe;
-   drive both sides from one thread via the blocking call model. */
+   messages are queued for the peer to receive. Send and receive
+   can run concurrently. The pair owns both endpoints. */
 typedef struct grpcdc_memory_pair grpcdc_memory_pair;
 
 grpcdc_memory_pair *grpcdc_memory_pair_new(void);
 /* Fills *a and *b with transports connected to each other. */
 void grpcdc_memory_pair_transports(grpcdc_memory_pair *pair,
                                    grpcdc_transport *a, grpcdc_transport *b);
+/* Wake readers, allow queued messages to drain and reject further sends.
+   Join readers and writers after close and before freeing the pair. */
+void grpcdc_memory_pair_close(grpcdc_memory_pair *pair);
 void grpcdc_memory_pair_free(grpcdc_memory_pair *pair);
 
 #ifdef __cplusplus

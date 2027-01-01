@@ -21,33 +21,31 @@ public sealed class ResponseParameters : IMarshaler, IUnmarshaler {
         if (Size != 0) { w.Tag(1, 0); w.Varint(Size); }
         if (IntervalUs != 0) { w.Tag(2, 0); w.Varint(IntervalUs); }
         if (Compressed != null) w.BytesField(3, Compressed.MarshalDc());
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Size = 0;
         IntervalUs = 0;
         Compressed = null;
-        var r = new MessagesPb.Reader(data);
-        MessagesPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = MessagesPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: {
                     Size = (int) field.VarintValue;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     IntervalUs = (int) field.VarintValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     Compressed = new BoolValue();
                     Compressed.UnmarshalDc(field.BytesValue);
                     break;
                 }
-                default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

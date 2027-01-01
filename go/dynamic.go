@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"math"
 	"sort"
+
+	pbwire "github.com/browser-grpc/grpc-over-datachannels/go/protobuf"
 )
 
 // Field type values from descriptor.proto (FieldDescriptorProto.Type).
@@ -81,31 +83,6 @@ type FileModel struct {
 	Services map[string]*ServiceModel // "echo.Echo"
 }
 
-type pbReader struct {
-	buf []byte
-	pos int
-}
-
-func (r *pbReader) varint() (uint64, error) {
-	var result uint64
-	var shift uint
-	for {
-		if r.pos >= len(r.buf) {
-			return 0, fmt.Errorf("truncated varint")
-		}
-		b := r.buf[r.pos]
-		r.pos++
-		result |= uint64(b&0x7f) << shift
-		if b&0x80 == 0 {
-			return result, nil
-		}
-		shift += 7
-		if shift >= 70 {
-			return 0, fmt.Errorf("varint too long")
-		}
-	}
-}
-
 type pbField struct {
 	number uint32
 	wire   int
@@ -114,63 +91,24 @@ type pbField struct {
 	raw    []byte // the complete encoded field, tag included
 }
 
-func (r *pbReader) next() (pbField, bool, error) {
-	if r.pos >= len(r.buf) {
-		return pbField{}, false, nil
-	}
-	start := r.pos
-	tag, err := r.varint()
-	if err != nil {
-		return pbField{}, false, err
-	}
-	field := pbField{number: uint32(tag >> 3), wire: int(tag & 7)}
-	switch field.wire {
-	case 0:
-		v, err := r.varint()
-		if err != nil {
-			return field, false, err
-		}
-		field.varint = v
-	case 2:
-		n, err := r.varint()
-		if err != nil {
-			return field, false, err
-		}
-		if r.pos+int(n) > len(r.buf) {
-			return field, false, fmt.Errorf("truncated bytes field")
-		}
-		field.bytes = r.buf[r.pos : r.pos+int(n)]
-		r.pos += int(n)
-	case 1:
-		if r.pos+8 > len(r.buf) {
-			return field, false, fmt.Errorf("truncated fixed64")
-		}
-		field.bytes = r.buf[r.pos : r.pos+8]
-		r.pos += 8
-	case 5:
-		if r.pos+4 > len(r.buf) {
-			return field, false, fmt.Errorf("truncated fixed32")
-		}
-		field.bytes = r.buf[r.pos : r.pos+4]
-		r.pos += 4
-	default:
-		return field, false, fmt.Errorf("unsupported wire type %d", field.wire)
-	}
-	field.raw = r.buf[start:r.pos]
-	return field, true, nil
-}
-
-func (r *pbReader) all() ([]pbField, error) {
+func readFields(data []byte) ([]pbField, error) {
+	reader := pbwire.Reader{Buf: data}
 	var out []pbField
 	for {
-		field, ok, err := r.next()
+		number, wire, value, raw, done, err := reader.Field()
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
+		if done {
 			return out, nil
 		}
-		out = append(out, field)
+		out = append(out, pbField{
+			number: uint32(number),
+			wire:   wire,
+			varint: value.Integer,
+			bytes:  value.Data,
+			raw:    raw,
+		})
 	}
 }
 
@@ -198,7 +136,7 @@ func ParseDescriptorSet(data []byte) (*FileModel, error) {
 		Messages: map[string]*MessageModel{},
 		Services: map[string]*ServiceModel{},
 	}
-	top, err := (&pbReader{buf: data}).all()
+	top, err := readFields(data)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +149,7 @@ func ParseDescriptorSet(data []byte) (*FileModel, error) {
 		if fileField.number != 1 {
 			continue
 		}
-		fields, err := (&pbReader{buf: fileField.bytes}).all()
+		fields, err := readFields(fileField.bytes)
 		if err != nil {
 			return nil, err
 		}
@@ -236,7 +174,7 @@ func ParseDescriptorSet(data []byte) (*FileModel, error) {
 }
 
 func parseMessage(pkg, outer string, data []byte, model *FileModel) error {
-	fields, err := (&pbReader{buf: data}).all()
+	fields, err := readFields(data)
 	if err != nil {
 		return err
 	}
@@ -268,7 +206,7 @@ func parseMessage(pkg, outer string, data []byte, model *FileModel) error {
 }
 
 func parseField(data []byte) (*FieldModel, error) {
-	fields, err := (&pbReader{buf: data}).all()
+	fields, err := readFields(data)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +233,7 @@ func methodKind(clientStreaming, serverStreaming bool) string {
 }
 
 func parseService(pkg string, data []byte, model *FileModel) error {
-	fields, err := (&pbReader{buf: data}).all()
+	fields, err := readFields(data)
 	if err != nil {
 		return err
 	}
@@ -310,7 +248,7 @@ func parseService(pkg string, data []byte, model *FileModel) error {
 		if f.number != 2 {
 			continue
 		}
-		mf, err := (&pbReader{buf: f.bytes}).all()
+		mf, err := readFields(f.bytes)
 		if err != nil {
 			return err
 		}
@@ -413,32 +351,24 @@ func wireTypeOf(fieldType int) int {
 	}
 }
 
-func appendVarint(out []byte, v uint64) []byte {
-	for v > 0x7f {
-		out = append(out, byte(v&0x7f)|0x80)
-		v >>= 7
-	}
-	return append(out, byte(v))
-}
-
 func encodeValue(out []byte, field *FieldModel, value any, model *FileModel) ([]byte, error) {
-	out = appendVarint(out, uint64(field.Number)<<3|uint64(wireTypeOf(field.Type)))
+	out = pbwire.AppendVarint(out, uint64(field.Number)<<3|uint64(wireTypeOf(field.Type)))
 	switch wireTypeOf(field.Type) {
 	case 0:
 		switch field.Type {
 		case FieldTypeSint32, FieldTypeSint64:
 			v := value.(int64)
-			out = appendVarint(out, uint64((v<<1)^(v>>63)))
+			out = pbwire.AppendVarint(out, uint64((v<<1)^(v>>63)))
 		case FieldTypeBool:
 			if value.(bool) {
-				out = appendVarint(out, 1)
+				out = pbwire.AppendVarint(out, 1)
 			} else {
-				out = appendVarint(out, 0)
+				out = pbwire.AppendVarint(out, 0)
 			}
 		case FieldTypeUint64, FieldTypeUint32:
-			out = appendVarint(out, value.(uint64))
+			out = pbwire.AppendVarint(out, value.(uint64))
 		default:
-			out = appendVarint(out, uint64(value.(int64)))
+			out = pbwire.AppendVarint(out, uint64(value.(int64)))
 		}
 	case 1:
 		if field.Type == FieldTypeDouble {
@@ -474,7 +404,7 @@ func encodeValue(out []byte, field *FieldModel, value any, model *FileModel) ([]
 		default:
 			data = value.([]byte)
 		}
-		out = appendVarint(out, uint64(len(data)))
+		out = pbwire.AppendVarint(out, uint64(len(data)))
 		out = append(out, data...)
 	}
 	return out, nil
@@ -564,7 +494,7 @@ func decodeValue(field *FieldModel, f pbField, model *FileModel) (any, error) {
 // DecodeGeneric parses bytes into a generic message per its model.
 func DecodeGeneric(msgModel *MessageModel, data []byte, model *FileModel) (*GenericMessage, error) {
 	msg := NewGenericMessage(msgModel)
-	fields, err := (&pbReader{buf: data}).all()
+	fields, err := readFields(data)
 	if err != nil {
 		return nil, err
 	}

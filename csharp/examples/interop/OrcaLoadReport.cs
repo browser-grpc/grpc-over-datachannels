@@ -27,8 +27,7 @@ public sealed class OrcaLoadReport : IMarshaler, IUnmarshaler {
         if (RpsFractional != 0) { w.Tag(3, 1); w.FixedDouble(RpsFractional); }
         if (RequestCost != null) foreach (var e in RequestCost) w.BytesField(4, Orca_load_reportPb.OrcaLoadReportRequestCostEntryEncode(e.Key, e.Value));
         if (Utilization != null) foreach (var e in Utilization) w.BytesField(5, Orca_load_reportPb.OrcaLoadReportUtilizationEntryEncode(e.Key, e.Value));
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -37,35 +36,34 @@ public sealed class OrcaLoadReport : IMarshaler, IUnmarshaler {
         RpsFractional = 0;
         RequestCost = new System.Collections.Generic.Dictionary<string, double>();
         Utilization = new System.Collections.Generic.Dictionary<string, double>();
-        var r = new Orca_load_reportPb.Reader(data);
-        Orca_load_reportPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = Orca_load_reportPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 1: {
                     CpuUtilization = BitConverter.Int64BitsToDouble(field.FixedValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 1: {
                     MemUtilization = BitConverter.Int64BitsToDouble(field.FixedValue);
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 1: {
                     RpsFractional = BitConverter.Int64BitsToDouble(field.FixedValue);
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 2: {
                     var kv = Orca_load_reportPb.OrcaLoadReportRequestCostEntryDecode(field.BytesValue);
                     RequestCost[(string) kv[0]] = (double) kv[1];
                     break;
                 }
-                case 5: {
+                case (5 << 3) | 2: {
                     var kv = Orca_load_reportPb.OrcaLoadReportUtilizationEntryDecode(field.BytesValue);
                     Utilization[(string) kv[0]] = (double) kv[1];
                     break;
                 }
-                default: UnknownFields = Orca_load_reportPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
     public sealed class RequestCostEntry : IMarshaler, IUnmarshaler {
         public string Key = "";
@@ -80,28 +78,26 @@ public sealed class OrcaLoadReport : IMarshaler, IUnmarshaler {
             var w = new Orca_load_reportPb.Writer();
         w.StringField(1, Key);
         if (Value != 0) { w.Tag(2, 1); w.FixedDouble(Value); }
-            w.Raw(UnknownFields);
-            return w.ToBytes();
+            return w.Finish(UnknownFields);
         }
         public void UnmarshalDc(byte[] data) {
             UnknownFields = new byte[0];
             Key = "";
             Value = 0;
-            var r = new Orca_load_reportPb.Reader(data);
-            Orca_load_reportPb.Field field;
-            while ((field = r.Next()) != null) {
-                switch (field.Number) {
-                case 1: {
+            UnknownFields = Orca_load_reportPb.ReadFields(data, field => {
+                switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Key = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 1: {
                     Value = BitConverter.Int64BitsToDouble(field.FixedValue);
                     break;
                 }
-                    default: UnknownFields = Orca_load_reportPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                    default: return false;
                 }
-            }
+                return true;
+            });
         }
     }
     public sealed class UtilizationEntry : IMarshaler, IUnmarshaler {
@@ -117,28 +113,26 @@ public sealed class OrcaLoadReport : IMarshaler, IUnmarshaler {
             var w = new Orca_load_reportPb.Writer();
         w.StringField(1, Key);
         if (Value != 0) { w.Tag(2, 1); w.FixedDouble(Value); }
-            w.Raw(UnknownFields);
-            return w.ToBytes();
+            return w.Finish(UnknownFields);
         }
         public void UnmarshalDc(byte[] data) {
             UnknownFields = new byte[0];
             Key = "";
             Value = 0;
-            var r = new Orca_load_reportPb.Reader(data);
-            Orca_load_reportPb.Field field;
-            while ((field = r.Next()) != null) {
-                switch (field.Number) {
-                case 1: {
+            UnknownFields = Orca_load_reportPb.ReadFields(data, field => {
+                switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Key = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 1: {
                     Value = BitConverter.Int64BitsToDouble(field.FixedValue);
                     break;
                 }
-                    default: UnknownFields = Orca_load_reportPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                    default: return false;
                 }
-            }
+                return true;
+            });
         }
     }
 }

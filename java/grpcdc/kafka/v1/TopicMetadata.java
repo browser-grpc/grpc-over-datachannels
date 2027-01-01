@@ -23,8 +23,7 @@ public final class TopicMetadata implements grpcdc.Marshaler, grpcdc.Unmarshaler
         if (isInternal) { pbW.tag(2, 0); pbW.varint((isInternal ? 1 : 0)); }
         if (errorCode != 0) { pbW.tag(3, 0); pbW.varint(errorCode); }
         if (partitions != null) for (PartitionMetadata pbX : partitions) pbW.bytesField(4, pbX.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -34,26 +33,25 @@ public final class TopicMetadata implements grpcdc.Marshaler, grpcdc.Unmarshaler
         isInternal = false;
         errorCode = 0;
         partitions = new java.util.ArrayList<>();
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     name = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     isInternal = pbField.varintValue != 0;
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     errorCode = (int) pbField.varintValue;
                 }
-                case 4 -> {
+                case (4 << 3) | 2 -> {
                     PartitionMetadata pbItem = new PartitionMetadata();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     partitions.add(pbItem);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

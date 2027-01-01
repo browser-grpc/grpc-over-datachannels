@@ -14,7 +14,7 @@
 // TURN: add --turn host:3478 --turn-user u --turn-pass p to the dial
 // sidecar command. The language code is identical either way.
 // Build/run from the swift/ directory:
-//   swiftc -swift-version 5 -O grpcdc/*.swift examples/Pb.swift examples/EchoMessages.swift examples/EchoGrpcDc.swift examples/EchoServiceImpl.swift examples/DirectEcho/main.swift -o build/direct_echo
+//   swiftc -swift-version 5 -O grpcdc/*.swift examples/EchoMessages.swift examples/EchoGrpcDc.swift examples/EchoServiceImpl.swift examples/DirectEcho/main.swift -o build/direct_echo
 //   ./build/direct_echo serve 50061 | dial 127.0.0.1:50062
 import Foundation
 

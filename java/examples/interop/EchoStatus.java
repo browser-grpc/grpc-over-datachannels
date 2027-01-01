@@ -17,8 +17,7 @@ public final class EchoStatus implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         MessagesPb.Writer pbW = new MessagesPb.Writer();
         if (code != 0) { pbW.tag(1, 0); pbW.varint(code); }
         pbW.stringField(2, message);
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,18 +25,17 @@ public final class EchoStatus implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         unknownFields = new byte[0];
         code = 0;
         message = "";
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     code = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     message = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

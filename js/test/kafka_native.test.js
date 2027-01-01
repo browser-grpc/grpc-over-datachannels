@@ -14,36 +14,26 @@ import test from "node:test";
 
 import { newTraceContext, setTracer, traceEnd } from "../src/codec.js";
 import { consumeWithTrace, produceWithTrace } from "../src/tracing.js";
-import { KafkaNativeClient } from "../src/kafka_native.js";
+import { KafkaNativeClient, KafkaNativeStream } from "../src/kafka_native.js";
 import {
   Acks,
   ConsumeRequest,
-  CreateTopicsRequest,
   DeleteTopicsRequest,
   ListOffsetsRequest,
   MetadataRequest,
-  NewTopic,
   ProduceRequest,
   Record,
 } from "../src/kafka_pb.js";
 
+import { consume, dec, enc, makeTopic, sleep, waitForPartition } from "./kafka_helpers.js";
+
 const BROKER = process.env.KAFKA_E2E_BROKER ?? "";
-const enc = (s) => new TextEncoder().encode(s);
-const dec = (b) => new TextDecoder().decode(b);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test("KafkaNativeClient roundtrip", { skip: !BROKER }, async (t) => {
   const client = new KafkaNativeClient(BROKER);
   const topic = `js-kafka-native-${randomUUID().slice(0, 8)}`;
   try {
-    const created = await client.createTopics(new CreateTopicsRequest({
-      topics: [new NewTopic({
-        name: topic, numPartitions: 1, replicationFactor: 1,
-      })],
-      timeoutMs: 15000,
-    }));
-    assert.equal(created.results.length, 1);
-    assert.equal(created.results[0].errorCode, 0);
+    await makeTopic(client, topic);
 
     const deadline = Date.now() + 15000;
     for (;;) {
@@ -73,24 +63,17 @@ test("KafkaNativeClient roundtrip", { skip: !BROKER }, async (t) => {
     }), root);
     assert.equal(produced.errorCode, 0);
 
-    const stream = client.consume(new ConsumeRequest({
-      topic, partition: 0, offset: -2n, maxRecords: 10, maxWaitMs: 2000,
-    }));
+    const records = await consume(client, topic, -2, 3, { maxRecords: 10, maxWaitMs: 2000 });
     const producer = starts.find(s => s.kind === "producer");
     assert.equal(producer.parentSpanId, root.spanId);
     const values = [];
-    for await (const chunk of stream) {
-      assert.equal(chunk.errorCode, 0);
-      for (const r of chunk.records) {
-        await consumeWithTrace(r, ctx => {
-          assert.equal(ctx.traceId, root.traceId);
-          assert.equal(ctx.parentSpanId, producer.spanId);
-          values.push(dec(r.value));
-        });
-      }
-      if (values.length >= 3) break;
+    for (const record of records) {
+      await consumeWithTrace(record, ctx => {
+        assert.equal(ctx.traceId, root.traceId);
+        assert.equal(ctx.parentSpanId, producer.spanId);
+        values.push(dec(record.value));
+      });
     }
-    stream.close();
     traceEnd("internal", "/test.Broker/Trace", root, "OK");
     assert.equal(starts.filter(s => s.kind === "consumer").length, 3);
     assert.deepEqual(values, ["one", "two", "three"]);
@@ -107,3 +90,58 @@ test("KafkaNativeClient roundtrip", { skip: !BROKER }, async (t) => {
     client.close();
   }
 });
+
+test("KafkaNativeStream cleans up on early return, failure and abort", async () => {
+  let cancels = 0;
+  const addon = {
+    streamCancel() { cancels++; },
+    async streamNext() { return Uint8Array.of(1); },
+  };
+  const stream = new KafkaNativeStream(addon, {}, { decode: bytes => bytes[0] });
+  for await (const value of stream) {
+    assert.equal(value, 1);
+    break;
+  }
+  assert.equal(await stream.next(), null);
+  stream.close();
+  assert.equal(cancels, 1);
+  const broken = new KafkaNativeStream(addon, {}, { decode() { throw Error("decode"); } });
+  await assert.rejects(broken.next(), /decode/);
+  assert.equal(cancels, 2);
+  const aborted = new KafkaNativeStream(addon, {}, {}, { signal: AbortSignal.abort(Error("stop")) });
+  await assert.rejects(aborted.next(), /stop/);
+  assert.equal(cancels, 3);
+});
+
+test("KafkaNativeClient interrupts idle reads on close, deadline and abort",
+  { skip: !BROKER, timeout: 30000 }, async (t) => {
+    const owner = new KafkaNativeClient(BROKER);
+    const topic = "js-kafka-idle-" + randomUUID().slice(0, 8);
+    t.after(async () => {
+      try { await owner.deleteTopics(new DeleteTopicsRequest({ topics: [topic], timeoutMs: 15000 })); }
+      finally { owner.close(); }
+    });
+    await makeTopic(owner, topic);
+    const request = new ConsumeRequest({ topic, offset: 0n, maxWaitMs: 1000 });
+    const stream = owner.consume(request);
+    const pending = stream.next();
+    await assert.rejects(stream.next(), /read already pending/);
+    await sleep(40);
+    stream.close();
+    globalThis.gc?.();
+    assert.equal(await pending, null);
+    await assert.rejects(owner.consume(request, { timeout: 100 }).next(), /deadline exceeded/);
+    const controller = new AbortController();
+    const aborted = owner.consume(request, { signal: controller.signal }).next();
+    controller.abort(Error("stop"));
+    await assert.rejects(aborted, /stop/);
+    assert.equal(await waitForPartition(owner, topic), 0n);
+    const client = new KafkaNativeClient(BROKER);
+    const reader = client.consume(request);
+    const last = reader.next();
+    await sleep(40);
+    client.close();
+    globalThis.gc?.();
+    assert.equal(await last, null);
+    assert.equal(await reader.next(), null);
+  });

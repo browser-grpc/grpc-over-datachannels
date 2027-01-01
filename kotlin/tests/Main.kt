@@ -3,10 +3,10 @@ package tests
 
 import kotlin.system.exitProcess
 
-// Test runner: java -jar tests.jar <TestStructCodec|TestClientInterceptors|TestCodec|TestEcho|TestInterop|TestInteropOracle|TestInteropServerOracle|TestHttp2Oracle|TestOracle|TestDynamic|TestBdd|TestDeadline|TestTracing|TestSidecar|TestKafkaE2E|TestBddSchemas|TestEventBus|TestInlinePump|TestPbMessages|TestKafkaNative|TestConnectMux|TestConnectServerGenerated|TestConnectMuxParity>
+// Test runner: java -jar tests.jar <TestStructCodec|TestClientInterceptors|TestCodec|TestEcho|TestInterop|TestInteropOracle|TestInteropServerOracle|TestOracle|TestHttp2Oracle|TestDynamic|TestBdd|TestDeadline|TestTracing|TestSidecar|TestKafkaE2E|TestEventBus|TestPbMessages|TestBddSchemas|TestInlinePump|TestKafkaNative|TestConnectMux|TestConnectServerGenerated|TestConnectMuxParity>
 fun main(args: Array<String>) {
     if (args.isEmpty()) {
-        System.err.println("usage: tests <TestStructCodec|TestClientInterceptors|TestCodec|TestEcho|TestInterop|TestInteropOracle|TestInteropServerOracle|TestHttp2Oracle|TestOracle|TestDynamic|TestBdd|TestDeadline|TestTracing|TestSidecar|TestKafkaE2E|TestBddSchemas|TestEventBus|TestInlinePump|TestPbMessages|TestKafkaNative|TestConnectMux|TestConnectServerGenerated|TestConnectMuxParity>")
+        System.err.println("usage: tests <TestStructCodec|TestClientInterceptors|TestCodec|TestEcho|TestInterop|TestInteropOracle|TestInteropServerOracle|TestOracle|TestHttp2Oracle|TestDynamic|TestBdd|TestDeadline|TestTracing|TestSidecar|TestKafkaE2E|TestEventBus|TestPbMessages|TestBddSchemas|TestInlinePump|TestKafkaNative|TestConnectMux|TestConnectServerGenerated|TestConnectMuxParity>")
         exitProcess(2)
     }
     try {
@@ -18,18 +18,18 @@ fun main(args: Array<String>) {
             "TestInterop" -> testInterop()
             "TestInteropOracle" -> testInteropOracle()
             "TestInteropServerOracle" -> testInteropServerOracle()
-            "TestHttp2Oracle" -> testHttp2Oracle()
             "TestOracle" -> testOracle()
+            "TestHttp2Oracle" -> testHttp2Oracle()
             "TestDynamic" -> testDynamic()
             "TestBdd" -> testBdd()
             "TestDeadline" -> testDeadline()
             "TestTracing" -> testTracing()
             "TestSidecar" -> testSidecar()
             "TestKafkaE2E" -> testKafkaE2E()
-            "TestBddSchemas" -> testBddSchemas()
             "TestEventBus" -> testEventBus()
-            "TestInlinePump" -> testInlinePump()
             "TestPbMessages" -> testPbMessages()
+            "TestBddSchemas" -> testBddSchemas()
+            "TestInlinePump" -> testInlinePump()
             "TestKafkaNative" -> testKafkaNative()
             "TestConnectMux" -> testConnectMux()
             "TestConnectServerGenerated" -> testConnectServerGenerated()

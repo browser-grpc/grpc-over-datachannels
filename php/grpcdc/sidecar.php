@@ -37,6 +37,9 @@ class SidecarTransport extends Transport
         if ($this->closedFlag) {
             throw new CallClosed("transport closed");
         }
+        if (strlen($data) > Codec::MAX_DATA_PAYLOAD + Codec::HEADER_LEN) {
+            throw new CallClosed("IPC frame too large");
+        }
         $frame = pack("N", strlen($data)) . $data;
         $written = 0;
         while ($written < strlen($frame)) {
@@ -52,6 +55,10 @@ class SidecarTransport extends Transport
     {
         $this->fill(4);
         $length = unpack("N", substr($this->buf, 0, 4))[1];
+        if ($length < 0 || $length > Codec::MAX_DATA_PAYLOAD + Codec::HEADER_LEN) {
+            $this->close();
+            throw new CallClosed("IPC frame too large");
+        }
         $this->buf = substr($this->buf, 4);
         $this->fill($length);
         $payload = substr($this->buf, 0, $length);

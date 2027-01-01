@@ -106,7 +106,7 @@ public final class Endpoint {
         public var DeadlineExceeded: Bool { TimeRemaining() == 0 }
 
         public static func FromMetadata(_ metadata: [String: String]) -> CallContext {
-            var ctx = CallContext()
+            let ctx = CallContext()
             ctx.metadata = metadata
             if let remaining = Codec.ParseTimeout(metadata["grpc-timeout"]) {
                 ctx.deadlineMs = GrpcTime.NowMs() + remaining * 1000.0

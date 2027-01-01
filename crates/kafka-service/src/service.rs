@@ -4,14 +4,19 @@
 //! group memberships on behalf of clients.
 
 use kafka_native::client::{
-    decode_assignment, decode_subscription, encode_assignment, encode_subscription, Broker,
+    coordinator_pending, decode_assignment, decode_subscription, encode_assignment, encode_subscription,
+    Broker,
     KafkaConfig, API_CONSUMER_GROUP_HEARTBEAT,
 };
 use grpc_dc::{CallCtx, ResponseStream, Status};
+use crate::subscription::{GroupOutput, Subscription};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+/// (group, topic, partition) maps to the next offset and its metadata.
+pub type StagedOffsets = HashMap<(String, String, i32), (i64, String)>;
 
 pub struct ProducerSession {
     pub producer_id: i64,
@@ -20,7 +25,45 @@ pub struct ProducerSession {
     pub sequences: Mutex<HashMap<(String, i32), i32>>,
     pub txn_partitions: Mutex<HashSet<(String, i32)>>,
     pub txn_groups: Mutex<HashSet<String>>,
-    pub txn_offsets: Mutex<HashMap<(String, String, i32), (i64, String)>>,
+    pub txn_offsets: Mutex<StagedOffsets>,
+}
+
+impl ProducerSession {
+    fn new(producer_id: i64, producer_epoch: i16, transactional_id: String) -> Self {
+        Self {
+            producer_id,
+            producer_epoch,
+            transactional_id,
+            sequences: Mutex::default(),
+            txn_partitions: Mutex::default(),
+            txn_groups: Mutex::default(),
+            txn_offsets: Mutex::default(),
+        }
+    }
+
+    // The caller holds txn_partitions throughout the operation. Only
+    // registered partitions and groups start a transaction at the broker.
+    // A staged offset alone can be discarded locally.
+    async fn finish(
+        &self,
+        broker: &Broker,
+        partitions: &mut HashSet<(String, i32)>,
+        commit: bool,
+    ) -> Result<i32, Status> {
+        let mut groups = self.txn_groups.lock().await;
+        if !partitions.is_empty() || !groups.is_empty() {
+            let err = broker.end_txn(
+                &self.transactional_id, self.producer_id, self.producer_epoch, commit,
+            ).await?;
+            if err != 0 {
+                return Ok(err);
+            }
+        }
+        partitions.clear();
+        groups.clear();
+        self.txn_offsets.lock().await.clear();
+        Ok(0)
+    }
 }
 
 #[derive(Clone)]
@@ -49,7 +92,7 @@ pub struct KafkaService {
 pub struct ShareSession {
     coordinator: Arc<Mutex<kafka_native::client::Conn>>,
     group_id: String,
-    topics: Vec<String>,
+    topic_ids: HashMap<String, [u8; 16]>,
     state: Mutex<ShareSessionState>,
 }
 
@@ -60,11 +103,15 @@ struct ShareSessionState {
     last_heartbeat: tokio::time::Instant,
     assignment: Vec<([u8; 16], Vec<i32>)>,
     id_to_name: HashMap<[u8; 16], String>,
+    // ShareFetch and ShareAcknowledge consume one ordered sequence.
+    // Zero opens it, a positive value continues it and -1 closes it.
     fetch_epoch: i32,
-    /// Epoch used by the most recent ShareFetch. ShareAcknowledge
-    /// carries `fetch_epoch` (the next epoch), verified against
-    /// the broker: last-fetch epoch is INVALID_SHARE_SESSION_EPOCH.
-    last_fetch_epoch: i32,
+}
+
+impl ShareSessionState {
+    fn advance(&mut self) {
+        self.fetch_epoch = self.fetch_epoch.checked_add(1).unwrap_or(1);
+    }
 }
 
 impl KafkaService {
@@ -77,6 +124,25 @@ impl KafkaService {
             session_counter: AtomicU64::new(0),
             round_robin: AtomicI32::new(0),
         }
+    }
+
+    async fn producer_session(&self, id: &str) -> Result<Arc<ProducerSession>, Status> {
+        self.sessions.lock().await.get(id).cloned()
+            .ok_or_else(|| Status::new(grpc_dc::Code::NotFound, "unknown producer session"))
+    }
+
+    // Serialize enrollment, sequence allocation and completion for one
+    // producer. A queued request may race CloseProducer while waiting.
+    async fn lock_producer<'a>(
+        &self,
+        id: &str,
+        producer: &'a Arc<ProducerSession>,
+    ) -> Result<tokio::sync::MutexGuard<'a, HashSet<(String, i32)>>, Status> {
+        let partitions = producer.txn_partitions.lock().await;
+        if !Arc::ptr_eq(&self.producer_session(id).await?, producer) {
+            return Err(Status::new(grpc_dc::Code::NotFound, "closed producer session"));
+        }
+        Ok(partitions)
     }
 
     async fn resolve_partition(&self, topic: &str, partition: i32) -> Result<i32, Status> {
@@ -146,15 +212,7 @@ impl crate::stub::Kafka for KafkaService {
             out.session_id = id.clone();
             self.sessions.lock().await.insert(
                 id,
-                Arc::new(ProducerSession {
-                    producer_id: pid,
-                    producer_epoch: epoch,
-                    transactional_id: req.transactional_id.clone(),
-                    sequences: Mutex::new(HashMap::new()),
-                    txn_partitions: Mutex::new(HashSet::new()),
-                    txn_groups: Mutex::new(HashSet::new()),
-                    txn_offsets: Mutex::new(HashMap::new()),
-                }),
+                Arc::new(ProducerSession::new(pid, epoch, req.transactional_id)),
             );
         }
         Ok(out)
@@ -165,12 +223,12 @@ impl crate::stub::Kafka for KafkaService {
         req: crate::pb::CloseProducerRequest,
         _ctx: CallCtx,
     ) -> Result<crate::pb::CloseProducerResponse, Status> {
-        if let Some(session) = self.sessions.lock().await.remove(&req.session_id) {
+        let session = self.sessions.lock().await.remove(&req.session_id);
+        if let Some(session) = session {
+            let mut parts = session.txn_partitions.lock().await;
             if !session.transactional_id.is_empty() {
-                let _ = self
-                    .broker
-                    .end_txn(&session.transactional_id, session.producer_id, session.producer_epoch, false)
-                    .await;
+                let error_code = session.finish(&self.broker, &mut parts, false).await?;
+                return Ok(crate::pb::CloseProducerResponse { error_code, ..Default::default() });
             }
         }
         Ok(crate::pb::CloseProducerResponse::default())
@@ -181,13 +239,8 @@ impl crate::stub::Kafka for KafkaService {
         req: crate::pb::EndTransactionRequest,
         _ctx: CallCtx,
     ) -> Result<crate::pb::EndTransactionResponse, Status> {
-        let session = self
-            .sessions
-            .lock()
-            .await
-            .get(&req.session_id)
-            .cloned()
-            .ok_or_else(|| Status::new(grpc_dc::Code::NotFound, "unknown producer session"))?;
+        let session = self.producer_session(&req.session_id).await?;
+        let mut parts = self.lock_producer(&req.session_id, &session).await?;
         if session.transactional_id.is_empty() {
             return Ok(crate::pb::EndTransactionResponse { error_code: -1, ..Default::default() });
         }
@@ -198,13 +251,11 @@ impl crate::stub::Kafka for KafkaService {
         if req.commit {
             let offsets = session.txn_offsets.lock().await.clone();
             if !offsets.is_empty() {
-                let mut groups: Vec<String> = Vec::new();
+                let mut enrolled = session.txn_groups.lock().await;
                 for (group, _, _) in offsets.keys() {
-                    if !groups.contains(group) {
-                        groups.push(group.clone());
+                    if enrolled.contains(group) {
+                        continue;
                     }
-                }
-                for group in &groups {
                     let err = self
                         .broker
                         .add_offsets_to_txn(
@@ -220,7 +271,9 @@ impl crate::stub::Kafka for KafkaService {
                             ..Default::default()
                         });
                     }
+                    enrolled.insert(group.clone());
                 }
+                drop(enrolled);
                 for ((group, topic, partition), (offset, metadata)) in &offsets {
                     let err = self
                         .broker
@@ -244,42 +297,7 @@ impl crate::stub::Kafka for KafkaService {
                 }
             }
         }
-        let err = self
-            .broker
-            .end_txn(&session.transactional_id, session.producer_id, session.producer_epoch, req.commit)
-            .await?;
-        if err == 0 {
-            // Append the COMMIT/ABORT control batch to every
-            // partition this transaction wrote: some brokers
-            // (Redpanda) resolve the transaction in the
-            // coordinator without writing log markers, and
-            // without a marker read_committed cannot distinguish
-            // aborted data from committed data.
-            let partitions: Vec<(String, i32)> = session
-                .txn_partitions
-                .lock()
-                .await
-                .iter()
-                .cloned()
-                .collect();
-            if !partitions.is_empty() {
-                let _ = self
-                    .broker
-                    .write_txn_markers(
-                        &partitions,
-                        session.producer_id,
-                        session.producer_epoch,
-                        req.commit,
-                        &session.transactional_id,
-                    )
-                    .await;
-            }
-        }
-        if err == 0 {
-            session.txn_partitions.lock().await.clear();
-            session.txn_groups.lock().await.clear();
-            session.txn_offsets.lock().await.clear();
-        }
+        let err = session.finish(&self.broker, &mut parts, req.commit).await?;
         Ok(crate::pb::EndTransactionResponse { error_code: err, ..Default::default() })
     }
 
@@ -292,20 +310,16 @@ impl crate::stub::Kafka for KafkaService {
         let session = if req.session_id.is_empty() {
             None
         } else {
-            Some(
-                self.sessions
-                    .lock()
-                    .await
-                    .get(&req.session_id)
-                    .cloned()
-                    .ok_or_else(|| Status::new(grpc_dc::Code::NotFound, "unknown producer session"))?,
-            )
+            Some(self.producer_session(&req.session_id).await?)
         };
-        let (producer_id, producer_epoch, base_sequence, transactional_id) = match &session {
-            Some(s) => {
+        let mut locked = match &session {
+            Some(s) => Some((s, self.lock_producer(&req.session_id, s).await?)),
+            None => None,
+        };
+        let (producer_id, producer_epoch, base_sequence, transactional_id) = match &mut locked {
+            Some((s, parts)) => {
                 if !s.transactional_id.is_empty() {
                     let key = (req.topic.clone(), partition);
-                    let mut parts = s.txn_partitions.lock().await;
                     if !parts.contains(&key) {
                         let results = self
                             .broker
@@ -452,7 +466,7 @@ impl crate::stub::Kafka for KafkaService {
                         )
                         .await
                     {
-                        Ok(outcome) => {
+                        Ok(mut outcome) => {
                             if outcome.error_code != 0 {
                                 st.done = true;
                                 return Some((
@@ -466,16 +480,13 @@ impl crate::stub::Kafka for KafkaService {
                                     st,
                                 ));
                             }
+                            outcome.limit(st.max_records);
+                            st.offset = Some(outcome.next_offset);
                             if outcome.records.is_empty() {
-                                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                                if outcome.next_offset == offset {
+                                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                                }
                                 continue;
-                            }
-                            let mut records = outcome.records;
-                            if records.len() > st.max_records {
-                                records.truncate(st.max_records);
-                            }
-                            if let Some(last) = records.last() {
-                                st.offset = Some(last.offset + 1);
                             }
                             return Some((
                                 Ok(crate::pb::ConsumeResponse {
@@ -483,7 +494,7 @@ impl crate::stub::Kafka for KafkaService {
                                     partition: st.req.partition,
                                     high_watermark: outcome.high_watermark,
                                     error_code: 0,
-                                    records,
+                                    records: outcome.records,
                                     ..Default::default()
                                 }),
                                 st,
@@ -511,7 +522,7 @@ impl crate::stub::Kafka for KafkaService {
         if req.topics.is_empty() {
             return Err(Status::invalid_argument("at least one topic is required"));
         }
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = GroupOutput::channel(req.session_timeout_ms);
         let broker = self.broker.clone();
         let groups = self.groups.clone();
         tokio::spawn(async move {
@@ -550,20 +561,14 @@ impl crate::stub::Kafka for KafkaService {
             // producer session. EndTransaction attaches it with
             // AddOffsetsToTxn + TxnOffsetCommit so it becomes
             // visible exactly when the transaction commits.
-            let session = self
-                .sessions
-                .lock()
-                .await
-                .get(&req.session_id)
-                .cloned()
-                .ok_or_else(|| Status::new(grpc_dc::Code::NotFound, "unknown producer session"))?;
+            let session = self.producer_session(&req.session_id).await?;
+            let _parts = self.lock_producer(&req.session_id, &session).await?;
             if session.transactional_id.is_empty() {
                 return Ok(crate::pb::CommitOffsetResponse {
                     error_code: -1,
                     ..Default::default()
                 });
             }
-            session.txn_groups.lock().await.insert(req.group_id.clone());
             session.txn_offsets.lock().await.insert(
                 (req.group_id.clone(), req.topic.clone(), req.partition),
                 (req.committed_offset, req.metadata.clone()),
@@ -847,6 +852,7 @@ impl crate::stub::Kafka for KafkaService {
         _ctx: CallCtx,
     ) -> Result<crate::pb::OpenShareGroupResponse, Status> {
         let coordinator = self.broker.coordinator_fresh(&req.group_id, 0).await?;
+        coordinator.lock().await.require_share_session()?;
         let (by_name, by_id) = self.broker.topic_id_maps(&req.topics).await?;
         if by_name.is_empty() {
             return Ok(crate::pb::OpenShareGroupResponse {
@@ -871,7 +877,7 @@ impl crate::stub::Kafka for KafkaService {
                     Some(&req.topics),
                 )
                 .await?;
-            if matches!(b.error_code, 14 | 15 | 16) {
+            if coordinator_pending(b.error_code) {
                 tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 continue;
             }
@@ -945,7 +951,7 @@ impl crate::stub::Kafka for KafkaService {
             Arc::new(ShareSession {
                 coordinator,
                 group_id: req.group_id.clone(),
-                topics: req.topics.clone(),
+                topic_ids: by_name,
                 state: Mutex::new(ShareSessionState {
                     member_id: beat.member_id.clone(),
                     member_epoch: beat.member_epoch,
@@ -954,7 +960,6 @@ impl crate::stub::Kafka for KafkaService {
                     assignment,
                     id_to_name: by_id,
                     fetch_epoch: 0,
-                    last_fetch_epoch: 0,
                 }),
             }),
         );
@@ -988,55 +993,37 @@ impl crate::stub::Kafka for KafkaService {
                 ..Default::default()
             });
         };
-        // Maintain membership lazily: heartbeat when a third
-        // of the broker-granted interval has elapsed.
-        {
-            let state = session.state.lock().await;
-            let interval = std::time::Duration::from_millis(
-                (state.heartbeat_interval_ms.max(1_000) / 3) as u64,
-            );
-            if state.last_heartbeat.elapsed() >= interval {
-                drop(state);
-                let mut state = session.state.lock().await;
-                let current: Vec<([u8; 16], Vec<i32>)> = state.assignment.clone();
-                let _ = current;
-                let beat = self
-                    .broker
-                    .share_heartbeat(
-                        &session.coordinator,
-                        &session.group_id,
-                        &state.member_id.clone(),
-                        state.member_epoch,
-                        None,
-                        None,
-                    )
-                    .await?;
-                if beat.error_code != 0 {
-                    return Ok(crate::pb::SharePollResponse {
-                        error_code: beat.error_code,
-                        ..Default::default()
-                    });
-                }
-                state.member_epoch = beat.member_epoch;
-                state.heartbeat_interval_ms = beat.heartbeat_interval_ms;
-                state.last_heartbeat = tokio::time::Instant::now();
-                if let Some(assignment) = beat.assignment {
-                    state.assignment = assignment;
-                }
+        // Keep the session locked until the broker consumes this epoch.
+        // A concurrent poll, acknowledgement or close must follow it.
+        let mut state = session.state.lock().await;
+        if state.fetch_epoch < 0 {
+            return Ok(crate::pb::SharePollResponse { error_code: -1, ..Default::default() });
+        }
+        let interval = std::time::Duration::from_millis(
+            (state.heartbeat_interval_ms.max(1_000) / 3) as u64,
+        );
+        if state.last_heartbeat.elapsed() >= interval {
+            let beat = self.broker.share_heartbeat(
+                &session.coordinator,
+                &session.group_id,
+                &state.member_id,
+                state.member_epoch,
+                None,
+                None,
+            ).await?;
+            if beat.error_code != 0 {
+                return Ok(crate::pb::SharePollResponse {
+                    error_code: beat.error_code,
+                    ..Default::default()
+                });
+            }
+            state.member_epoch = beat.member_epoch;
+            state.heartbeat_interval_ms = beat.heartbeat_interval_ms;
+            state.last_heartbeat = tokio::time::Instant::now();
+            if let Some(assignment) = beat.assignment {
+                state.assignment = assignment;
             }
         }
-        let (member_id, epoch, assignment, id_to_name) = {
-            let mut state = session.state.lock().await;
-            let epoch = state.fetch_epoch;
-            state.fetch_epoch += 1;
-            state.last_fetch_epoch = epoch;
-            (
-                state.member_id.clone(),
-                epoch,
-                state.assignment.clone(),
-                state.id_to_name.clone(),
-            )
-        };
         let max_records = if req.max_records > 0 { req.max_records } else { 100 };
         let max_wait = if req.max_wait_ms > 0 { req.max_wait_ms } else { 500 };
         let (error_code, parts) = self
@@ -1044,21 +1031,24 @@ impl crate::stub::Kafka for KafkaService {
             .share_fetch(
                 &session.coordinator,
                 &session.group_id,
-                &member_id,
-                epoch,
+                &state.member_id,
+                state.fetch_epoch,
                 max_wait,
                 max_records,
-                &assignment,
+                &state.assignment,
                 &[],
             )
             .await?;
+        if error_code == 0 {
+            state.advance();
+        }
         let mut records = Vec::new();
         let mut first_partition_error = 0;
         for part in parts {
             if part.error_code != 0 && first_partition_error == 0 {
                 first_partition_error = part.error_code;
             }
-            let topic = id_to_name
+            let topic = state.id_to_name
                 .get(&part.topic_id)
                 .cloned()
                 .unwrap_or_default();
@@ -1101,12 +1091,14 @@ impl crate::stub::Kafka for KafkaService {
                 ..Default::default()
             });
         };
-        // Resolve topic names and coalesce consecutive offsets
-        // of the same type into batches per partition.
-        let (by_name, _by_id) = self.broker.topic_id_maps(&session.topics).await?;
+        // Bind acknowledgements to the IDs used for delivery. A topic
+        // recreated under the same name must never receive an old ack.
         let mut per_partition: HashMap<([u8; 16], i32), Vec<(i64, u8)>> = HashMap::new();
         for entry in &req.entries {
-            let Some(id) = by_name.get(&entry.topic) else {
+            if !(1..=3).contains(&entry.ack_type) || entry.partition < 0 || entry.offset < 0 {
+                return Err(Status::new(grpc_dc::Code::InvalidArgument, "invalid share acknowledgement"));
+            }
+            let Some(id) = session.topic_ids.get(&entry.topic) else {
                 return Ok(crate::pb::ShareAckResponse {
                     error_code: -1,
                     ..Default::default()
@@ -1117,14 +1109,17 @@ impl crate::stub::Kafka for KafkaService {
                 .or_default()
                 .push((entry.offset, entry.ack_type as u8));
         }
-        let mut acks: Vec<([u8; 16], i32, Vec<kafka_native::client::ShareAckBatch>)> = Vec::new();
+        let mut acks: Vec<kafka_native::client::PartitionAcks> = Vec::new();
         for ((id, partition), mut entries) in per_partition {
             entries.sort_unstable();
             let mut batches: Vec<kafka_native::client::ShareAckBatch> = Vec::new();
             for (offset, ack_type) in entries {
                 match batches.last_mut() {
+                    Some(last) if last.last_offset == offset => {
+                        return Err(Status::new(grpc_dc::Code::InvalidArgument, "duplicate share acknowledgement"));
+                    }
                     Some(last)
-                        if last.ack_type == ack_type && offset == last.last_offset + 1 =>
+                        if last.ack_type == ack_type && last.last_offset.checked_add(1) == Some(offset) =>
                     {
                         last.last_offset = offset;
                     }
@@ -1137,28 +1132,19 @@ impl crate::stub::Kafka for KafkaService {
             }
             acks.push((id, partition, batches));
         }
-        let (member_id, epoch) = {
-            let state = session.state.lock().await;
-            (state.member_id.clone(), state.fetch_epoch)
-        };
-        let error_code = self
-            .broker
-            .share_acknowledge(
-                &session.coordinator,
-                &session.group_id,
-                &member_id,
-                epoch,
-                &acks,
-            )
-            .await?;
+        let mut state = session.state.lock().await;
+        if state.fetch_epoch <= 0 {
+            return Ok(crate::pb::ShareAckResponse { error_code: -1, ..Default::default() });
+        }
+        let error_code = self.broker.share_acknowledge(
+            &session.coordinator,
+            &session.group_id,
+            &state.member_id,
+            state.fetch_epoch,
+            &acks,
+        ).await?;
         if error_code == 0 {
-            // A successful ShareAcknowledge consumes the
-            // session epoch it carried; the next ShareFetch
-            // must continue from the following epoch.
-            let mut state = session.state.lock().await;
-            if state.fetch_epoch == epoch {
-                state.fetch_epoch = epoch + 1;
-            }
+            state.advance();
         }
         Ok(crate::pb::ShareAckResponse {
             error_code,
@@ -1178,23 +1164,35 @@ impl crate::stub::Kafka for KafkaService {
                 ..Default::default()
             });
         };
-        let (member_id,) = {
-            let state = session.state.lock().await;
-            (state.member_id.clone(),)
-        };
-        let beat = self
-            .broker
-            .share_heartbeat(
+        let mut state = session.state.lock().await;
+        let opened = std::mem::replace(&mut state.fetch_epoch, -1) > 0;
+        // The final acknowledgement releases the fetch session and its
+        // outstanding locks. Always try to leave the group as well.
+        let released = if opened {
+            self.broker.share_acknowledge(
                 &session.coordinator,
                 &session.group_id,
-                &member_id,
+                &state.member_id,
                 -1,
-                None,
-                Some(&[]),
-            )
-            .await?;
+                &[],
+            ).await
+        } else {
+            Ok(0)
+        };
+        let leave = self.broker.share_heartbeat(
+            &session.coordinator,
+            &session.group_id,
+            &state.member_id,
+            -1,
+            None,
+            Some(&[]),
+        ).await;
+        let error_code = match released? {
+            0 => leave?.error_code,
+            err => err,
+        };
         Ok(crate::pb::CloseShareGroupResponse {
-            error_code: beat.error_code,
+            error_code,
             ..Default::default()
         })
     }
@@ -1206,17 +1204,6 @@ impl crate::stub::Kafka for KafkaService {
     ) -> Result<crate::pb::DescribeTransactionsResponse, Status> {
         let transactions = self.broker.describe_transactions(&req.transactional_ids).await?;
         Ok(crate::pb::DescribeTransactionsResponse { transactions, ..Default::default() })
-    }
-}
-
-fn group_error(error_code: i32, message: impl Into<String>) -> crate::pb::GroupSubscribeResponse {
-    crate::pb::GroupSubscribeResponse {
-        group_error: Some(Box::new(crate::pb::GroupError {
-            error_code,
-            message: message.into(),
-            ..Default::default()
-        })),
-        ..Default::default()
     }
 }
 
@@ -1239,7 +1226,7 @@ pub(crate) async fn compute_assignments(
     }
 
     let metadata = broker
-        .metadata(all_topics.iter().cloned().collect(), false)
+        .partition_metadata(&all_topics.into_iter().collect::<Vec<_>>())
         .await?;
     let mut partitions_by_topic: std::collections::BTreeMap<String, Vec<i32>> =
         std::collections::BTreeMap::new();
@@ -1337,24 +1324,9 @@ async fn run_subscribe_848(
     broker: Arc<Broker>,
     groups: Arc<Mutex<HashMap<String, GroupSession>>>,
     req: &crate::pb::GroupSubscribeRequest,
-    tx: &tokio::sync::mpsc::UnboundedSender<Result<crate::pb::GroupSubscribeResponse, Status>>,
+    tx: &GroupOutput,
     coordinator: Arc<Mutex<kafka_native::client::Conn>>,
 ) -> Sub848 {
-    let session_timeout_ms = if req.session_timeout_ms > 0 {
-        req.session_timeout_ms
-    } else {
-        45_000
-    };
-    let max_poll_records = if req.max_poll_records > 0 {
-        req.max_poll_records as usize
-    } else {
-        500
-    };
-    let reset_timestamp = if req.auto_offset_reset.eq_ignore_ascii_case("earliest") {
-        -2
-    } else {
-        -1
-    };
     let group_instance_id = if req.group_instance_id.is_empty() {
         None
     } else {
@@ -1415,7 +1387,7 @@ async fn run_subscribe_848(
             {
                 Ok(beat) => beat,
                 Err(error) => {
-                    let _ = tx.send(Ok(group_error(-1, error.message.clone())));
+                    tx.fail(-1, error.message);
                     return Sub848::Done;
                 }
             };
@@ -1454,18 +1426,18 @@ async fn run_subscribe_848(
             return Sub848::Fallback;
         }
         // Transient coordinator states (14/15/16): retry.
-        if matches!(join.error_code, 14 | 15 | 16) {
+        if coordinator_pending(join.error_code) {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             continue 'membership;
         }
         if join.error_code != 0 {
-            let _ = tx.send(Ok(group_error(
+            tx.fail(
                 join.error_code,
                 format!(
                     "kafka ConsumerGroupHeartbeat failed with error {} {}",
                     join.error_code, join.error_message
                 ),
-            )));
+            );
             return Sub848::Done;
         }
         member_id = join.member_id.clone();
@@ -1476,7 +1448,6 @@ async fn run_subscribe_848(
         let mut heartbeat_interval = std::time::Duration::from_millis(
             (join.heartbeat_interval_ms.max(1_000)) as u64,
         );
-        let _ = session_timeout_ms;
 
         let resolve = |current: &Vec<([u8; 16], Vec<i32>)>| -> Vec<(String, i32)> {
             let mut out = Vec::new();
@@ -1489,7 +1460,7 @@ async fn run_subscribe_848(
             }
             out
         };
-        let mut assigned = resolve(&current);
+        let assigned = resolve(&current);
 
         groups.lock().await.insert(
             req.group_id.clone(),
@@ -1500,57 +1471,21 @@ async fn run_subscribe_848(
                 superseded: superseded.clone(),
             },
         );
-        if tx
-            .send(Ok(crate::pb::GroupSubscribeResponse {
-                assignment: Some(Box::new(crate::pb::Assignment {
-                    generation_id: member_epoch,
-                    member_id: member_id.clone(),
-                    partitions: assigned
-                        .iter()
-                        .map(|(topic, partition)| crate::pb::TopicPartition {
-                            topic: topic.clone(),
-                            partition: *partition,
-                            ..Default::default()
-                        })
-                        .collect(),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            }))
-            .is_err()
-        {
-            groups.lock().await.remove(&req.group_id);
-            return Sub848::Done;
-        }
-
-        let mut positions: HashMap<(String, i32), i64> = HashMap::new();
-        for (topic, partition) in &assigned {
-            let committed = broker.offset_fetch(&req.group_id, topic, *partition).await;
-            let position = match committed {
-                Ok((offset, _, error_code)) if error_code == 0 && offset >= 0 => offset,
-                _ => match broker
-                    .list_offsets(topic, *partition, reset_timestamp, req.read_committed)
-                    .await
-                {
-                    Ok((offset, _, error_code)) if error_code == 0 => offset,
-                    _ => 0,
-                },
-            };
-            positions.insert((topic.clone(), *partition), position);
-        }
+        let mut subscription = Subscription::new(&broker, req, tx);
+        let active = subscription.assign(member_epoch, &member_id, assigned).await.is_ok();
 
         let mut last_heartbeat = tokio::time::Instant::now() - heartbeat_interval;
         let mut rejoin = false;
 
         'poll: loop {
-            if tx.is_closed() {
+            if !active || tx.is_closed() {
                 break 'poll;
             }
             if superseded.load(std::sync::atomic::Ordering::SeqCst) {
-                let _ = tx.send(Ok(group_error(
+                tx.fail(
                     110,
                     "kafka member fenced by a duplicate instance",
-                )));
+                );
                 break 'poll;
             }
             if last_heartbeat.elapsed() >= heartbeat_interval {
@@ -1569,7 +1504,7 @@ async fn run_subscribe_848(
                 {
                     Ok(beat) => beat,
                     Err(error) => {
-                        let _ = tx.send(Ok(group_error(-1, error.message.clone())));
+                        tx.fail(-1, error.message);
                         break 'poll;
                     }
                 };
@@ -1583,44 +1518,6 @@ async fn run_subscribe_848(
                             if *assignment != current {
                                 current = assignment.clone();
                                 let next = resolve(&current);
-                                // Fetch positions for partitions
-                                // that are new to this member.
-                                for (topic, partition) in &next {
-                                    let key = (topic.clone(), *partition);
-                                    if !positions.contains_key(&key) {
-                                        let committed = broker
-                                            .offset_fetch(
-                                                &req.group_id, topic, *partition,
-                                            )
-                                            .await;
-                                        let position = match committed {
-                                            Ok((offset, _, error_code))
-                                                if error_code == 0 && offset >= 0 =>
-                                            {
-                                                offset
-                                            }
-                                            _ => match broker
-                                                .list_offsets(
-                                                    topic,
-                                                    *partition,
-                                                    reset_timestamp,
-                                                    req.read_committed,
-                                                )
-                                                .await
-                                            {
-                                                Ok((offset, _, error_code))
-                                                    if error_code == 0 =>
-                                                {
-                                                    offset
-                                                }
-                                                _ => 0,
-                                            },
-                                        };
-                                        positions.insert(key, position);
-                                    }
-                                }
-                                positions.retain(|key, _| next.contains(key));
-                                assigned = next;
                                 groups.lock().await.insert(
                                     req.group_id.clone(),
                                     GroupSession {
@@ -1631,28 +1528,9 @@ async fn run_subscribe_848(
                                         superseded: superseded.clone(),
                                     },
                                 );
-                                let _ = tx.send(Ok(
-                                    crate::pb::GroupSubscribeResponse {
-                                        assignment: Some(Box::new(
-                                            crate::pb::Assignment {
-                                                generation_id: member_epoch,
-                                                member_id: member_id.clone(),
-                                                partitions: assigned
-                                                    .iter()
-                                                    .map(|(topic, partition)| {
-                                                        crate::pb::TopicPartition {
-                                                            topic: topic.clone(),
-                                                            partition: *partition,
-                                                            ..Default::default()
-                                                        }
-                                                    })
-                                                    .collect(),
-                                                ..Default::default()
-                                            },
-                                        )),
-                                        ..Default::default()
-                                    },
-                                ));
+                                if subscription.assign(member_epoch, &member_id, next).await.is_err() {
+                                    break 'poll;
+                                }
                             }
                         }
                     }
@@ -1665,10 +1543,10 @@ async fn run_subscribe_848(
                     // the same member id. UNKNOWN_MEMBER_ID (25):
                     // the broker forgot us; rejoin fresh.
                     110 | 111 if group_instance_id.is_some() => {
-                        let _ = tx.send(Ok(group_error(
+                        tx.fail(
                             beat.error_code,
                             "kafka member fenced by a duplicate instance",
-                        )));
+                        );
                         break 'poll;
                     }
                     110 | 111 => {
@@ -1682,90 +1560,20 @@ async fn run_subscribe_848(
                         break 'poll;
                     }
                     error_code => {
-                        let _ = tx.send(Ok(group_error(
+                        tx.fail(
                             error_code,
                             format!(
                                 "kafka ConsumerGroupHeartbeat failed with error {error_code}"
                             ),
-                        )));
+                        );
                         break 'poll;
                     }
                 }
                 last_heartbeat = tokio::time::Instant::now();
             }
 
-            let mut fetched_any = false;
-            for (topic, partition) in &assigned {
-                let key = (topic.clone(), *partition);
-                let position = *positions.get(&key).unwrap_or(&0);
-                let outcome = match broker
-                    .fetch(
-                        topic,
-                        *partition,
-                        position,
-                        300,
-                        1,
-                        4 * 1024 * 1024,
-                        req.read_committed,
-                    )
-                    .await
-                {
-                    Ok(outcome) => outcome,
-                    Err(error) => {
-                        let _ = tx.send(Ok(group_error(-1, error.message.clone())));
-                        break 'poll;
-                    }
-                };
-                if outcome.error_code == 1 || outcome.error_code == 9 {
-                    if let Ok((offset, _, error_code)) = broker
-                        .list_offsets(topic, *partition, reset_timestamp, req.read_committed)
-                        .await
-                    {
-                        if error_code == 0 {
-                            positions.insert(key, offset);
-                        }
-                    }
-                    continue;
-                }
-                if outcome.error_code != 0 {
-                    let _ = tx.send(Ok(group_error(
-                        outcome.error_code,
-                        format!(
-                            "kafka Fetch failed with error {}",
-                            outcome.error_code
-                        ),
-                    )));
-                    break 'poll;
-                }
-                if outcome.records.is_empty() {
-                    continue;
-                }
-                fetched_any = true;
-                let mut records = outcome.records;
-                if records.len() > max_poll_records {
-                    records.truncate(max_poll_records);
-                }
-                if let Some(last) = records.last() {
-                    positions.insert(key, last.offset + 1);
-                }
-                if tx
-                    .send(Ok(crate::pb::GroupSubscribeResponse {
-                        batch: Some(Box::new(crate::pb::RecordBatch {
-                            topic: topic.clone(),
-                            partition: *partition,
-                            high_watermark: outcome.high_watermark,
-                            records,
-                            ..Default::default()
-                        })),
-                        ..Default::default()
-                    }))
-                    .is_err()
-                {
-                    break 'poll;
-                }
-            }
-            if !fetched_any {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if subscription.poll().await.is_err() {
+                break 'poll;
             }
         }
 
@@ -1805,22 +1613,12 @@ async fn run_subscribe(
     broker: Arc<Broker>,
     groups: Arc<Mutex<HashMap<String, GroupSession>>>,
     req: crate::pb::GroupSubscribeRequest,
-    tx: tokio::sync::mpsc::UnboundedSender<Result<crate::pb::GroupSubscribeResponse, Status>>,
+    tx: GroupOutput,
 ) {
     let session_timeout_ms = if req.session_timeout_ms > 0 {
         req.session_timeout_ms
     } else {
         45_000
-    };
-    let max_poll_records = if req.max_poll_records > 0 {
-        req.max_poll_records as usize
-    } else {
-        500
-    };
-    let reset_timestamp = if req.auto_offset_reset.eq_ignore_ascii_case("earliest") {
-        -2
-    } else {
-        -1
     };
     let group_instance_id = if req.group_instance_id.is_empty() {
         None
@@ -1858,19 +1656,19 @@ async fn run_subscribe(
                 Sub848::Done => return,
                 Sub848::Fallback => {
                     if force_848 {
-                        let _ = tx.send(Ok(group_error(
+                        tx.fail(
                             -1,
                             "KIP-848 consumer protocol unavailable on this broker",
-                        )));
+                        );
                         return;
                     }
                 }
             }
         } else if force_848 {
-            let _ = tx.send(Ok(group_error(
+            tx.fail(
                 -1,
                 "KIP-848 consumer protocol unavailable on this broker",
-            )));
+            );
             return;
         }
     }
@@ -1883,7 +1681,7 @@ async fn run_subscribe(
         let coordinator = match broker.coordinator_fresh(&req.group_id, 0).await {
             Ok(conn) => conn,
             Err(error) => {
-                let _ = tx.send(Ok(group_error(-1, error.message.clone())));
+                tx.fail(-1, error.message);
                 return;
             }
         };
@@ -1906,7 +1704,7 @@ async fn run_subscribe(
         {
             Ok(join) => join,
             Err(error) => {
-                let _ = tx.send(Ok(group_error(-1, error.message.clone())));
+                tx.fail(-1, error.message);
                 return;
             }
         };
@@ -1921,15 +1719,15 @@ async fn run_subscribe(
         // COORDINATOR_LOAD_IN_PROGRESS (14),
         // COORDINATOR_NOT_AVAILABLE (15), NOT_COORDINATOR (16).
         // Rediscover and retry instead of failing the subscription.
-        if matches!(join.error_code, 14 | 15 | 16) {
+        if coordinator_pending(join.error_code) {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             continue 'membership;
         }
         if join.error_code != 0 {
-            let _ = tx.send(Ok(group_error(
+            tx.fail(
                 join.error_code,
                 format!("kafka JoinGroup failed with error {}", join.error_code),
-            )));
+            );
             return;
         }
         member_id = join.member_id.clone();
@@ -1938,7 +1736,7 @@ async fn run_subscribe(
             match compute_assignments(&broker, &join.protocol_name, &join.members).await {
                 Ok(assignments) => assignments,
                 Err(error) => {
-                    let _ = tx.send(Ok(group_error(-1, error.message.clone())));
+                    tx.fail(-1, error.message);
                     let _ = broker
                         .leave_group(
                             &coordinator,
@@ -1968,7 +1766,7 @@ async fn run_subscribe(
         {
             Ok(result) => result,
             Err(error) => {
-                let _ = tx.send(Ok(group_error(-1, error.message.clone())));
+                tx.fail(-1, error.message);
                 let _ = broker
                     .leave_group(
                         &coordinator,
@@ -1987,10 +1785,10 @@ async fn run_subscribe(
             continue 'membership;
         }
         if sync_error != 0 {
-            let _ = tx.send(Ok(group_error(
+            tx.fail(
                 sync_error,
                 format!("kafka SyncGroup failed with error {sync_error}"),
-            )));
+            );
             let _ = broker
                 .leave_group(
                     &coordinator,
@@ -2012,52 +1810,8 @@ async fn run_subscribe(
                 superseded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
         );
-        if tx
-            .send(Ok(crate::pb::GroupSubscribeResponse {
-                assignment: Some(Box::new(crate::pb::Assignment {
-                    generation_id: join.generation_id,
-                    member_id: member_id.clone(),
-                    partitions: assigned
-                        .iter()
-                        .map(|(topic, partition)| crate::pb::TopicPartition {
-                            topic: topic.clone(),
-                            partition: *partition,
-                            ..Default::default()
-                        })
-                        .collect(),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            }))
-            .is_err()
-        {
-            groups.lock().await.remove(&req.group_id);
-            let _ = broker
-                .leave_group(
-                    &coordinator,
-                    &req.group_id,
-                    &member_id,
-                    group_instance_id.as_deref(),
-                )
-                .await;
-            return;
-        }
-
-        let mut positions: HashMap<(String, i32), i64> = HashMap::new();
-        for (topic, partition) in &assigned {
-            let committed = broker.offset_fetch(&req.group_id, topic, *partition).await;
-            let position = match committed {
-                Ok((offset, _, error_code)) if error_code == 0 && offset >= 0 => offset,
-                _ => match broker
-                    .list_offsets(topic, *partition, reset_timestamp, req.read_committed)
-                    .await
-                {
-                    Ok((offset, _, error_code)) if error_code == 0 => offset,
-                    _ => 0,
-                },
-            };
-            positions.insert((topic.clone(), *partition), position);
-        }
+        let mut subscription = Subscription::new(&broker, &req, &tx);
+        let active = subscription.assign(join.generation_id, &member_id, assigned).await.is_ok();
 
         let heartbeat_interval = std::time::Duration::from_millis(
             ((session_timeout_ms / 3).max(1_000)) as u64,
@@ -2066,7 +1820,7 @@ async fn run_subscribe(
         let mut rejoin = false;
 
         'poll: loop {
-            if tx.is_closed() {
+            if !active || tx.is_closed() {
                 break 'poll;
             }
             if last_heartbeat.elapsed() >= heartbeat_interval {
@@ -2092,96 +1846,22 @@ async fn run_subscribe(
                         break 'poll;
                     }
                     Ok(error_code) => {
-                        let _ = tx.send(Ok(group_error(
+                        tx.fail(
                             error_code,
                             format!("kafka Heartbeat failed with error {error_code}"),
-                        )));
+                        );
                         break 'poll;
                     }
                     Err(error) => {
-                        let _ = tx.send(Ok(group_error(-1, error.message.clone())));
+                        tx.fail(-1, error.message);
                         break 'poll;
                     }
                 }
                 last_heartbeat = tokio::time::Instant::now();
             }
 
-            let mut fetched_any = false;
-            for (topic, partition) in &assigned {
-                let key = (topic.clone(), *partition);
-                let position = *positions.get(&key).unwrap_or(&0);
-                let outcome = match broker
-                    .fetch(
-                        topic,
-                        *partition,
-                        position,
-                        300,
-                        1,
-                        4 * 1024 * 1024,
-                        req.read_committed,
-                    )
-                    .await
-                {
-                    Ok(outcome) => outcome,
-                    Err(error) => {
-                        let _ = tx.send(Ok(group_error(-1, error.message.clone())));
-                        break 'poll;
-                    }
-                };
-                if outcome.error_code == 1 || outcome.error_code == 9 {
-                    // OFFSET_OUT_OF_RANGE (1): apply the reset
-                    // policy. (9, REPLICA_NOT_AVAILABLE, is kept
-                    // on the same reset path for brokers that
-                    // surface a range problem that way.)
-                    if let Ok((offset, _, error_code)) = broker
-                        .list_offsets(topic, *partition, reset_timestamp, req.read_committed)
-                        .await
-                    {
-                        if error_code == 0 {
-                            positions.insert(key, offset);
-                        }
-                    }
-                    continue;
-                }
-                if outcome.error_code != 0 {
-                    let _ = tx.send(Ok(group_error(
-                        outcome.error_code,
-                        format!(
-                            "kafka Fetch failed with error {}",
-                            outcome.error_code
-                        ),
-                    )));
-                    break 'poll;
-                }
-                if outcome.records.is_empty() {
-                    continue;
-                }
-                fetched_any = true;
-                let mut records = outcome.records;
-                if records.len() > max_poll_records {
-                    records.truncate(max_poll_records);
-                }
-                if let Some(last) = records.last() {
-                    positions.insert(key, last.offset + 1);
-                }
-                if tx
-                    .send(Ok(crate::pb::GroupSubscribeResponse {
-                        batch: Some(Box::new(crate::pb::RecordBatch {
-                            topic: topic.clone(),
-                            partition: *partition,
-                            high_watermark: outcome.high_watermark,
-                            records,
-                            ..Default::default()
-                        })),
-                        ..Default::default()
-                    }))
-                    .is_err()
-                {
-                    break 'poll;
-                }
-            }
-            if !fetched_any {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if subscription.poll().await.is_err() {
+                break 'poll;
             }
         }
 
@@ -2209,6 +1889,80 @@ async fn run_subscribe(
                 )
                 .await;
             return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod producer_tests {
+    use super::*;
+    use crate::stub::Kafka;
+
+    #[tokio::test]
+    async fn close_drains_one_producer_without_blocking_other_sessions() {
+        let service = KafkaService::new(KafkaConfig {
+            broker: "127.0.0.1:0".into(), client_id: "test".into(), sasl: None, tls: None,
+        });
+        let first = Arc::new(ProducerSession::new(1, 0, "first".into()));
+        let second = Arc::new(ProducerSession::new(2, 0, "second".into()));
+        service.sessions.lock().await.extend([
+            ("first".into(), first.clone()), ("second".into(), second.clone()),
+        ]);
+        let guard = service.lock_producer("first", &first).await.unwrap();
+        let closing = service.close_producer(crate::pb::CloseProducerRequest {
+            session_id: "first".into(), ..Default::default()
+        }, CallCtx::detached("close"));
+        tokio::pin!(closing);
+        tokio::select! {
+            biased;
+            _ = &mut closing => panic!("closed during an active write"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert!(!service.sessions.try_lock().expect("sessions held while closing").contains_key("first"));
+        drop(service.lock_producer("second", &second).await.unwrap());
+        drop(guard);
+        closing.await.unwrap();
+        assert!(service.lock_producer("first", &first).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn unfinished_local_offsets_and_idle_sessions_need_no_broker_abort() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let service = KafkaService::new(KafkaConfig {
+            broker: listener.local_addr().unwrap().to_string(),
+            client_id: "test".into(),
+            sasl: None,
+            tls: None,
+        });
+        let ctx = || CallCtx::detached("test");
+        for mode in ["idle", "staged", "discard"] {
+            let session = Arc::new(ProducerSession::new(1, 0, "transaction".into()));
+            service.sessions.lock().await.insert(mode.into(), session.clone());
+            let client = async {
+                if mode != "idle" {
+                    let staged = service.commit_offset(crate::pb::CommitOffsetRequest {
+                        session_id: mode.into(), group_id: "group".into(), topic: "events".into(),
+                        committed_offset: 7, ..Default::default()
+                    }, ctx()).await.unwrap();
+                    assert_eq!(staged.error_code, 0);
+                    assert_eq!(session.txn_offsets.lock().await.len(), 1);
+                }
+                if mode == "discard" {
+                    let ended = service.end_transaction(crate::pb::EndTransactionRequest {
+                        session_id: mode.into(), commit: false, ..Default::default()
+                    }, ctx()).await.unwrap();
+                    assert_eq!(ended.error_code, 0);
+                    assert!(session.txn_offsets.lock().await.is_empty());
+                }
+                service.close_producer(crate::pb::CloseProducerRequest {
+                    session_id: mode.into(), ..Default::default()
+                }, ctx()).await.unwrap();
+                assert!(service.sessions.lock().await.is_empty());
+            };
+            tokio::select! {
+                () = client => {}
+                _ = listener.accept() => panic!("unexpected broker request for {mode} producer"),
+            }
         }
     }
 }

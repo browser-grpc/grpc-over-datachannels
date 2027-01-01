@@ -21,34 +21,32 @@ public sealed class CreateTopicsRequest : IMarshaler, IUnmarshaler {
         if (Topics != null) foreach (var x in Topics) w.BytesField(1, x.MarshalDc());
         if (TimeoutMs != 0) { w.Tag(2, 0); w.Varint(TimeoutMs); }
         if (ValidateOnly) { w.Tag(3, 0); w.Varint((ValidateOnly ? 1 : 0)); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Topics = new System.Collections.Generic.List<NewTopic>();
         TimeoutMs = 0;
         ValidateOnly = false;
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     var item = new NewTopic();
                     item.UnmarshalDc(field.BytesValue);
                     Topics.Add(item);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     TimeoutMs = (int) field.VarintValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 0: {
                     ValidateOnly = field.VarintValue != 0;
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

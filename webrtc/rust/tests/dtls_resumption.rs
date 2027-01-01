@@ -2,45 +2,15 @@
 //! crypto backend seam.
 
 use dc_webrtc::crypto::{install_backend, CryptoBackend, HandRolledBackend};
-use dc_webrtc::dtls::{Dtls, DtlsConfig, DtlsIo, DtlsSession};
+use dc_webrtc::dtls::{Dtls, DtlsConfig, DtlsSession};
 use dc_webrtc::x509::Certificate;
-use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
-struct MemoryIo {
-    tx: mpsc::Sender<Vec<u8>>,
-    rx: mpsc::Receiver<Vec<u8>>,
-}
-
-fn io_pair() -> (MemoryIo, MemoryIo) {
-    let (tx1, rx1) = mpsc::channel();
-    let (tx2, rx2) = mpsc::channel();
-    (
-        MemoryIo { tx: tx1, rx: rx2 },
-        MemoryIo { tx: tx2, rx: rx1 },
-    )
-}
-
-impl DtlsIo for MemoryIo {
-    fn send_packet(&mut self, packet: &[u8]) -> io::Result<()> {
-        self.tx
-            .send(packet.to_vec())
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "peer gone"))
-    }
-
-    fn recv_packet(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
-        match self.rx.recv_timeout(timeout) {
-            Ok(packet) => Ok(Some(packet)),
-            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err(io::Error::new(io::ErrorKind::BrokenPipe, "peer gone"))
-            }
-        }
-    }
-}
+#[path = "support/dtls_io.rs"]
+mod dtls_io;
+use dtls_io::io_pair;
 
 const TICKET_KEY: [u8; 32] = [7u8; 32];
 

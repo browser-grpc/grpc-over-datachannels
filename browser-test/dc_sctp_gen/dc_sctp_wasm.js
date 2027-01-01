@@ -276,6 +276,12 @@ export class SctpAssoc {
         return ret !== 0;
     }
     /**
+     * @param {boolean} enabled
+     */
+    setChunkMessages(enabled) {
+        wasm.sctpassoc_setChunkMessages(this.__wbg_ptr, enabled);
+    }
+    /**
      * @param {number} now_ms
      * @returns {any}
      */

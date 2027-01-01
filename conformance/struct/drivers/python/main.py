@@ -1,8 +1,26 @@
 """Struct corpus driver (python): generated struct codec vs Go golden."""
+import os
 import sys
 
-from msgs_pb import Hue, Inner, Outer
+from msgs_pb import Hue, Inner, Outer, WireSample
 from msgs2_pb import P2
+
+if os.environ.get("GRPC_DC_CORPUS_LINKED") == "1":
+    import grpcdc
+    grpcdc.use_rust_control(os.environ["GRPC_DC_CONNECT_LIB"])
+
+from grpcdc.codec import StatusError
+
+# An empty protobuf result and an error both need correct buffer ownership.
+empty = Inner()
+empty.unmarshal_struct(empty.marshal_struct())
+assert empty.marshal_dc() == b""
+try:
+    empty.unmarshal_struct(b"DCS1")
+except StatusError as exc:
+    assert exc.code == 3 and exc.message
+else:
+    raise AssertionError("accepted truncated DCS1")
 
 GOLDEN_HEX = sys.argv[1]
 golden = bytes.fromhex(GOLDEN_HEX)
@@ -64,4 +82,18 @@ back2.unmarshal_struct(golden2)
 if back2.marshal_struct().hex() != GOLDEN2_HEX:
     print("P2_ROUNDTRIP_MISMATCH")
     sys.exit(1)
+
+for path, model in ((sys.argv[3], Inner), (sys.argv[4], WireSample)):
+    with open(path, encoding="ascii") as vectors:
+        for index, line in enumerate(vectors, 1):
+            src, want = line.split()
+            try:
+                message = model().unmarshal_dc(bytes.fromhex(src))
+            except ValueError:
+                if want != "-":
+                    raise
+            else:
+                if message.marshal_dc().hex() != want:
+                    raise AssertionError(f"{model.__name__} vector {index}")
+
 print("DECODE_OK")

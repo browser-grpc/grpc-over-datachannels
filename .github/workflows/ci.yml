@@ -16,8 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: npm ci && npx playwright install chromium
+        with: { node-version: '^24.22.0' }
+      - run: npm ci --engine-strict && npx playwright install chromium
         working-directory: browser-test
       - run: node browser-test/tutorial.test.mjs chromium
   lang:
@@ -39,6 +39,17 @@ jobs:
           unzip -q echo-${{ matrix.lang }}.zip -d "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/echo-${{ matrix.lang }}/examples/beginner/${{ matrix.lang }}"
           docker compose run --build --rm echo
+  virtual-tcp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: HTTP/2 over virtual Ethernet with h2c and TLS
+        run: make -f proxy/tcp-sidecar/tests.mk test-http2-virtual H2_DUAL_STACK=1
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Native client and server over OS and userspace TCP
+        run: MATRIX_CLIENTS=js MATRIX_SERVERS=js node js/test/http2-stack-matrix.mjs --dual-stack --both-codecs
   interop:
     runs-on: ubuntu-latest
     steps:
@@ -47,24 +58,34 @@ jobs:
         run: docker build -f docker/interop.Dockerfile -t grpc-dc-interop .
       - name: Run interop demo
         run: docker run --rm grpc-dc-interop
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-go@v5
+        with: { go-version-file: oracle/go-interop/go.mod }
+      - uses: dart-lang/setup-dart@v1
+        with: { sdk: '3.13.5' }
+      - name: Verify compressed message bytes and ORCA trailers
+        timeout-minutes: 15
+        run: make -f oracle/interop/tests.mk test-interop-wire
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with:
-          node-version: 22
+        with: { node-version: '^24.22.0' }
       - uses: actions/setup-go@v5
         with:
           go-version-file: go/go.mod
       - uses: dtolnay/rust-toolchain@stable
       - name: Install browser test deps
         working-directory: browser-test
-        run: npm ci
+        run: npm ci --engine-strict
       - name: Install browsers
         working-directory: browser-test
         run: npx playwright install --with-deps chromium firefox webkit
+      - name: Verify browser peers have isolated sessions
+        run: node browser-test/context-isolation.test.mjs all
       - name: Check the discovery pages and live Echo calls
         run: |
           node browser-test/discovery.test.mjs
@@ -78,9 +99,10 @@ jobs:
       - name: Generate Rust-core Wasm glue
         run: |
           rustup target add wasm32-unknown-unknown
-          cargo install wasm-bindgen-cli --version 0.2.100
-          for c in sctp dtls ice; do (cd crates/dc-$c-wasm && cargo build --release --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir ../../browser-test/dc_${c}_gen target/wasm32-unknown-unknown/release/dc_${c}_wasm.wasm); done
-          (cd crates/dc-bridge-wasm && cargo build --release --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir ../../browser-test/dc_bridge_gen target/wasm32-unknown-unknown/release/dc_bridge_wasm.wasm)
+          cargo install wasm-bindgen-cli --locked --version 0.2.100
+          for c in sctp dtls ice bridge connect; do bash scripts/build-wasm-core.sh $c; done
+      - name: Exercise the packaged JavaScript and Rust backends over WebRTC
+        run: node browser-test/backends.test.mjs all
       - name: Check the quickstart, lessons and package install
         run: |
           sudo apt-get update && sudo apt-get install -y protobuf-compiler unzip ruby php-cli
@@ -93,7 +115,7 @@ jobs:
       - name: Verify optional passwordless example and regenerate protected stubs
         run: |
           sudo apt-get install -y libprotobuf-dev
-          protoc -I proto -I examples/passwordless --plugin=protoc-gen-grpc-dc-js=bin/protoc-gen-grpc-dc-js --grpc-dc-js_out=examples/passwordless examples/passwordless/vault.proto examples/passwordless/machine.proto
+          protoc -I proto -I examples/passwordless --plugin=protoc-gen-grpc-dc-js=bin/protoc-gen-grpc-dc-js --grpc-dc-js_out=shared_pb=runtime,pb_runtime_import=../../js/src/grpc-dc-protobuf.js:examples/passwordless examples/passwordless/vault.proto examples/passwordless/machine.proto
           git diff --exit-code -- examples/passwordless/vault_pb.js examples/passwordless/vault_grpc_dc.js examples/passwordless/machine_pb.js examples/passwordless/machine_grpc_dc.js
           (cd examples/passwordless && npm ci --ignore-scripts && npm test)
           node examples/passwordless/test-policies.mjs
@@ -104,8 +126,8 @@ jobs:
           AUTH_MANAGED=1 node browser-test/passwordless.test.mjs
       - name: Verify optional peer attestations and zero-knowledge ballot
         run: |
-          protoc -I proto -I examples/trust --plugin=protoc-gen-grpc-dc-js=bin/protoc-gen-grpc-dc-js --grpc-dc-js_out=examples/trust examples/trust/trust.proto
-          git diff --exit-code -- examples/trust/trust_pb.js examples/trust/trust_grpc_dc.js
+          protoc -I proto -I examples/trust --plugin=protoc-gen-grpc-dc-js=bin/protoc-gen-grpc-dc-js --grpc-dc-js_out=shared_pb=runtime,pb_runtime_import=../../js/src/grpc-dc-protobuf.js:examples/trust examples/trust/trust.proto examples/trust/feed.proto
+          git diff --exit-code -- examples/trust/feed_pb.js examples/trust/feed_grpc_dc.js examples/trust/trust_pb.js examples/trust/trust_grpc_dc.js
           (cd examples/trust && npm ci --ignore-scripts && npm run build && npm test && npm run simulate)
           node examples/trust/codegen.test.mjs
           node browser-test/trust.test.mjs
@@ -119,13 +141,21 @@ jobs:
           npm ci --prefix js --include=dev
           export CONNECT_REPORT_DIR=$RUNNER_TEMP/connect-reports
           bash scripts/test-connect-matrix.sh browser
+          GRPC_DC_WEBKIT=1 node browser-test/scatter-browser.mjs
+          bash scripts/test-codec-matrix.sh browser protobuf
+          bash scripts/test-codec-matrix.sh browser dcs1
           bash scripts/test-connect-edge.sh
+          CONNECT_CODEC=dcs1 bash scripts/test-connect-edge.sh
           bash scripts/test-connect-conformance.sh
+          CONNECT_CODEC=dcs1 bash scripts/test-connect-conformance.sh
           for engine in chromium firefox webkit; do
             CONNECT_BROWSER=$engine bash scripts/test-connect-conformance.sh
+            CONNECT_BROWSER=$engine CONNECT_CODEC=dcs1 bash scripts/test-connect-conformance.sh
           done
           node scripts/connect-report.mjs --browser-only
           node browser-test/compatibility.test.mjs --browser-only
+          node scripts/connect-report.mjs --browser-only --codecs
+          node browser-test/compatibility.test.mjs --browser-only --codecs
           node browser-test/browser_examples.test.mjs all
       - name: Save Connect conformance results
         if: always()

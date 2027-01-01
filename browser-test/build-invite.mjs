@@ -1,13 +1,18 @@
-import {build} from "esbuild";
+import {loopbackCases} from "./invite-gate.mjs";
 import {fileURLToPath,pathToFileURL} from "node:url";
 import {mkdirSync,readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 
 export async function buildClient(out,stun="stun:stun.l.google.com:19302",entry=new URL("../examples/rendezvous/invite-client.mjs",import.meta.url)) {
   if(!/^stun:[a-z0-9.-]+:\d{1,5}$/i.test(stun)) throw Error("Expected a STUN address");
+  // The Mac consumes prebuilt HTML from the CI host and needs no bundler.
+  const {build}=await import("esbuild");
   const source=await build({entryPoints:[fileURLToPath(entry)],
-    define:{DIRECT_STUN_URL:JSON.stringify(stun)},
+    // The script is inlined into the invitation page, including any
+    // Wasm glue in test-only entries. The document is its module base.
+    define:{DIRECT_STUN_URL:JSON.stringify(stun),"import.meta.url":"document.baseURI"},
     nodePaths:[fileURLToPath(new URL("../examples/mesh/node_modules",import.meta.url))],
+    loader:{".wasm":"binary",".bin":"binary"},
     write:false,bundle:true,minify:true,format:"iife",legalComments:"inline"});
   mkdirSync(out,{recursive:true});
   const path=join(out,"client.html");
@@ -35,5 +40,17 @@ ${license}
 --><script>${source.outputFiles[0].text.replaceAll("</script","<\\/script")}</script></html>`);
   return path;
 }
-if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href)
-  console.log(await buildClient(".local-ci/direct"));
+export function safariBundle(out,scenario,{prepare=false,prebuilt=false}={}) {
+  const entries={direct:null,nat:"./safari-fault.mjs",connect:"./safari-connect.mjs","connect-dcs1":"./safari-dcs1.mjs"};
+  if(!Object.hasOwn(entries,scenario)) throw Error("Unknown Safari fixture");
+  const file=entries[scenario];
+  const dir=join("loopback-pages",scenario);
+  if(prebuilt) return join(dir,"client.html");
+  return buildClient(prepare?dir:out,prepare?"stun:localhost:3478":undefined,file?new URL(file,import.meta.url):undefined);
+}
+
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
+  if(process.argv[2]==="--safari-loopback") {
+    for(const name of loopbackCases) await safariBundle(null,name,{prepare:true});
+  } else console.log(await buildClient(".local-ci/direct"));
+}

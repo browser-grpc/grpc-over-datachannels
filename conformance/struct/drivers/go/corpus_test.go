@@ -4,10 +4,39 @@ import (
 	"bytes"
 	"encoding/hex"
 	"os"
+	"strings"
 	"testing"
 )
 
+type message interface {
+	MarshalDC() []byte
+	UnmarshalDC([]byte) error
+}
+
+func checkProtobuf(t *testing.T, name string, create func() message) {
+	t.Helper()
+	vectors, err := os.ReadFile(os.Getenv(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, line := range strings.Split(strings.TrimSpace(string(vectors)), "\n") {
+		src, want, ok := strings.Cut(line, " ")
+		data, err := hex.DecodeString(src)
+		if err != nil || !ok {
+			t.Fatalf("bad vector %d", i+1)
+		}
+		v := create()
+		err = v.UnmarshalDC(data)
+		if (want == "-") != (err != nil) || err == nil && hex.EncodeToString(v.MarshalDC()) != want {
+			t.Fatalf("%s vector %d: %v", name, i+1, err)
+		}
+	}
+}
+
 func TestStructCorpus(t *testing.T) {
+	t.Parallel()
+	checkProtobuf(t, "GRPC_DC_PROTOBUF_CASES", func() message { return new(Inner) })
+	checkProtobuf(t, "GRPC_DC_REPEATED_CASES", func() message { return new(WireSample) })
 	golden, err := hex.DecodeString(os.Getenv("STRUCT_GOLDEN_HEX"))
 	if err != nil {
 		t.Fatal(err)
@@ -35,6 +64,7 @@ func TestStructCorpus(t *testing.T) {
 }
 
 func TestStructCorpusP2(t *testing.T) {
+	t.Parallel()
 	golden, err := hex.DecodeString(os.Getenv("STRUCT_GOLDEN2_HEX"))
 	if err != nil {
 		t.Fatal(err)

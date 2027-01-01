@@ -132,7 +132,7 @@ public func importEvents(_ repo: String, branch: String = eventLogBranch,
         if sha.isEmpty { continue }
         let data = try git(repo, ["cat-file", "-p", String(sha) + ":" + gitBlobPath])
         let event = Event()
-        try event.UnmarshalDc(data)
+        event.UnmarshalDc(data)
         if event.seq <= fromSeq { continue }
         if let toSeq = toSeq, event.seq > toSeq { continue }
         if let filterTags = filterTags, !tagsMatch(event.tags, filterTags) { continue }

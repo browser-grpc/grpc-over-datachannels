@@ -452,20 +452,13 @@ async function interopCases(t, client, channel, full = true) {
 
   await t.test("cancel_after_begin", async () => {
     const ac = new AbortController();
-    const responses = await client.streamingOutputCall(
-      new StreamingOutputCallRequest({
-        responseParameters: [new ResponseParameters({ size: 1 })],
-        payload: new Payload({ body: zeros(1) }),
-      }),
-      { signal: ac.signal },
-    );
-    ac.abort();
+    // The official case opens a client stream and cancels before the
+    // first request. The first pull proves HEADERS have already been sent.
+    async function* requests() {
+      ac.abort();
+    }
     await assert.rejects(
-      async () => {
-        for await (const _resp of responses) {
-          // cancelled before any response is consumed
-        }
-      },
+      client.streamingInputCall(requests(), { signal: ac.signal }),
       (e) => e.code === StatusCode.CANCELLED,
     );
   });
@@ -475,8 +468,7 @@ async function interopCases(t, client, channel, full = true) {
     async function* reqs() {
       yield new StreamingOutputCallRequest({
         // Second response is interval-delayed so the server is
-        // still mid-stream when the abort lands (mirrors the
-        // Go suite's deterministic cancel shape).
+        // still mid-stream when the abort lands.
         responseParameters: [
           new ResponseParameters({ size: 31415 }),
           new ResponseParameters({ size: 31415, intervalUs: 500000 }),

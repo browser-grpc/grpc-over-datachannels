@@ -5,7 +5,7 @@
 //! Rust runtime and available to every consumer of this crate.
 //! Generated per-language codecs must match these bytes exactly
 //! (see conformance/struct). Protobuf remains the interop format;
-//! this codec serves low-latency internal paths.
+//! measure the target message shape before opting in to DCS1.
 
 use crate::dynamic::{
     FieldModel, FileModel, GenericMessage, GenericValue, MessageModel, TYPE_BOOL, TYPE_BYTES,
@@ -14,8 +14,9 @@ use crate::dynamic::{
     TYPE_UINT32, TYPE_UINT64,
 };
 use crate::status::Status;
+use crate::protobuf::PbReader;
 use std::cmp::Ordering;
-use std::sync::Arc;
+use std::borrow::Cow;
 
 fn fingerprint(full_name: &str) -> u32 {
     let mut h: u32 = 2166136261;
@@ -29,11 +30,19 @@ fn fixed32_type(ty: i32) -> bool {
     matches!(ty, TYPE_FLOAT | TYPE_FIXED32 | TYPE_SFIXED32)
 }
 
-fn slot_size(field: &FieldModel) -> usize {
+fn scalar_size(field: &FieldModel) -> usize {
     if fixed32_type(field.ty) {
         4
     } else {
         8
+    }
+}
+
+fn slot_size(field: &FieldModel) -> usize {
+    if field.repeated {
+        8
+    } else {
+        scalar_size(field)
     }
 }
 
@@ -100,111 +109,106 @@ fn nonzero(field: &FieldModel, value: &GenericValue) -> bool {
     }
 }
 
-fn map_model(field: &FieldModel, file: &FileModel) -> Option<Arc<MessageModel>> {
+fn map_model<'a>(field: &FieldModel, file: &'a FileModel) -> Option<&'a MessageModel> {
     if field.ty != TYPE_MESSAGE || !field.repeated {
         return None;
     }
-    let model = file.message(&field.type_name).ok()?;
-    if model.map_entry {
-        Some(model)
+    let model = file.messages.get(&field.type_name)?;
+    model.map_entry.then_some(model.as_ref())
+}
+
+fn header_size(model: &MessageModel) -> usize {
+    12 + 4 * model.fields.len().div_ceil(32).max(1)
+}
+
+fn fixed_size(model: &MessageModel) -> usize {
+    header_size(model) + model.fields.values().map(slot_size).sum::<usize>()
+}
+
+fn present(field: &FieldModel, values: &[GenericValue], explicit: bool) -> bool {
+    values.first().is_some_and(|v| explicit || field.repeated || nonzero(field, v))
+}
+
+fn nested_value(value: &GenericValue) -> Result<&GenericMessage, Status> {
+    if let GenericValue::Msg(message) = value {
+        Ok(message)
     } else {
-        None
+        Err(Status::invalid_argument("expected a nested message"))
     }
 }
 
-fn is_map(field: &FieldModel, file: &FileModel) -> bool {
-    map_model(field, file).is_some()
+fn map_fields(entry: &MessageModel) -> Result<(&FieldModel, &FieldModel), Status> {
+    let key = entry.field(1).ok_or_else(|| Status::invalid_argument("missing map key"))?;
+    let val = entry.field(2).ok_or_else(|| Status::invalid_argument("missing map value"))?;
+    Ok((key, val))
 }
 
-fn value_size(field: &FieldModel, value: &GenericValue, file: &FileModel) -> Result<usize, Status> {
-    Ok(match field.ty {
-        TYPE_STRING | TYPE_BYTES => value_as_bytes(field, value)?.len(),
-        TYPE_MESSAGE => {
-            let GenericValue::Msg(m) = value else {
-                return Err(Status::invalid_argument(format!(
-                    "value does not match field {} type {}",
-                    field.name, field.ty
-                )));
+// Proto3 can omit default keys and values. Borrow everything else, including
+// nested messages, and sort only once when writing the final buffer.
+fn entry_value<'a>(entry: &'a GenericMessage, field: &FieldModel) -> Cow<'a, GenericValue> {
+    entry.get(field.number).map_or_else(|| Cow::Owned(default_value(field)), Cow::Borrowed)
+}
+
+fn value_size(
+    field: &FieldModel, value: &GenericValue, file: &FileModel, explicit: bool, depth: usize,
+) -> Result<usize, Status> {
+    match field.ty {
+        TYPE_STRING | TYPE_BYTES => Ok(value_as_bytes(field, value)?.len()),
+        TYPE_MESSAGE => struct_size(file.message(&field.type_name)?.as_ref(), nested_value(value)?, file, explicit, depth + 1),
+        _ => Ok(scalar_size(field)),
+    }
+}
+
+fn bounded_size(size: usize) -> Result<usize, Status> {
+    if size > crate::codec::MAX_DATA_PAYLOAD {
+        Err(Status::new(crate::Code::ResourceExhausted, "struct payload exceeds 16 MiB"))
+    } else {
+        Ok(size)
+    }
+}
+
+// Bound the entire graph before allocating. Both passes walk the same field
+// order. Offsets are running cursors, never per-message scratch vectors.
+fn struct_size(
+    model: &MessageModel, msg: &GenericMessage, file: &FileModel, explicit: bool, depth: usize,
+) -> Result<usize, Status> {
+    crate::dynamic::check_depth(depth)?;
+    let mut size = bounded_size(fixed_size(model))?;
+    for f in model.fields.values() {
+        let values = msg.get_all(f.number);
+        if !present(f, values, explicit) {
+            continue;
+        }
+        if let Some(entry) = map_model(f, file) {
+            let (kf, vf) = map_fields(entry)?;
+            for value in values {
+                let entry = nested_value(value)?;
+                size = bounded_size(size + 8)?;
+                for field in [kf, vf] {
+                    let n = value_size(field, &entry_value(entry, field), file, explicit, depth)?;
+                    size = bounded_size(size.saturating_add(n))?;
+                }
+            }
+        } else if matches!(f.ty, TYPE_STRING | TYPE_BYTES | TYPE_MESSAGE) {
+            let items = if f.repeated {
+                size = bounded_size(size.saturating_add(8usize.saturating_mul(values.len())))?;
+                values
+            } else {
+                &values[..1]
             };
-            let nested = file.message(&field.type_name)?;
-            encode_struct(&nested, m, file)?.len()
-        }
-        t if fixed32_type(t) => 4,
-        _ => 8,
-    })
-}
-
-fn field_present(field: &FieldModel, msg: &GenericMessage, file: &FileModel) -> bool {
-    let values = msg.get_all(field.number);
-    if is_map(field, file) || field.repeated {
-        return !values.is_empty();
-    }
-    values.first().is_some_and(|v| nonzero(field, v))
-}
-
-fn struct_size(model: &MessageModel, msg: &GenericMessage, file: &FileModel) -> Result<usize, Status> {
-    let nfields = model.fields.len();
-    let words = ((nfields + 31) / 32).max(1);
-    let mut size = 12 + 4 * words + model.fields.values().map(slot_size).sum::<usize>();
-    for field in model.fields.values() {
-        let values = msg.get_all(field.number);
-        if is_map(field, file) {
-            let entry_model = map_model(field, file).unwrap();
-            for (k, v) in map_entries(field, values, &entry_model)? {
-                size += 8
-                    + value_size(entry_model.field(1).unwrap(), &k, file)?
-                    + value_size(entry_model.field(2).unwrap(), &v, file)?;
+            for value in items {
+                let n = value_size(f, value, file, explicit, depth)?;
+                size = bounded_size(size.saturating_add(n))?;
             }
-        } else if field.repeated {
-            if values.is_empty() {
-                continue;
-            }
-            if matches!(field.ty, TYPE_STRING | TYPE_BYTES | TYPE_MESSAGE) {
-                size += 8 * values.len();
-            }
-            for v in values {
-                size += value_size(field, v, file)?;
-            }
-        } else if matches!(field.ty, TYPE_STRING | TYPE_BYTES | TYPE_MESSAGE)
-            && field_present(field, msg, file)
-        {
-            size += value_size(field, &values[0], file)?;
+        } else if f.repeated {
+            let bytes = scalar_size(f).saturating_mul(values.len());
+            size = bounded_size(size.saturating_add(bytes))?;
         }
     }
-    size += msg.unknown.iter().map(|c| c.len()).sum::<usize>();
+    for chunk in &msg.unknown {
+        size = bounded_size(size.saturating_add(chunk.len()))?;
+    }
     Ok(size)
-}
-
-fn map_entries(
-    field: &FieldModel,
-    values: &[GenericValue],
-    entry_model: &MessageModel,
-) -> Result<Vec<(GenericValue, GenericValue)>, Status> {
-    let kf = entry_model.field(1).ok_or_else(|| {
-        Status::invalid_argument(format!("map field {} entry has no key field", field.name))
-    })?;
-    let vf = entry_model.field(2).ok_or_else(|| {
-        Status::invalid_argument(format!("map field {} entry has no value field", field.name))
-    })?;
-    let mut entries = Vec::with_capacity(values.len());
-    for value in values {
-        let GenericValue::Msg(entry) = value else {
-            return Err(Status::invalid_argument(format!(
-                "map field {} entry is not a message",
-                field.name
-            )));
-        };
-        let key = entry
-            .get(1)
-            .cloned()
-            .ok_or_else(|| {
-                Status::invalid_argument(format!("map field {} entry missing key", field.name))
-            })?;
-        let val = entry.get(2).cloned().unwrap_or_else(|| default_value(vf));
-        entries.push((key, val));
-    }
-    entries.sort_by(|a, b| key_cmp(kf, &a.0, &b.0));
-    Ok(entries)
 }
 
 fn default_value(field: &FieldModel) -> GenericValue {
@@ -282,31 +286,23 @@ fn write_scalar(buf: &mut [u8], off: usize, field: &FieldModel, value: &GenericV
 }
 
 fn write_value(
-    buf: &mut [u8],
-    off: usize,
-    field: &FieldModel,
-    value: &GenericValue,
-    file: &FileModel,
-) -> Result<(), Status> {
+    buf: &mut [u8], field: &FieldModel, value: &GenericValue, file: &FileModel, explicit: bool,
+) -> Result<usize, Status> {
     match field.ty {
         TYPE_STRING | TYPE_BYTES => {
             let b = value_as_bytes(field, value)?;
-            buf[off..off + b.len()].copy_from_slice(b);
+            buf[..b.len()].copy_from_slice(b);
+            Ok(b.len())
         }
         TYPE_MESSAGE => {
-            let GenericValue::Msg(m) = value else {
-                return Err(Status::invalid_argument(format!(
-                    "value does not match field {} type {}",
-                    field.name, field.ty
-                )));
-            };
             let nested = file.message(&field.type_name)?;
-            let encoded = encode_struct(&nested, m, file)?;
-            buf[off..off + encoded.len()].copy_from_slice(&encoded);
+            write_struct(buf, &nested, nested_value(value)?, file, explicit)
         }
-        _ => write_scalar(buf, off, field, value),
+        _ => {
+            write_scalar(buf, 0, field, value);
+            Ok(scalar_size(field))
+        }
     }
-    Ok(())
 }
 
 /// HEADERS metadata key a client sends to request the struct
@@ -321,95 +317,89 @@ pub fn encode_struct(
     message: &GenericMessage,
     file: &FileModel,
 ) -> Result<Vec<u8>, Status> {
-    let fields: Vec<&FieldModel> = model.fields.values().collect();
-    let words = ((fields.len() + 31) / 32).max(1);
-    let header = 12 + 4 * words;
-    let mut offsets = Vec::with_capacity(fields.len());
-    let mut cursor = header;
-    for f in &fields {
-        offsets.push(cursor);
-        cursor += slot_size(f);
-    }
-    let fixed_end = cursor;
-    let size = struct_size(model, message, file)?;
+    encode_with_presence(model, message, file, false)
+}
+
+/// The strict adapter preserves every field present on the protobuf wire,
+/// including an explicitly selected zero or empty oneof arm.
+pub(crate) fn encode_with_presence(
+    model: &MessageModel,
+    message: &GenericMessage,
+    file: &FileModel,
+    explicit: bool,
+) -> Result<Vec<u8>, Status> {
+    let size = struct_size(model, message, file, explicit, 0)?;
     let mut buf = vec![0u8; size];
-    buf[0..4].copy_from_slice(b"DCS1");
-    put_u32(&mut buf, 4, size as u32);
-    put_u32(&mut buf, 8, fingerprint(&model.full_name));
-    for (i, f) in fields.iter().enumerate() {
-        if field_present(f, message, file) {
-            let word = get_u32(&buf, 12 + 4 * (i / 32))?;
-            put_u32(&mut buf, 12 + 4 * (i / 32), word | (1u32 << (i % 32)));
-        }
-    }
-    let mut vp = fixed_end;
-    for (i, f) in fields.iter().enumerate() {
-        let off = offsets[i];
+    let written = write_struct(&mut buf, model, message, file, explicit)?;
+    debug_assert_eq!(written, size);
+    Ok(buf)
+}
+
+// Write nested records directly into the parent's variable region. Every
+// offset is relative to the start of its own record, including in map values.
+fn write_struct(
+    buf: &mut [u8], model: &MessageModel, message: &GenericMessage, file: &FileModel, explicit: bool,
+) -> Result<usize, Status> {
+    layout::start(buf, fingerprint(&model.full_name));
+    let mut cursor = header_size(model);
+    let mut vp = fixed_size(model);
+    for (i, f) in model.fields.values().enumerate() {
+        let off = cursor;
+        cursor += slot_size(f);
         let values = message.get_all(f.number);
-        if is_map(f, file) {
-            if values.is_empty() {
-                continue;
+        if !present(f, values, explicit) {
+            continue;
+        }
+        layout::mark(buf, i);
+        if f.repeated {
+            layout::put_pair(buf, off, vp, values.len());
+        }
+        if let Some(entry) = map_model(f, file) {
+            let (kf, vf) = map_fields(entry)?;
+            let mut entries = Vec::with_capacity(values.len());
+            for v in values {
+                let pair = nested_value(v)?;
+                entries.push((entry_value(pair, kf), entry_value(pair, vf)));
             }
-            let entry_model = map_model(f, file).unwrap();
-            let kf = entry_model.field(1).unwrap();
-            let vf = entry_model.field(2).unwrap();
-            put_u32(&mut buf, off, vp as u32);
-            put_u32(&mut buf, off + 4, values.len() as u32);
-            for (k, v) in map_entries(f, values, &entry_model)? {
-                let klen = value_size(kf, &k, file)?;
-                let vlen = value_size(vf, &v, file)?;
-                put_u32(&mut buf, vp, klen as u32);
-                put_u32(&mut buf, vp + 4, vlen as u32);
+            entries.sort_by(|a, b| key_cmp(kf, &a.0, &b.0));
+            for (key, val) in entries {
+                let lens = vp;
                 vp += 8;
-                write_value(&mut buf, vp, kf, &k, file)?;
+                let klen = write_value(&mut buf[vp..], kf, &key, file, explicit)?;
                 vp += klen;
-                write_value(&mut buf, vp, vf, &v, file)?;
+                let vlen = write_value(&mut buf[vp..], vf, &val, file, explicit)?;
                 vp += vlen;
-            }
-        } else if f.repeated {
-            if values.is_empty() {
-                continue;
-            }
-            put_u32(&mut buf, off, vp as u32);
-            put_u32(&mut buf, off + 4, values.len() as u32);
-            if matches!(f.ty, TYPE_STRING | TYPE_BYTES | TYPE_MESSAGE) {
-                let mut doff = vp + 8 * values.len();
-                for v in values {
-                    let len = value_size(f, v, file)?;
-                    put_u32(&mut buf, vp, doff as u32);
-                    put_u32(&mut buf, vp + 4, len as u32);
-                    doff += len;
-                    vp += 8;
-                }
-                for v in values {
-                    let len = value_size(f, v, file)?;
-                    write_value(&mut buf, vp, f, v, file)?;
-                    vp += len;
-                }
-            } else {
-                for v in values {
-                    write_scalar(&mut buf, vp, f, v);
-                    vp += slot_size(f);
-                }
+                layout::put_pair(buf, lens, klen, vlen);
             }
         } else if matches!(f.ty, TYPE_STRING | TYPE_BYTES | TYPE_MESSAGE) {
-            if !field_present(f, message, file) {
-                continue;
+            let (mut slot, items) = if f.repeated {
+                let start = vp;
+                vp += values.len() * 8;
+                (start, values)
+            } else {
+                (off, &values[..1])
+            };
+            for value in items {
+                let len = write_value(&mut buf[vp..], f, value, file, explicit)?;
+                layout::put_pair(buf, slot, vp, len);
+                slot += 8;
+                vp += len;
             }
-            let len = value_size(f, &values[0], file)?;
-            put_u32(&mut buf, off, vp as u32);
-            put_u32(&mut buf, off + 4, len as u32);
-            write_value(&mut buf, vp, f, &values[0], file)?;
-            vp += len;
-        } else if field_present(f, message, file) {
-            write_scalar(&mut buf, off, f, &values[0]);
+        } else if f.repeated {
+            for value in values {
+                write_scalar(buf, vp, f, value);
+                vp += scalar_size(f);
+            }
+        } else {
+            write_scalar(buf, off, f, &values[0]);
         }
     }
     for chunk in &message.unknown {
         buf[vp..vp + chunk.len()].copy_from_slice(chunk);
         vp += chunk.len();
     }
-    Ok(buf)
+    layout::finish(buf, vp);
+    Ok(vp)
 }
 
 fn read_scalar(data: &[u8], off: usize, field: &FieldModel) -> Result<GenericValue, Status> {
@@ -436,6 +426,7 @@ fn read_value(
     len: usize,
     field: &FieldModel,
     file: &FileModel,
+    depth: usize,
 ) -> Result<GenericValue, Status> {
     check(data, off, len)?;
     Ok(match field.ty {
@@ -449,13 +440,12 @@ fn read_value(
                 GenericValue::Msg(Box::new(GenericMessage::new()))
             } else {
                 let nested = file.message(&field.type_name)?;
-                GenericValue::Msg(Box::new(decode_struct(
-                    &nested,
-                    &data[off..off + len],
-                    file,
+                GenericValue::Msg(Box::new(decode_nested(
+                    &nested, &data[off..off + len], file, depth + 1,
                 )?))
             }
         }
+        _ if len != scalar_size(field) => return Err(Status::invalid_argument("struct codec: bad scalar size")),
         _ => read_scalar(data, off, field)?,
     })
 }
@@ -466,87 +456,183 @@ pub fn decode_struct(
     data: &[u8],
     file: &FileModel,
 ) -> Result<GenericMessage, Status> {
-    let fields: Vec<&FieldModel> = model.fields.values().collect();
-    let words = ((fields.len() + 31) / 32).max(1);
-    let header = 12 + 4 * words;
-    if data.len() < header || &data[0..4] != b"DCS1" {
-        return Err(Status::invalid_argument("struct codec: bad header"));
-    }
-    if get_u32(data, 8)? != fingerprint(&model.full_name) {
-        return Err(Status::invalid_argument(
-            "struct codec: schema fingerprint mismatch",
-        ));
-    }
-    if get_u32(data, 4)? as usize != data.len() {
-        return Err(Status::invalid_argument("struct codec: length mismatch"));
-    }
-    let mut offsets = Vec::with_capacity(fields.len());
+    decode_nested(model, data, file, 0)
+}
+
+fn decode_nested(
+    model: &MessageModel,
+    data: &[u8],
+    file: &FileModel,
+    depth: usize,
+) -> Result<GenericMessage, Status> {
+    crate::dynamic::check_depth(depth)?;
+    let header = header_size(model);
+    layout::header(data, header, fingerprint(&model.full_name)).map_err(Status::invalid_argument)?;
     let mut cursor = header;
-    for f in &fields {
-        offsets.push(cursor);
-        cursor += slot_size(f);
-    }
-    let fixed_end = cursor;
+    let mut vend = fixed_size(model);
+    check(data, 0, vend)?;
     let mut message = GenericMessage::new();
-    let mut vend = fixed_end;
-    for (i, f) in fields.iter().enumerate() {
-        if (get_u32(data, 12 + 4 * (i / 32))? & (1u32 << (i % 32))) == 0 {
+    for (i, f) in model.fields.values().enumerate() {
+        let off = cursor;
+        cursor += slot_size(f);
+        if !layout::present(data, i) {
             continue;
         }
-        let off = offsets[i];
-        if is_map(f, file) {
-            let entry_model = map_model(f, file).unwrap();
-            let kf = entry_model.field(1).unwrap();
-            let vf = entry_model.field(2).unwrap();
-            let base = get_u32(data, off)? as usize;
-            let n = get_u32(data, off + 4)? as usize;
+        if let Some(entry) = map_model(f, file) {
+            let (kf, vf) = map_fields(entry)?;
+            let (base, n) = layout::slot(data, off, vend).map_err(Status::invalid_argument)?;
             let mut p = base;
             for _ in 0..n {
-                check(data, p, 8)?;
-                let kl = get_u32(data, p)? as usize;
-                let vl = get_u32(data, p + 4)? as usize;
-                p += 8;
-                check(data, p, kl + vl)?;
-                let key = read_value(data, p, kl, kf, file)?;
-                let val = read_value(data, p + kl, vl, vf, file)?;
+                let (ko, kl, vo, vl) = layout::entry(data, &mut p).map_err(Status::invalid_argument)?;
+                let key = read_value(data, ko, kl, kf, file, depth)?;
+                let val = read_value(data, vo, vl, vf, file, depth)?;
                 let mut entry = GenericMessage::new();
                 entry.set(1, key);
                 entry.set(2, val);
                 message.add(f.number, entry);
-                p += kl + vl;
             }
-            vend = vend.max(p);
+            vend = p;
         } else if f.repeated {
-            let base = get_u32(data, off)? as usize;
-            let n = get_u32(data, off + 4)? as usize;
-            if matches!(f.ty, TYPE_STRING | TYPE_BYTES | TYPE_MESSAGE) {
-                for j in 0..n {
-                    let eo = get_u32(data, base + 8 * j)? as usize;
-                    let el = get_u32(data, base + 8 * j + 4)? as usize;
-                    if el > 0 || f.ty != TYPE_MESSAGE {
-                        message.add(f.number, read_value(data, eo, el, f, file)?);
-                    }
-                    vend = vend.max(eo + el);
-                }
-            } else {
-                check(data, base, n * slot_size(f))?;
-                for j in 0..n {
-                    let eo = base + j * slot_size(f);
-                    message.add(f.number, read_scalar(data, eo, f)?);
-                }
-                vend = vend.max(base + n * slot_size(f));
+            let variable = matches!(f.ty, TYPE_STRING | TYPE_BYTES | TYPE_MESSAGE);
+            let width = if variable { 8 } else { scalar_size(f) };
+            let (base, end) = layout::region(data, off, &mut vend, width).map_err(Status::invalid_argument)?;
+            for pos in (base..end).step_by(width) {
+                let value = if variable {
+                    let (start, stop) = layout::region(data, pos, &mut vend, 1).map_err(Status::invalid_argument)?;
+                    read_value(data, start, stop - start, f, file, depth)?
+                } else {
+                    read_scalar(data, pos, f)?
+                };
+                message.add(f.number, value);
             }
         } else if matches!(f.ty, TYPE_STRING | TYPE_BYTES | TYPE_MESSAGE) {
-            let base = get_u32(data, off)? as usize;
-            let len = get_u32(data, off + 4)? as usize;
-            message.add(f.number, read_value(data, base, len, f, file)?);
-            vend = vend.max(base + len);
+            let (start, end) = layout::region(data, off, &mut vend, 1).map_err(Status::invalid_argument)?;
+            message.add(f.number, read_value(data, start, end - start, f, file, depth)?);
         } else {
             message.add(f.number, read_scalar(data, off, f)?);
         }
     }
     if vend < data.len() {
+        layout::check_tail(&data[vend..], |n| model.field(n).is_some())
+            .map_err(Status::invalid_argument)?;
         message.unknown.push(data[vend..].to_vec());
     }
     Ok(message)
+}
+
+#[doc(hidden)]
+pub mod layout {
+    pub const MAX_DEPTH: usize = 64;
+
+    #[inline]
+    pub fn start(buf: &mut [u8], fingerprint: u32) {
+        #[cfg(feature = "wasm-coverage")]
+        crate::control_probe::struct_encode();
+        buf[..4].copy_from_slice(b"DCS1");
+        buf[8..12].copy_from_slice(&fingerprint.to_le_bytes());
+    }
+
+    #[inline]
+    pub fn finish(buf: &mut [u8], len: usize) {
+        buf[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+    }
+
+    #[inline]
+    pub fn put_pair(buf: &mut [u8], slot: usize, first: usize, second: usize) {
+        buf[slot..slot + 4].copy_from_slice(&(first as u32).to_le_bytes());
+        buf[slot + 4..slot + 8].copy_from_slice(&(second as u32).to_le_bytes());
+    }
+
+    #[inline]
+    pub fn put_bytes(buf: &mut [u8], slot: usize, end: &mut usize, bytes: &[u8]) {
+        put_pair(buf, slot, *end, bytes.len());
+        buf[*end..*end + bytes.len()].copy_from_slice(bytes);
+        *end += bytes.len();
+    }
+
+    #[inline]
+    pub fn mark(buf: &mut [u8], index: usize) {
+        buf[12 + index / 8] |= 1 << (index % 8);
+    }
+
+    #[inline]
+    pub fn present(bytes: &[u8], index: usize) -> bool {
+        bytes[12 + index / 8] & (1 << (index % 8)) != 0
+    }
+
+    #[inline]
+    pub fn header(bytes: &[u8], minimum: usize, fingerprint: u32) -> Result<(), &'static str> {
+        #[cfg(feature = "wasm-coverage")]
+        crate::control_probe::struct_decode();
+        if bytes.len() < minimum || bytes.len() < 12 || &bytes[..4] != b"DCS1" {
+            return Err("struct codec: bad header");
+        }
+        if word(bytes, 8) != fingerprint as usize {
+            return Err("struct codec: schema fingerprint mismatch");
+        }
+        if word(bytes, 4) != bytes.len() {
+            return Err("struct codec: length mismatch");
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn word(bytes: &[u8], at: usize) -> usize {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
+    }
+
+    #[inline]
+    fn pair(bytes: &[u8], at: usize) -> Result<(usize, usize), &'static str> {
+        if at > bytes.len() || bytes.len() - at < 8 {
+            return Err("struct codec: out of bounds");
+        }
+        Ok((word(bytes, at), word(bytes, at + 4)))
+    }
+
+    // Extension bytes ride the tail with unknown protobuf fields. Only
+    // slots can supply values for fields belonging to this DCS1 layout.
+    pub fn check_tail(bytes: &[u8], known: impl Fn(u32) -> bool) -> Result<(), &'static str> {
+        let mut reader = super::PbReader::new(bytes);
+        while let Some(field) = reader.next().map_err(|_| "struct codec: malformed protobuf tail")? {
+            if known(field.number) {
+                return Err("known field in struct unknown tail");
+            }
+        }
+        Ok(())
+    }
+
+    // A slot references a position and a count. Every variable region
+    // follows the fixed fields, offset tables and previous regions.
+    #[inline]
+    pub fn slot(bytes: &[u8], at: usize, end: usize) -> Result<(usize, usize), &'static str> {
+        let (start, count) = pair(bytes, at)?;
+        if start < end || start > bytes.len() {
+            return Err("struct codec: invalid variable offset");
+        }
+        Ok((start, count))
+    }
+
+    #[inline]
+    pub fn region(bytes: &[u8], at: usize, end: &mut usize, width: usize) -> Result<(usize, usize), &'static str> {
+        let (start, count) = slot(bytes, at, *end)?;
+        let size = count.checked_mul(width).ok_or("struct codec: count overflow")?;
+        if size > bytes.len() - start {
+            return Err("struct codec: out of bounds");
+        }
+        *end = start + size;
+        Ok((start, *end))
+    }
+
+    // A map entry stores two lengths, followed by the key and the value.
+    #[inline]
+    pub fn entry(bytes: &[u8], pos: &mut usize) -> Result<(usize, usize, usize, usize), &'static str> {
+        let (kl, vl) = pair(bytes, *pos)?;
+        let key = *pos + 8;
+        if kl > bytes.len() - key || vl > bytes.len() - key - kl {
+            return Err("struct codec: out of bounds");
+        }
+        let value = key + kl;
+        *pos = value + vl;
+        Ok((key, kl, value, vl))
+    }
 }

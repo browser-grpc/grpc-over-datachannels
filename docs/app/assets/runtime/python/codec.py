@@ -11,12 +11,14 @@ import json
 import struct
 
 from .wire_gen import (
+    CODE_INTERNAL,
     CODE_INVALID_ARGUMENT,
     CODE_OK,
     CODE_RESOURCE_EXHAUSTED,
     CODE_UNKNOWN,
     FRAME_DATA,
     FRAME_HEADERS,
+    FRAME_TRAILERS,
     FRAME_NAMES,
     STATUS_NAMES,
 )
@@ -111,6 +113,214 @@ def _new_span_id():
     return _secrets.token_hex(8)
 
 
+def _load_connect_lib():
+    import ctypes
+    import os
+
+    path = os.environ.get("GRPC_DC_CONNECT_LIB")
+    names = ("libdc_connect.so", "libdc_connect.dylib", "dc_connect.dll")
+    candidates = [path] if path else []
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates += [os.path.join(here, n) for n in names]
+    candidates += list(names)
+    last = None
+    for cand in candidates:
+        if not cand:
+            continue
+        try:
+            return ctypes.CDLL(cand)
+        except OSError as e:
+            last = e
+    raise OSError(f"libdc_connect not found (set GRPC_DC_CONNECT_LIB): {last}")
+
+
+_rust_control = None
+_protobuf_control = None
+
+
+def _struct_library(path):
+    import ctypes as c
+
+    lib = c.CDLL(path)
+    lib.grpcdc_struct_encode.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.POINTER(c.c_void_p), c.POINTER(c.c_size_t), c.POINTER(c.c_void_p)]
+    lib.grpcdc_struct_encode.restype = c.c_int32
+    lib.grpcdc_struct_decode.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.POINTER(c.c_void_p), c.POINTER(c.c_size_t), c.POINTER(c.c_void_p)]
+    lib.grpcdc_struct_decode.restype = c.c_int32
+    lib.grpcdc_struct_free.argtypes = [c.c_void_p, c.c_size_t]
+    lib.grpcdc_struct_free.restype = None
+    lib.grpcdc_struct_error_free.argtypes = [c.c_void_p]
+    lib.grpcdc_struct_error_free.restype = None
+    return lib
+
+
+class _NativeControl:
+    def __init__(self, lib, struct_path):
+        from ctypes import create_string_buffer
+        self._lib = lib
+        self._buffer = create_string_buffer
+        self._struct = _struct_library(struct_path) if struct_path else None
+        self._write = lib.dc_control_pb_write
+        self._scan = lib.dc_control_pb_scan
+        self._small = tuple(self._encode(i) for i in range(256))
+
+    def transcode(self, descriptor, name, data, encode):
+        if self._struct is None:
+            return None
+        import ctypes as c
+
+        lib = self._struct
+        op = lib.grpcdc_struct_encode if encode else lib.grpcdc_struct_decode
+        desc, kind, raw = bytes(descriptor), name.encode("utf-8"), bytes(data)
+        out, length, error = c.c_void_p(), c.c_size_t(), c.c_void_p()
+        try:
+            rc = op(desc, len(desc), kind, len(kind), raw, len(raw),
+                    c.byref(out), c.byref(length), c.byref(error))
+            if rc != 0:
+                message = c.string_at(error).decode("utf-8", "replace") if error else "struct codec failed"
+                raise StatusError(CODE_INVALID_ARGUMENT, message)
+            return c.string_at(out, length.value) if length.value else b""
+        finally:
+            if out:
+                lib.grpcdc_struct_free(out, length.value)
+            if error:
+                lib.grpcdc_struct_error_free(error)
+
+    def _encode(self, value):
+        buf = self._buffer(10)
+        n = self._write(value, buf, 10)
+        return buf.raw[:n]
+
+    def write(self, value):
+        return self._small[value] if value < len(self._small) else self._encode(value)
+
+    def scan(self, data, pos, wire):
+        prefix = data[pos:pos + 20]
+        out = self._buffer(16)
+        n = self._scan(prefix, len(prefix), len(data) - pos, wire, out, 16)
+        return _unpack_scan(n, out.raw)
+
+    def traceparent(self, text):
+        data = text.encode("utf-8")
+        return self._lib.dc_control_traceparent(data, len(data))
+
+    def frame_write(self, kind, stream, size):
+        buf = self._buffer(HEADER_LEN)
+        n = self._lib.dc_control_frame_write(kind, stream, size, buf, HEADER_LEN)
+        return n, buf.raw
+
+    def frame_read(self, header, total):
+        return self._lib.dc_control_frame_read(header, len(header), total)
+
+    def json(self, op, data):
+        size = min(len(data) + 64, 4096)
+        while True:
+            buf = self._buffer(size)
+            n = self._lib.dc_control_json(op, data, len(data), buf, size)
+            if n < 0:
+                raise ValueError("invalid control payload")
+            if n <= size:
+                return buf[:n]
+            size = n
+
+    def timeout_encode(self, ms):
+        buf = self._buffer(10)
+        size = self._lib.dc_control_timeout_encode(ms, buf, len(buf))
+        return buf.raw[:size].decode("ascii")
+
+    def timeout_parts(self, text):
+        import ctypes as c
+
+        nanos = c.c_uint32()
+        seconds = self._lib.dc_control_timeout_parts(text.encode("ascii"), len(text), c.byref(nanos))
+        return seconds, nanos.value
+
+
+def _unpack_scan(n, prefix):
+    if n <= 0:
+        raise ValueError("invalid protobuf field")
+    return (n, *struct.unpack("<IIQ", prefix))
+
+
+class _WasmControl:
+    def __init__(self, host):
+        from pyodide.ffi import to_js
+        self.host = host
+        self._bytes = to_js
+
+    def write(self, value):
+        return bytes(self.host.pbWrite(value & 0xffffffff, value >> 32).to_py())
+
+    def scan(self, data, pos, wire):
+        prefix = self._bytes(bytes(data[pos:pos + 20]))
+        result = self.host.pbScan(prefix, len(data) - pos, wire).to_py()
+        return _unpack_scan(*struct.unpack("<i16s", result))
+
+    def traceparent(self, text):
+        return self.host.traceparent(text)
+
+    def frame_write(self, kind, stream, size):
+        return struct.unpack("<i9s", self.host.frameWrite(kind, stream, size).to_py())
+
+    def frame_read(self, header, total):
+        return self.host.frameRead(self._bytes(header), total)
+
+    def json(self, op, data):
+        result = self.host.json(op, self._bytes(data))
+        if not result.length:
+            raise ValueError("invalid control payload")
+        return bytes(result.to_py())
+
+    def timeout_encode(self, ms):
+        return self.host.timeoutEncode(ms)
+
+    def timeout_parts(self, text):
+        parts = self.host.timeoutParts(text)
+        return (int(parts[0]), int(parts[1])) if parts.length else (-1, 0)
+
+    def transcode(self, descriptor, name, data, encode):
+        convert = getattr(self.host, "structTranscode", None)
+        if convert is None:
+            return None
+        value = convert(self._bytes(descriptor), name, self._bytes(bytes(data)), encode)
+        if isinstance(value, str):
+            raise StatusError(CODE_INVALID_ARGUMENT, value)
+        return bytes(value.to_py())
+
+
+def _native_control(path, struct_path=None):
+    import ctypes as c
+    import os
+
+    lib = c.CDLL(path) if path is not None else _load_connect_lib()
+    lib.dc_control_timeout_parts.argtypes = [c.c_char_p, c.c_size_t, c.POINTER(c.c_uint32)]
+    lib.dc_control_timeout_parts.restype = c.c_int64
+    lib.dc_control_timeout_encode.argtypes = [c.c_uint64, c.c_void_p, c.c_size_t]
+    lib.dc_control_timeout_encode.restype = c.c_size_t
+    lib.dc_control_traceparent.argtypes = [c.c_char_p, c.c_size_t]
+    lib.dc_control_traceparent.restype = c.c_int32
+    lib.dc_control_frame_write.argtypes = [c.c_uint64, c.c_uint64, c.c_uint64, c.c_void_p, c.c_size_t]
+    lib.dc_control_frame_write.restype = c.c_int64
+    lib.dc_control_frame_read.argtypes = [c.c_char_p, c.c_size_t, c.c_uint64]
+    lib.dc_control_frame_read.restype = c.c_int64
+    lib.dc_control_json.argtypes = [c.c_int32, c.c_char_p, c.c_size_t, c.c_void_p, c.c_size_t]
+    lib.dc_control_json.restype = c.c_int64
+    lib.dc_control_pb_write.argtypes = [c.c_uint64, c.c_void_p, c.c_size_t]
+    lib.dc_control_pb_write.restype = c.c_size_t
+    lib.dc_control_pb_scan.argtypes = [c.c_char_p, c.c_size_t, c.c_size_t, c.c_int32, c.c_void_p, c.c_size_t]
+    lib.dc_control_pb_scan.restype = c.c_int64
+    if struct_path is None:
+        struct_path = os.environ.get("GRPCDC_STRUCTDC_LIB")
+    return _NativeControl(lib, struct_path)
+
+
+def use_rust_control(path=None, *, host=None, struct_path=None):
+    """Install libdc_connect (plus optional struct_path or GRPCDC_STRUCTDC_LIB), or a Pyodide host."""
+    global _rust_control, _protobuf_control
+    if host is not None and (path is not None or struct_path is not None):
+        raise ValueError("choose one Rust control backend")
+    _rust_control = _protobuf_control = _native_control(path, struct_path) if host is None else _WasmControl(host)
+
+
 def format_traceparent(trace_id, span_id, sampled=True):
     return f"00-{trace_id}-{span_id}-{'01' if sampled else '00'}"
 
@@ -119,6 +329,12 @@ def parse_traceparent(value):
     """Parse a traceparent header -> (trace_id, span_id, sampled) or None."""
     if not isinstance(value, str):
         return None
+    if _rust_control is not None:
+        try:
+            sampled = _rust_control.traceparent(value)
+        except UnicodeEncodeError:
+            return None
+        return None if sampled < 0 else (value[3:35], value[36:52], bool(sampled))
     parts = value.split("-", 4)
     if len(parts) < 4 or (parts[0] == "00" and len(parts) != 4):
         return None
@@ -253,13 +469,31 @@ def to_status(err):
 
 def encode_frame(frame_type, stream_id, payload):
     """Build one DataChannel message: header + payload."""
-    if frame_type not in FRAME_NAMES.values():
-        raise StatusError(
-            CODE_INVALID_ARGUMENT, f"unknown frame type {frame_type}"
-        )
-    if frame_type == FRAME_DATA and len(payload) > MAX_DATA_PAYLOAD:
+    size = len(payload)
+    if _rust_control is not None:
+        import operator
+
+        # Avoid the host truncating Python integers to a different wire type.
+        kind, stream = operator.index(frame_type), operator.index(stream_id)
+        if not 0 <= kind <= 255:
+            result = -4
+        elif not 0 <= stream <= 0xffffffff:
+            raise struct.error("stream ID out of range")
+        else:
+            result, buf = _rust_control.frame_write(kind, stream, size)
+        if result == HEADER_LEN:
+            return buf + payload
+    elif frame_type not in FRAME_NAMES.values():
+        result = -4
+    elif frame_type == FRAME_DATA and size > MAX_DATA_PAYLOAD:
+        result = -3
+    else:
+        return struct.pack(">BII", frame_type, stream_id, size) + payload
+    if result == -3:
         raise StatusError(CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
-    return struct.pack(">BII", frame_type, stream_id, len(payload)) + payload
+    if result == -4:
+        raise StatusError(CODE_INVALID_ARGUMENT, f"unknown frame type {frame_type}")
+    raise struct.error("frame length out of range")
 
 
 def decode_frame(data):
@@ -269,15 +503,25 @@ def decode_frame(data):
             CODE_INVALID_ARGUMENT,
             f"frame shorter than 9-byte header: {len(data)} bytes",
         )
-    frame_type, stream_id, length = struct.unpack(">BII", data[:HEADER_LEN])
-    if length != len(data) - HEADER_LEN:
+    if _rust_control is not None:
+        tag = _rust_control.frame_read(bytes(data[:HEADER_LEN]), len(data))
+    else:
+        kind, stream, length = struct.unpack_from(">BII", data)
+        if length != len(data) - HEADER_LEN:
+            tag = -2
+        elif kind == FRAME_DATA and length > MAX_DATA_PAYLOAD:
+            tag = -3
+        else:
+            tag = (kind << 32) | stream
+    if tag == -3:
+        raise StatusError(CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
+    if tag < 0:
+        length, = struct.unpack_from(">I", data, 5)
         raise StatusError(
             CODE_INVALID_ARGUMENT,
             f"payload length {length} does not match message size {len(data)}",
         )
-    if frame_type == FRAME_DATA and length > MAX_DATA_PAYLOAD:
-        raise StatusError(CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
-    return frame_type, stream_id, data[HEADER_LEN:]
+    return tag >> 32, tag & 0xffffffff, data[HEADER_LEN:]
 
 
 class Headers:
@@ -291,7 +535,42 @@ class Headers:
         return f"Headers(path={self.path!r}, metadata={self.metadata!r})"
 
 
+def _read_control(kind, payload):
+    data = _rust_control.json(kind, bytes(payload))
+    pos = 1
+
+    def string():
+        nonlocal pos
+        length = struct.unpack_from("<I", data, pos)[0]
+        pos += 4 + length
+        return data[pos-length:pos].decode("utf-8")
+
+    text, metadata = string(), {}
+    while pos < len(data):
+        key = string()
+        metadata[key] = string()
+    return data[0], text, metadata
+
+
+def _write_control(kind, tag, text, metadata):
+    data = bytearray([tag])
+
+    def append(value):
+        raw = value.encode("utf-8")
+        data.extend(struct.pack("<I", len(raw)))
+        data.extend(raw)
+
+    append(text)
+    for key, value in dict(metadata or {}).items():
+        append(key)
+        append(value)
+    return _rust_control.json(-kind, bytes(data))
+
+
 def headers_frame(stream_id, path, metadata):
+    if _rust_control is not None:
+        data = _write_control(FRAME_HEADERS, int(path is not None), path or "", metadata)
+        return encode_frame(FRAME_HEADERS, stream_id, data)
     body = {}
     if path is not None:
         body["path"] = path
@@ -302,6 +581,9 @@ def headers_frame(stream_id, path, metadata):
 
 def parse_headers(payload):
     try:
+        if _rust_control is not None:
+            present, path, metadata = _read_control(FRAME_HEADERS, payload)
+            return Headers(path if present else None, metadata)
         body = json.loads(payload.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as e:
         raise StatusError(CODE_INVALID_ARGUMENT, f"bad HEADERS payload: {e}")
@@ -323,6 +605,10 @@ def encode_timeout(seconds):
     import math
 
     seconds = max(0, seconds)
+    if seconds >= 359999996400:
+        return "99999999H"
+    if _rust_control is not None:
+        return _rust_control.timeout_encode(math.ceil(seconds * 1000))
     for unit in ("m", "S", "M", "H"):
         value = math.ceil(seconds * 1000 if unit == "m" else seconds / _TIMEOUT_UNITS[unit])
         if value <= 99999999:
@@ -332,11 +618,16 @@ def encode_timeout(seconds):
 
 def parse_timeout(text):
     """Seconds for a grpc-timeout value, or None when malformed."""
-    if not isinstance(text, str) or len(text) < 2:
+    if not isinstance(text, str) or not 2 <= len(text) <= 9:
         return None
+    if _rust_control is not None:
+        if not text.isascii():
+            return None
+        seconds, nanos = _rust_control.timeout_parts(text)
+        return None if seconds < 0 else seconds + nanos / 1e9
     unit = _TIMEOUT_UNITS.get(text[-1])
     digits = text[:-1]
-    if unit is None or not digits.isascii() or not digits.isdigit() or len(digits) > 8:
+    if unit is None or not digits.isascii() or not digits.isdigit():
         return None
     return int(digits) * unit
 
@@ -346,8 +637,11 @@ def parse_timeout(text):
 # the same JSON shape as HEADERS metadata (SPEC.md). Peers that
 # predate trailing metadata ignore the member.
 def status_frame(frame_type, stream_id, status, trailers=None):
-    body = {"code": status.code, "message": status.message}
     md = trailers if trailers is not None else getattr(status, "trailers", None)
+    if _rust_control is not None:
+        data = _write_control(FRAME_TRAILERS, status.code, status.message, md)
+        return encode_frame(frame_type, stream_id, data)
+    body = {"code": status.code, "message": status.message}
     if md:
         body["metadata"] = dict(md)
     return encode_frame(frame_type, stream_id, json.dumps(body).encode("utf-8"))
@@ -355,6 +649,11 @@ def status_frame(frame_type, stream_id, status, trailers=None):
 
 def parse_status(payload):
     try:
+        if _rust_control is not None:
+            code, message, trailers = _read_control(FRAME_TRAILERS, payload)
+            status = StatusError(code, message)
+            status.trailers = trailers
+            return status
         body = json.loads(payload.decode("utf-8"))
         status = StatusError(int(body["code"]), str(body.get("message", "")))
         status.trailers = body.get("metadata") or {}

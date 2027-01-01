@@ -26,8 +26,7 @@ public final class MetadataResponse implements grpcdc.Marshaler, grpcdc.Unmarsha
         pbW.stringField(3, clusterId);
         if (controllerId != 0) { pbW.tag(4, 0); pbW.varint(controllerId); }
         if (topics != null) for (TopicMetadata pbX : topics) pbW.bytesField(5, pbX.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -38,31 +37,30 @@ public final class MetadataResponse implements grpcdc.Marshaler, grpcdc.Unmarsha
         clusterId = "";
         controllerId = 0;
         topics = new java.util.ArrayList<>();
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     throttleTimeMs = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     BrokerMetadata pbItem = new BrokerMetadata();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     brokers.add(pbItem);
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     clusterId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 4 -> {
+                case (4 << 3) | 0 -> {
                     controllerId = (int) pbField.varintValue;
                 }
-                case 5 -> {
+                case (5 << 3) | 2 -> {
                     TopicMetadata pbItem = new TopicMetadata();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     topics.add(pbItem);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

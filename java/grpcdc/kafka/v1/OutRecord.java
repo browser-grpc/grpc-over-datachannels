@@ -17,8 +17,7 @@ public final class OutRecord implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         Kafka_streams_processorPb.Writer pbW = new Kafka_streams_processorPb.Writer();
         if (key != null && key.length > 0) pbW.bytesField(1, key);
         if (value != null && value.length > 0) pbW.bytesField(2, value);
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,18 +25,17 @@ public final class OutRecord implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         unknownFields = new byte[0];
         key = new byte[0];
         value = new byte[0];
-        Kafka_streams_processorPb.Reader pbR = new Kafka_streams_processorPb.Reader(data);
-        Kafka_streams_processorPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streams_processorPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     key = pbField.bytesValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     value = pbField.bytesValue;
                 }
-                default -> { unknownFields = Kafka_streams_processorPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

@@ -29,6 +29,8 @@ class ConnectMux(clientSide: Boolean) : AutoCloseable {
             }
         }
 
+        internal fun ensureLoaded() {}
+
         // Code helpers are pure (the dc-connect status
         // table); instance natives below use the JNI shim.
         private val NAMES = mapOf(

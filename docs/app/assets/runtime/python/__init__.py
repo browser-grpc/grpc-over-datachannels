@@ -16,6 +16,7 @@ from .codec import (
     status_name,
     to_status,
     trace_end,
+    use_rust_control,
     with_trace_context,
 )
 from .endpoint import CallContext, Endpoint, Transport
@@ -78,5 +79,6 @@ __all__ = [
     "status_name",
     "to_status",
     "trace_end",
+    "use_rust_control",
     "with_trace_context",
 ]

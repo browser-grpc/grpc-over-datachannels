@@ -327,7 +327,7 @@ class Channel {
         merged[Codec::kStructCodecHeader] = Codec::kStructCodecV1;
       }
       if (timeout) {
-        deadline = std::chrono::steady_clock::now() + *timeout;
+        deadline = Codec::Deadline(*timeout);
         merged["grpc-timeout"] = Codec::EncodeTimeout(*timeout);
       }
       if (Tracing::Enabled()) {

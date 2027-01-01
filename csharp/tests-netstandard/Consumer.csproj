@@ -20,7 +20,6 @@
     <PackageReference Include="GrpcDc" Version="1.0.0" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="../examples/Pb.cs" Link="Echo/Pb.cs" />
     <Compile Include="../examples/EchoPb.cs" Link="Echo/EchoPb.cs" />
     <Compile Include="../examples/EchoRequest.cs" Link="Echo/EchoRequest.cs" />
     <Compile Include="../examples/EchoResponse.cs" Link="Echo/EchoResponse.cs" />

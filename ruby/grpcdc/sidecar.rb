@@ -28,6 +28,7 @@ module Grpcdc
     def send(data)
       raise EOFError, "transport closed" if @closed
 
+      raise EOFError, "IPC frame too large" if data.bytesize > MAX_DATA_PAYLOAD + HEADER_LEN
       payload = data.b
       @sock.write([payload.bytesize].pack("N") + payload)
     end
@@ -35,6 +36,10 @@ module Grpcdc
     def recv
       fill(4)
       length = @buf.unpack1("N")
+      if length > MAX_DATA_PAYLOAD + HEADER_LEN
+        close
+        raise EOFError, "IPC frame too large"
+      end
       @buf = @buf.byteslice(4..) || +"".b
       fill(length)
       payload = @buf.byteslice(0, length) || +"".b

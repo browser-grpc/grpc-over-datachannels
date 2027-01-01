@@ -21,35 +21,33 @@ public sealed class LoadBalancerStatsResponse : IMarshaler, IUnmarshaler {
         if (RpcsByPeer_ != null) foreach (var e in RpcsByPeer_) w.BytesField(1, MessagesPb.LoadBalancerStatsResponseRpcsByPeerEntryEncode(e.Key, e.Value));
         if (NumFailures != 0) { w.Tag(2, 0); w.Varint(NumFailures); }
         if (RpcsByMethod != null) foreach (var e in RpcsByMethod) w.BytesField(3, MessagesPb.LoadBalancerStatsResponseRpcsByMethodEntryEncode(e.Key, e.Value));
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         RpcsByPeer_ = new System.Collections.Generic.Dictionary<string, int>();
         NumFailures = 0;
         RpcsByMethod = new System.Collections.Generic.Dictionary<string, LoadBalancerStatsResponse.RpcsByPeer>();
-        var r = new MessagesPb.Reader(data);
-        MessagesPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = MessagesPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     var kv = MessagesPb.LoadBalancerStatsResponseRpcsByPeerEntryDecode(field.BytesValue);
                     RpcsByPeer_[(string) kv[0]] = (int) kv[1];
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     NumFailures = (int) field.VarintValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     var kv = MessagesPb.LoadBalancerStatsResponseRpcsByMethodEntryDecode(field.BytesValue);
                     RpcsByMethod[(string) kv[0]] = (LoadBalancerStatsResponse.RpcsByPeer) kv[1];
                     break;
                 }
-                default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
     public sealed class RpcsByPeer : IMarshaler, IUnmarshaler {
         public System.Collections.Generic.Dictionary<string, int> RpcsByPeer_ = new System.Collections.Generic.Dictionary<string, int>();
@@ -61,24 +59,22 @@ public sealed class LoadBalancerStatsResponse : IMarshaler, IUnmarshaler {
         public byte[] MarshalDc() {
             var w = new MessagesPb.Writer();
         if (RpcsByPeer_ != null) foreach (var e in RpcsByPeer_) w.BytesField(1, MessagesPb.LoadBalancerStatsResponseRpcsByPeerRpcsByPeerEntryEncode(e.Key, e.Value));
-            w.Raw(UnknownFields);
-            return w.ToBytes();
+            return w.Finish(UnknownFields);
         }
         public void UnmarshalDc(byte[] data) {
             UnknownFields = new byte[0];
             RpcsByPeer_ = new System.Collections.Generic.Dictionary<string, int>();
-            var r = new MessagesPb.Reader(data);
-            MessagesPb.Field field;
-            while ((field = r.Next()) != null) {
-                switch (field.Number) {
-                case 1: {
+            UnknownFields = MessagesPb.ReadFields(data, field => {
+                switch (field.Tag) {
+                case (1 << 3) | 2: {
                     var kv = MessagesPb.LoadBalancerStatsResponseRpcsByPeerRpcsByPeerEntryDecode(field.BytesValue);
                     RpcsByPeer_[(string) kv[0]] = (int) kv[1];
                     break;
                 }
-                    default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                    default: return false;
                 }
-            }
+                return true;
+            });
         }
         public sealed class RpcsByPeerEntry : IMarshaler, IUnmarshaler {
             public string Key = "";
@@ -93,28 +89,26 @@ public sealed class LoadBalancerStatsResponse : IMarshaler, IUnmarshaler {
                 var w = new MessagesPb.Writer();
         w.StringField(1, Key);
         if (Value != 0) { w.Tag(2, 0); w.Varint(Value); }
-                w.Raw(UnknownFields);
-                return w.ToBytes();
+                return w.Finish(UnknownFields);
             }
             public void UnmarshalDc(byte[] data) {
                 UnknownFields = new byte[0];
                 Key = "";
                 Value = 0;
-                var r = new MessagesPb.Reader(data);
-                MessagesPb.Field field;
-                while ((field = r.Next()) != null) {
-                    switch (field.Number) {
-                case 1: {
+                UnknownFields = MessagesPb.ReadFields(data, field => {
+                    switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Key = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     Value = (int) field.VarintValue;
                     break;
                 }
-                        default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                        default: return false;
                     }
-                }
+                    return true;
+                });
             }
         }
     }
@@ -131,28 +125,26 @@ public sealed class LoadBalancerStatsResponse : IMarshaler, IUnmarshaler {
             var w = new MessagesPb.Writer();
         w.StringField(1, Key);
         if (Value != 0) { w.Tag(2, 0); w.Varint(Value); }
-            w.Raw(UnknownFields);
-            return w.ToBytes();
+            return w.Finish(UnknownFields);
         }
         public void UnmarshalDc(byte[] data) {
             UnknownFields = new byte[0];
             Key = "";
             Value = 0;
-            var r = new MessagesPb.Reader(data);
-            MessagesPb.Field field;
-            while ((field = r.Next()) != null) {
-                switch (field.Number) {
-                case 1: {
+            UnknownFields = MessagesPb.ReadFields(data, field => {
+                switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Key = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     Value = (int) field.VarintValue;
                     break;
                 }
-                    default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                    default: return false;
                 }
-            }
+                return true;
+            });
         }
     }
     public sealed class RpcsByMethodEntry : IMarshaler, IUnmarshaler {
@@ -168,29 +160,27 @@ public sealed class LoadBalancerStatsResponse : IMarshaler, IUnmarshaler {
             var w = new MessagesPb.Writer();
         w.StringField(1, Key);
         if (Value != null) w.BytesField(2, Value.MarshalDc());
-            w.Raw(UnknownFields);
-            return w.ToBytes();
+            return w.Finish(UnknownFields);
         }
         public void UnmarshalDc(byte[] data) {
             UnknownFields = new byte[0];
             Key = "";
             Value = null;
-            var r = new MessagesPb.Reader(data);
-            MessagesPb.Field field;
-            while ((field = r.Next()) != null) {
-                switch (field.Number) {
-                case 1: {
+            UnknownFields = MessagesPb.ReadFields(data, field => {
+                switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Key = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     Value = new LoadBalancerStatsResponse.RpcsByPeer();
                     Value.UnmarshalDc(field.BytesValue);
                     break;
                 }
-                    default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                    default: return false;
                 }
-            }
+                return true;
+            });
         }
     }
 }

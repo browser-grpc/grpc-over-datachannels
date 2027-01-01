@@ -7,6 +7,7 @@ package grpcdc_test
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -160,6 +161,12 @@ func TestGeneratedGoMessages(t *testing.T) {
 	if _, err := exec.LookPath("protoc"); err != nil {
 		t.Skip("protoc not available")
 	}
+	for _, mode := range []string{"false", "true", "runtime"} {
+		t.Run(mode, func(t *testing.T) { testGeneratedMessages(t, mode) })
+	}
+}
+
+func testGeneratedMessages(t *testing.T, mode string) {
 	root, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +180,7 @@ func TestGeneratedGoMessages(t *testing.T) {
 	plugin := filepath.Join(root, "bin", "protoc-gen-grpc-dc-go")
 	out := exec.Command("protoc",
 		"--plugin=protoc-gen-grpc-dc-go="+plugin,
-		"--grpc-dc-go_out="+genDir,
+		"--grpc-dc-go_out=go_package=gen,shared_pb="+mode+":"+genDir,
 		"-I", testdata, "common.proto", "kitchen.proto")
 	out.Dir = testdata
 	if b, err := out.CombinedOutput(); err != nil {
@@ -186,21 +193,18 @@ func TestGeneratedGoMessages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Both proto packages generate into one Go package for the test.
-	for _, name := range []string{"common_pb.go", "kitchen_pb.go"} {
-		p := filepath.Join(genDir, name)
-		b, err := os.ReadFile(p)
+	module := "module testpb\n\ngo 1.24\n"
+	if mode == "runtime" {
+		// Use the SDK's own version and module name, including export rewrites.
+		data, err := os.ReadFile("go.mod")
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := strings.Replace(string(b), "package common\n", "package gen\n", 1)
-		s = strings.Replace(s, "package v1\n", "package gen\n", 1)
-		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		fields := strings.Fields(string(data))
+		sdk := filepath.Join(root, "go")
+		module = fmt.Sprintf("module testpb\n\ngo %s\nrequire %s v0.0.0\nreplace %s => %q\n", fields[3], fields[1], fields[1], sdk)
 	}
-	if err := os.WriteFile(filepath.Join(tmp, "go.mod"),
-		[]byte("module testpb\n\ngo 1.24\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmp, "go.mod"), []byte(module), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	mainDir := filepath.Join(tmp, "cmd")
@@ -211,15 +215,15 @@ func TestGeneratedGoMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	runHarness := func(args ...string) {
-		cmd := exec.Command("go", append([]string{"run", "./cmd"}, args...)...)
+		cmd := exec.Command("go", append([]string{"run", "-mod=mod", "./cmd"}, args...)...)
 		cmd.Dir = tmp
 		b, err := cmd.CombinedOutput()
 		if err != nil || !bytes.Contains(b, []byte("OK")) {
 			t.Fatalf("harness %v: %v\n%s", args, err, b)
 		}
 	}
-	// Duel schema: same-named nested enums in two messages, plus
-	// a package rename like the kitchen files above.
+	// Exercise a second invocation in the same package. Re-emitting the
+	// standalone companion must leave the first schemas usable.
 	duelDir := filepath.Join(tmp, "duel")
 	if err := os.MkdirAll(duelDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -229,7 +233,7 @@ func TestGeneratedGoMessages(t *testing.T) {
 	}
 	dout := exec.Command("protoc",
 		"--plugin=protoc-gen-grpc-dc-go="+plugin,
-		"--grpc-dc-go_out="+genDir,
+		"--grpc-dc-go_out=go_package=gen,shared_pb="+mode+":"+genDir,
 		"-I", duelDir, "duel.proto")
 	dout.Dir = duelDir
 	if b, err := dout.CombinedOutput(); err != nil {
@@ -238,18 +242,9 @@ func TestGeneratedGoMessages(t *testing.T) {
 	if err := os.Remove(filepath.Join(genDir, "duel_grpc_dc.go")); err != nil {
 		t.Fatal(err)
 	}
-	dp := filepath.Join(genDir, "duel_pb.go")
-	db, err := os.ReadFile(dp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dp, []byte(strings.Replace(string(db), "package duel\n", "package gen\n", 1)), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	runHarness("duel")
 
 	runHarness("roundtrip")
-
 
 	enc := exec.Command("protoc", "--encode=kitchen.v1.Kitchen",
 		"-I", testdata, "kitchen.proto")
@@ -264,11 +259,4 @@ func TestGeneratedGoMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	runHarness("oracle", binPath)
-
-	// Golden vector: EchoRequest{message:"hi", count:2}.
-	echoDir := filepath.Join(tmp, "echogen")
-	if err := os.MkdirAll(echoDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	_ = echoDir
 }

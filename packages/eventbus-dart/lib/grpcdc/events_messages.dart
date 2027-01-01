@@ -5,52 +5,13 @@ import 'dart:typed_data';
 
 import 'package:grpc_dc/grpcdc/transport.dart';
 
-class EventsPbWriter {
-  final BytesBuilder _out = BytesBuilder();
-  void varint(int value) { var v = BigInt.from(value) & ((BigInt.one << 64) - BigInt.one); final continuation = BigInt.from(0x80); while (v >= continuation) { _out.addByte(((v & BigInt.from(0x7f)) | continuation).toInt()); v = v >> 7; } _out.addByte(v.toInt()); }
-  void tag(int field, int wire) { varint((field << 3) | wire); }
-  void bytesField(int field, List<int> payload) { tag(field, 2); varint(payload.length); _out.add(payload); }
-  void stringField(int field, String value) { if (value.isEmpty) return; bytesField(field, utf8.encode(value)); }
-  void fixedUint32(int value) { final b = ByteData(4); b.setUint32(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedInt32(int value) { final b = ByteData(4); b.setInt32(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedUint64(int value) { final b = ByteData(8); b.setUint64(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedInt64(int value) { final b = ByteData(8); b.setInt64(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void raw(List<int> payload) { _out.add(payload); }
-  void fixedFloat32(double value) { final b = ByteData(4); b.setFloat32(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  void fixedFloat64(double value) { final b = ByteData(8); b.setFloat64(0, value, Endian.little); _out.add(b.buffer.asUint8List()); }
-  Uint8List toBytes() => _out.toBytes();
-}
+import 'package:grpc_dc/grpcdc/grpc_dc_protobuf.dart' as _wire;
 
-double EventsPbBitsToFloat32(int bits) { final b = ByteData(4); b.setUint32(0, bits, Endian.little); return b.getFloat32(0, Endian.little); }
-double EventsPbBitsToFloat64(int bits) { final b = ByteData(8); b.setUint64(0, bits, Endian.little); return b.getFloat64(0, Endian.little); }
-
-class EventsPbField {
-  final int number; final int wire; final int varintValue; final Uint8List bytesValue; final int fixedValue; final Uint8List rawValue;
-  EventsPbField(this.number, this.wire, this.varintValue, this.bytesValue, this.fixedValue, this.rawValue);
-}
-
-class EventsPbReader {
-  final Uint8List _buf; int _pos = 0;
-  EventsPbReader(this._buf);
-  int _signed64(BigInt value) { final masked = value & ((BigInt.one << 64) - BigInt.one); return (masked >= (BigInt.one << 63) ? masked - (BigInt.one << 64) : masked).toInt(); }
-  bool done() => _pos >= _buf.length;
-  int varint() { var result = BigInt.zero; var shift = 0; while (true) { if (_pos >= _buf.length) throw StateError('truncated varint'); final b = _buf[_pos++]; result |= BigInt.from(b & 0x7f) << shift; if ((b & 0x80) == 0) return _signed64(result); shift += 7; if (shift >= 70) throw StateError('varint too long'); } }
-  Uint8List take(int n) { if (_pos + n > _buf.length) throw StateError('truncated field'); final v = Uint8List.fromList(_buf.sublist(_pos, _pos + n)); _pos += n; return v; }
-  int fixed32() { final b = take(4); return b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24); }
-  int fixed64() { final b = take(8); var v = BigInt.zero; for (var i = 0; i < 8; i++) { v |= BigInt.from(b[i]) << (8 * i); } return _signed64(v); }
-  EventsPbField? next() {
-    if (_pos >= _buf.length) return null;
-    final start = _pos;
-    final tag = varint(); final number = tag >> 3; final wire = tag & 7;
-    switch (wire) {
-      case 0: return EventsPbField(number, wire, varint(), Uint8List(0), 0, Uint8List.fromList(_buf.sublist(start, _pos)));
-      case 2: final n = varint(); return EventsPbField(number, wire, 0, take(n), 0, Uint8List.fromList(_buf.sublist(start, _pos)));
-      case 1: final b = take(8); var v = BigInt.zero; for (var i = 0; i < 8; i++) { v |= BigInt.from(b[i]) << (8 * i); } return EventsPbField(number, wire, 0, b, _signed64(v), Uint8List.fromList(_buf.sublist(start, _pos)));
-      case 5: final b = take(4); final v = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24); return EventsPbField(number, wire, 0, b, v, Uint8List.fromList(_buf.sublist(start, _pos)));
-      default: throw StateError('bad wire type');
-    }
-  }
-}
+typedef EventsPbWriter = _wire.GrpcDcPbWriter;
+typedef EventsPbField = _wire.GrpcDcPbField;
+typedef EventsPbReader = _wire.GrpcDcPbReader;
+double EventsPbBitsToFloat32(int bits) => _wire.GrpcDcPbBitsToFloat32(bits);
+double EventsPbBitsToFloat64(int bits) => _wire.GrpcDcPbBitsToFloat64(bits);
 
 enum Tag {
   TAG_UNSPECIFIED,
@@ -89,7 +50,7 @@ class TagValue implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = EventsPbWriter();
     tag = Tag.TAG_UNSPECIFIED;
     stringValue = '';
     intValue = 0;
@@ -100,39 +61,39 @@ class TagValue implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           tag = Tag.values[(pbField.varintValue).toSigned(32)] ;
           break;
-        case 2:
+        case 18:
           intValue = 0;
           doubleValue = 0;
           boolValue = false;
           enumValue = 0;
           stringValue = utf8.decode(pbField.bytesValue);
           break;
-        case 3:
+        case 24:
           stringValue = '';
           doubleValue = 0;
           boolValue = false;
           enumValue = 0;
           intValue = pbField.varintValue;
           break;
-        case 4:
+        case 33:
           stringValue = '';
           intValue = 0;
           boolValue = false;
           enumValue = 0;
           doubleValue = EventsPbBitsToFloat64(pbField.fixedValue);
           break;
-        case 5:
+        case 40:
           stringValue = '';
           intValue = 0;
           doubleValue = 0;
           enumValue = 0;
           boolValue = pbField.varintValue != 0;
           break;
-        case 6:
+        case 48:
           stringValue = '';
           intValue = 0;
           doubleValue = 0;
@@ -140,10 +101,11 @@ class TagValue implements Marshaler, Unmarshaler {
           enumValue = (pbField.varintValue).toSigned(32);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class PublishRequest implements Marshaler, Unmarshaler {
@@ -163,7 +125,7 @@ class PublishRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = EventsPbWriter();
     tags = [];
     payload = Uint8List(0);
     publisherId = '';
@@ -171,23 +133,24 @@ class PublishRequest implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           final item = TagValue();
           item.unmarshalDc(pbField.bytesValue);
           tags.add(item);
           break;
-        case 2:
+        case 18:
           payload = pbField.bytesValue;
           break;
-        case 3:
+        case 26:
           publisherId = utf8.decode(pbField.bytesValue);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class PublishReply implements Marshaler, Unmarshaler {
@@ -203,21 +166,22 @@ class PublishReply implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = EventsPbWriter();
     seq = 0;
     final pbR = EventsPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 8:
           seq = (pbField.varintValue).toUnsigned(64);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class SubscribeRequest implements Marshaler, Unmarshaler {
@@ -233,23 +197,24 @@ class SubscribeRequest implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = EventsPbWriter();
     filter = [];
     final pbR = EventsPbReader(Uint8List.fromList(data));
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           final item = TagValue();
           item.unmarshalDc(pbField.bytesValue);
           filter.add(item);
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }
 class Event implements Marshaler, Unmarshaler {
@@ -273,7 +238,7 @@ class Event implements Marshaler, Unmarshaler {
   }
   @override
   void unmarshalDc(List<int> data) {
-    unknownFields = Uint8List(0);
+    final pbUnknown = EventsPbWriter();
     tags = [];
     payload = Uint8List(0);
     seq = 0;
@@ -283,28 +248,29 @@ class Event implements Marshaler, Unmarshaler {
     while (true) {
       final pbField = pbR.next();
       if (pbField == null) break;
-      switch (pbField.number) {
-        case 1:
+      switch (pbField.number * 8 + pbField.wire) {
+        case 10:
           final item = TagValue();
           item.unmarshalDc(pbField.bytesValue);
           tags.add(item);
           break;
-        case 2:
+        case 18:
           payload = pbField.bytesValue;
           break;
-        case 3:
+        case 24:
           seq = (pbField.varintValue).toUnsigned(64);
           break;
-        case 4:
+        case 34:
           publisherId = utf8.decode(pbField.bytesValue);
           break;
-        case 5:
+        case 40:
           timestampUnixMs = pbField.varintValue;
           break;
         default:
-          unknownFields = Uint8List.fromList([...unknownFields, ...pbField.rawValue]);
+          pbUnknown.raw(pbField.rawValue);
           break;
       }
     }
+    unknownFields = pbUnknown.toBytes();
   }
 }

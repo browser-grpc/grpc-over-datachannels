@@ -137,7 +137,8 @@ pub const ClientStream = struct {
         switch (self.recvRaw()) {
             .message => |payload| {
                 defer self.endpoint.alloc.free(payload);
-                codec_mod.unmarshalForCodec(self.struct_codec, self.endpoint.alloc, payload, resp);
+                codec_mod.unmarshalForCodecChecked(self.struct_codec, self.endpoint.alloc, payload, resp) catch
+                    return .{ .status = Status.init(wire.codeInternal, "invalid response") };
                 return .message;
             },
             .end => return .end,
@@ -252,7 +253,7 @@ pub const Channel = struct {
             }
             if (timeout_ms) |ms| {
                 if (endpoint_mod.nowMs()) |now| {
-                    deadline_ms = now + @as(i64, @intCast(ms));
+                    deadline_ms = now +| (std.math.cast(i64, ms) orelse std.math.maxInt(i64));
                 }
                 timeout_text = Codec.encodeTimeout(alloc, ms);
                 merged.?.put("grpc-timeout", timeout_text.?) catch @panic("out of memory");

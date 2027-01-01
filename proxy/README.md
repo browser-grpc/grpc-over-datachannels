@@ -14,10 +14,10 @@ in the proxy; the DataChannel wire is uncompressed.
 | Mode | Backend | Status | Implementation | Notes |
 |---|---|---|---|---|
 | `http2-ingress` | HTTP/2 over TCP ingress -> grpc-dc server | shipped | proxy/grpc-dc-proxy.mjs --http2 [--tls-cert/--tls-key] (Node, stdlib only) | Stock grpc-java / grpc-go / grpc-node clients (h2c or TLS) call a grpc-dc server; compression terminated in the proxy |
-| `http2-ingress-rust` | HTTP/2 over TCP ingress -> grpc-dc server (Rust) | shipped | grpc_dc_proxy --dc-dial <multiaddr> --http2 <port> [--tls-cert/--tls-key] (Rust example, generated grpc_dc::http2, no external gRPC/HTTP2 deps) | Same as http2-ingress with the homegrown Rust proxy; h2c only, compression terminated in the proxy |
-| `dc-egress-rust` | grpc-dc client -> HTTP/2 over TCP backend (Rust) | shipped | grpc_dc_proxy --dc-listen <port> --http2-dial <host:port> [--http2-tls] (Rust example, generated grpc_dc::http2) | grpc-dc clients dial the proxy over WebRTC-Direct; it forwards every call to a stock HTTP/2 gRPC backend (h2c); compression terminated in the proxy |
-| `smoltcp-sidecar` | Userspace TCP leg (smoltcp) under the native wrapper | shipped | proxy/tcp-sidecar (Rust crate): two smoltcp stacks on a virtual Ethernet pair with Tokio streams and wire-level TcpStats (frame/byte counts, TCP retransmit detection by sequence tracking) | Selectable TCP leg when kernel sockets cannot report loss: dc-webrtc stays zero-dependency, smoltcp lives only in the sidecar crate; proven by crate tests (echo, UDP/TUN front ends, loss injection, gRPC-over-smoltcp vs grpc-go) in test-proxy |
-| `link-stats` | Unified LinkStats across SCTP, TCP, and HTTP/2 legs | shipped | grpc_dc::link_stats::LinkStats (Rust) with SctpStats/TcpStats/H2Stats legs; DcEndpoint.linkStats (JS) and DcEndpoint.LinkStats (Go) mirror the shape | One snapshot for packet-loss instrumentation on any wrapper path: SCTP counters from the DataChannel leg, TCP counters from the smoltcp sidecar (or kernel leg where available), HTTP/2 frame/stream counters in Rust, Go, and JS |
+| `http2-ingress-rust` | HTTP/2 over TCP ingress -> grpc-dc server (Rust) | shipped | grpc_dc_proxy --dc-dial <multiaddr> --http2 <port> [--tls-cert/--tls-key] (Rust example, generated grpc_dc::http2, no external gRPC/HTTP2 deps) | Use h2c or TLS with h2 ALPN. Compression terminates at the Rust proxy. |
+| `dc-egress-rust` | grpc-dc client -> HTTP/2 over TCP backend (Rust) | shipped | grpc_dc_proxy --dc-listen <port> --http2-dial <host:port> [--http2-tls] (Rust example, generated grpc_dc::http2) | WebRTC-Direct clients can call a stock HTTP/2 gRPC backend with h2c or TLS. Compression terminates at the Rust proxy. |
+| `smoltcp-sidecar` | Userspace TCP leg (smoltcp) under the native wrapper | shipped | proxy/tcp-sidecar provides bounded Tokio streams over virtual Ethernet, Ethernet in UDP or Linux TUN with IPv4 and optional IPv6 | The optional grpc-dc-h2 driver accepts --tcp-stack os (default) or smoltcp for generated stdio clients, servers and both WebRTC-Direct proxy directions. TLS is available with either stack. |
+| `link-stats` | Unified LinkStats across SCTP, TCP, and HTTP/2 legs | shipped | grpc_dc::link_stats::LinkStats (Rust) with SctpStats/TcpStats/H2Stats legs; DcEndpoint.linkStats (JS) and DcEndpoint.LinkStats (Go) mirror the shape | Use interval snapshots on the same connection. OS sockets omit TCP segment counters. Rust counts HTTP/2 wire frames and bytes, Go counts frames and Node reports logical adapter events. |
 
 ## Client surfaces
 
@@ -38,15 +38,37 @@ Proxy — HTTP/2 over TCP ingress in front of that server:
 
 - `--dc-dial` — WebRTC-Direct multiaddr of the server
   (no signaling server; the proxy is the direct dialer).
-- `--http2` — stock HTTP/2 gRPC clients call here:
-  plaintext h2c, or TLS with `--tls-cert/--tls-key`.
+- Stock HTTP/2 gRPC clients use the `--http2` port over h2c or TLS
+  with `--tls-cert/--tls-key`. For parallel tests, pass
+  `--host 127.0.0.1 --http2 0` to bind a free loopback port. Read it
+  from `ingress http2=<port>` on stdout. Library callers can set
+  `listenHttp2: true` and read the returned `http2Port`.
   Scope is exactly the official gRPC transport set
   (grpc-java and peers): HTTP/2 over TCP. No HTTP/3,
   no custom framed-TCP ingress.
 
+## Virtual networks and tracing
+
+See the [sidecar guide](tcp-sidecar/README.md) for virtual Ethernet,
+loss injection, bounded TCP streams, per-layer counters and the live
+trace check through WebRTC and both TCP paths to grpc-go.
+
+    make -f proxy/tcp-sidecar/tests.mk test-virtual-network
+
+Build the optional native adapter with
+`make -f proxy/tcp-sidecar/tests.mk grpc-dc-h2`. It runs generated
+stdio clients and servers and accepts the WebRTC-Direct proxy flags
+below. Pass `--tcp-stack smoltcp` and the [virtual link options](tcp-sidecar/README.md#run-the-adapter)
+to use TCP over Ethernet in UDP. The default is OS TCP.
+
+Both Rust entry points can emit sampled spans and measured link counters
+with [`--monitor`](tcp-sidecar/README.md#monitor-a-proxy-locally).
+
 ## Test
 
-    node --test proxy/proxy.test.mjs     # or: make test-proxy
+    npm ci --prefix js
+    mvn -f oracle/java/pom.xml package
+    GRPC_DC_REQUIRE_ORACLE=1 node --test proxy/*.test.mjs
 
 Starts the Echo agent on WebRTC-Direct and drives a stock
 HTTP/2 client through the proxy:
@@ -58,14 +80,14 @@ implementation (parity).
 
 The Rust runtime carries a generated, dependency-free
 HTTP/2 + HPACK stack (`grpc_dc::http2`); the example
-binary speaks it in both directions (h2c only):
+binary supports both directions with optional TLS.
 
     # direction 1: stock client -> grpc-dc server
-    cargo run --features webrtc,http2-tls --example grpc_dc_proxy -- --dc-dial <multiaddr> --http2 50051
+    cargo run --manifest-path rust/Cargo.toml --features webrtc,http2-tls --example grpc_dc_proxy -- --dc-dial <multiaddr> --http2 50051
     # direction 2: grpc-dc client -> stock backend
-    cargo run --features webrtc,http2-tls --example grpc_dc_proxy -- --dc-listen 4001 --http2-dial 127.0.0.1:50051
+    cargo run --manifest-path rust/Cargo.toml --features webrtc,http2-tls --example grpc_dc_proxy -- --dc-listen 4001 --http2-dial 127.0.0.1:50051
 
-    node --test proxy/rust_proxy.test.mjs   # also in make test-proxy
+    node --test proxy/rust_proxy.test.mjs
 
 Drives the Rust proxy in both directions against stock
 Node HTTP/2 peers and the grpc-java oracle (client and

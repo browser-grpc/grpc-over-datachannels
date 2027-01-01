@@ -11,6 +11,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "grpcdc/codec.hpp"
 #include "grpcdc/transport.hpp"
 
 namespace grpcdc {
@@ -48,6 +49,7 @@ class SidecarTransport : public Transport {
 
   void Send(const Bytes& data) override {
     if (closed_) throw EndOfStream();
+    if (data.size() > Codec::kMaxDataPayload + Codec::kHeaderLen) throw EndOfStream();
     uint32_t len = static_cast<uint32_t>(data.size());
     uint8_t header[4] = {static_cast<uint8_t>(len >> 24),
                          static_cast<uint8_t>(len >> 16),
@@ -63,6 +65,7 @@ class SidecarTransport : public Transport {
     uint32_t len = (static_cast<uint32_t>(header[0]) << 24) |
                    (static_cast<uint32_t>(header[1]) << 16) |
                    (static_cast<uint32_t>(header[2]) << 8) | header[3];
+    if (len > Codec::kMaxDataPayload + Codec::kHeaderLen) { Close(); throw EndOfStream(); }
     Bytes payload(len);
     if (len > 0) ReadAll(payload.data(), len);
     return payload;

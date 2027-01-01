@@ -166,7 +166,7 @@ public class Channel {
         public void recv(Unmarshaler resp) throws Exception {
             while (true) {
                 Endpoint.StreamEvent event;
-                if (deadlineNanos >= 0) {
+                if (deadlineNanos != -1L) {
                     long remaining = deadlineNanos - System.nanoTime();
                     try {
                         event = remaining <= 0 ? failDeadline() : input.get(remaining);
@@ -238,7 +238,7 @@ public class Channel {
                 merged.put(Codec.STRUCT_CODEC_HEADER, Codec.STRUCT_CODEC_V1);
             }
             if (timeout != null) {
-                deadlineNanos = System.nanoTime() + timeout.toNanos();
+                deadlineNanos = Codec.deadlineNanos(timeout);
                 merged.put("grpc-timeout", Codec.encodeTimeout(timeout));
             }
             if (Tracing.enabled()) {

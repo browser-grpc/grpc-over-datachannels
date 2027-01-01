@@ -1,3 +1,5 @@
+import { fillWasmRandom, sendWasmFrame } from "./worker-mailbox.mjs";
+
 // Worker host for the native C++ gRPC client (real grpcdc
 // runtime compiled to wasm32-wasi with wasi-sdk's
 // exception-enabled libc++). Same SharedArrayBuffer mailbox
@@ -63,10 +65,7 @@ function wasiStubs() {
       memView().setBigUint64(resultPtr, BigInt(Math.floor(ms * 1e6)), true);
       return ERRNO_SUCCESS;
     },
-    random_get(ptr, len) {
-      crypto.getRandomValues(mem().subarray(ptr, ptr + len));
-      return ERRNO_SUCCESS;
-    },
+    random_get: (ptr, len) => fillWasmRandom(mem(), ptr, len),
     sched_yield: () => ERRNO_SUCCESS,
     proc_exit(code) {
       throw { exitCode: code };
@@ -92,7 +91,7 @@ const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 const env = {
   js_sleep(ms) { Atomics.wait(sleepCell, 0, 0, ms); },
   js_dc_send(ptr, len) {
-    postMessage({ t: "send", bytes: mem().slice(ptr, ptr + len) });
+    sendWasmFrame(instance, ptr, len);
   },
   // Returns message length, -1 on timeout, -2 when closed.
   js_dc_recv(ptr, cap, timeoutMs) {
@@ -168,6 +167,6 @@ onmessage = async (event) => {
       }
       return;
     }
-    postMessage({ t: "error", message: String(err?.message ?? err) });
+    postMessage({ t: "error", message: String(err?.stack ?? err?.message ?? err) });
   }
 };

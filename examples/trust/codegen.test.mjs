@@ -13,6 +13,8 @@ try {
     for (const plugin of ["bin/protoc-gen-grpc-dc-"+lang,...(existsSync(web)?[web]:[])]) {
       const run=(name,...args)=>execFileSync("protoc",["-I","proto","-I","examples/trust",
         "--plugin=protoc-gen-grpc-dc-"+lang+"="+plugin,"--grpc-dc-"+lang+"_out="+dir,
+        ...(!args.length && ["js", "go", "rust"].includes(lang) ?
+          ["--grpc-dc-"+lang+"_opt=shared_pb="+(lang==="js" ? "runtime,pb_runtime_import=../../js/src/grpc-dc-protobuf.js" : "runtime")] : []),
         ...args,"examples/trust/"+name+".proto"],{stdio:"pipe",env:{...process.env,GRPC_DC_LANG:lang}});
       if(lang!=="js") assert.throws(()=>run("feed"),/zk_membership requires/);
       else {

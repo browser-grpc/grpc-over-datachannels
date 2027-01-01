@@ -13,6 +13,7 @@ Stack suites run via `make test-webrtc-go`, `make test-webrtc-js`, `make test-we
 - [`cross_test.go`](go/cross_test.go) — Generated suite/example
 - [`direct_test.go`](go/direct_test.go) — WebRTC-Direct example/test
 - [`dtls_test.go`](go/dtls_test.go) — Generated suite/example
+- [`vectors.go`](go/internal/sctptest/vectors.go) — Generated suite/example
 - [`ipv6_test.go`](go/ipv6_test.go) — Generated suite/example
 - [`linkstats_test.go`](go/linkstats_test.go) — Generated suite/example
 - [`live_stun_test.go`](go/live_stun_test.go) — Generated suite/example
@@ -26,6 +27,7 @@ Stack suites run via `make test-webrtc-go`, `make test-webrtc-js`, `make test-we
 - [`sctp_rwnd_test.go`](go/sctp_rwnd_test.go) — Generated suite/example
 - [`sctp_stats_test.go`](go/sctp_stats_test.go) — Generated suite/example
 - [`sctp_vectors_test.go`](go/sctp_vectors_test.go) — Generated suite/example
+- [`retry_gen_test.go`](go/sctpffi/retry_gen_test.go) — Generated suite/example
 - [`sctpffi_bench_test.go`](go/sctpffi/sctpffi_bench_test.go) — Generated suite/example
 - [`sctpffi_test.go`](go/sctpffi/sctpffi_test.go) — Generated suite/example
 - [`srflx_test.go`](go/srflx_test.go) — Generated suite/example
@@ -38,6 +40,7 @@ Stack suites run via `make test-webrtc-go`, `make test-webrtc-js`, `make test-we
 - [`chunking.test.js`](js/test/chunking.test.js) — Generated suite/example
 - [`cid.test.js`](js/test/cid.test.js) — Generated suite/example
 - [`consent.test.js`](js/test/consent.test.js) — Generated suite/example
+- [`coturn.js`](js/test/coturn.js) — Generated suite/example
 - [`dc.test.js`](js/test/dc.test.js) — Generated suite/example
 - [`direct.test.js`](js/test/direct.test.js) — WebRTC-Direct example/test
 - [`direct_coturn.test.js`](js/test/direct_coturn.test.js) — WebRTC-Direct example/test
@@ -71,7 +74,7 @@ Stack suites run via `make test-webrtc-go`, `make test-webrtc-js`, `make test-we
 - [`consent.rs`](rust/tests/consent.rs) — Generated suite/example
 - [`crypto_openssl.rs`](rust/tests/crypto_openssl.rs) — Generated suite/example
 - [`datachannel.rs`](rust/tests/datachannel.rs) — Generated suite/example
-- [`dtls_core.rs`](rust/tests/dtls_core.rs) — Generated suite/example
+- [`dtls_core.rs`](rust/tests/dtls_core.rs) — DTLS application records over UDP and in-memory transports
 - [`dtls_handshake.rs`](rust/tests/dtls_handshake.rs) — Generated suite/example
 - [`dtls_openssl.rs`](rust/tests/dtls_openssl.rs) — Generated suite/example
 - [`dtls_resumption.rs`](rust/tests/dtls_resumption.rs) — Generated suite/example
@@ -95,6 +98,8 @@ Stack suites run via `make test-webrtc-go`, `make test-webrtc-js`, `make test-we
 - [`serial_signaling.rs`](rust/tests/serial_signaling.rs) — Generated suite/example
 - [`srflx.rs`](rust/tests/srflx.rs) — Generated suite/example
 - [`streamreset.rs`](rust/tests/streamreset.rs) — Generated suite/example
+- [`dtls_io.rs`](rust/tests/support/dtls_io.rs) — Shared in-memory DTLS datagram transport for tests
+- [`mux_pairs.rs`](rust/tests/support/mux_pairs.rs) — Shared concurrent peer isolation checks over UDP and TURN
 - [`trickle.rs`](rust/tests/trickle.rs) — Generated suite/example
 - [`turn.rs`](rust/tests/turn.rs) — Generated suite/example
 - [`turn_fixture.rs`](rust/tests/turn_fixture.rs) — Generated suite/example
@@ -108,6 +113,6 @@ Stack suites run via `make test-webrtc-go`, `make test-webrtc-js`, `make test-we
 
 ## Shared matrix coverage
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox

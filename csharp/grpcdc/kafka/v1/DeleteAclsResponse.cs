@@ -14,34 +14,21 @@ public sealed class DeleteAclsResponse : IMarshaler, IUnmarshaler {
     }
     public byte[] MarshalDc() {
         var w = new KafkaPb.Writer();
-        if (ErrorCodes != null && ErrorCodes.Count > 0) {
-            var payload = new KafkaPb.Writer();
-            foreach (var x in ErrorCodes) payload.Varint(x);
-            w.BytesField(1, payload.ToBytes());
-        }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        w.Packed(1, ErrorCodes, (pbOut, pbX) => pbOut.Varint(pbX));
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         ErrorCodes = new System.Collections.Generic.List<int>();
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
-                    if (field.Wire == 2) {
-                        var sub = new KafkaPb.Reader(field.BytesValue);
-                        while (!sub.Done) {
-                            ErrorCodes.Add((int) sub.Varint());
-                        }
-                    } else {
-                        ErrorCodes.Add((int) field.VarintValue);
-                    }
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: case (1 << 3) | 2: {
+                    field.Numbers(0, pbValue => ErrorCodes.Add((int) pbValue));
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

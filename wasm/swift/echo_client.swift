@@ -138,7 +138,7 @@ private final class EchoRun {
                             GrpcDcWasmBridge.shared.serverStreamCancelAfter(
                                 "/echo.Echo/ServerStream", self.req("tick", 5).MarshalDc(), 1,
                                 { _ in self.cancelSeen += 1 }, { _ in
-                                    var slow = self.req("slow", 0)
+                                    let slow = self.req("slow", 0)
                                     slow.delayMs = 600
                                     GrpcDcWasmBridge.shared.unaryWithOptions(
                                         "/echo.Echo/Unary", slow.MarshalDc(),

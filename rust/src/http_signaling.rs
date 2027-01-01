@@ -23,15 +23,16 @@ use dc_webrtc::endpoint::EndpointEvent;
 use dc_webrtc::mux::PeerMux;
 use dc_webrtc::peer::{Peer, PeerConfig, RestartHandle};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use dc_webrtc::http_signal::{
+    error_body, json_escape, json_string_field, read_request, write_response, Action,
+};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const SIGNAL_PATH: &str = "/grpc-dc/signal";
-const MAX_SIGNAL_BODY: usize = 1 << 20;
+pub use dc_webrtc::http_signal::SIGNAL_PATH;
 
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -61,87 +62,6 @@ fn clone_services(services: &[ServiceDef]) -> Vec<ServiceDef> {
                 .collect(),
         })
         .collect()
-}
-
-fn json_escape(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\r' => out.push_str("\\r"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// Extract one string field from a flat JSON object. Returns
-/// None on any malformed input (fail closed).
-fn json_string_field(body: &str, field: &str) -> Option<String> {
-    let needle = format!("\"{field}\"");
-    let after_key = &body[body.find(&needle)? + needle.len()..];
-    let after_colon = after_key.trim_start().strip_prefix(':')?.trim_start();
-    let mut chars = after_colon.chars();
-    if chars.next()? != '"' {
-        return None;
-    }
-    let mut out = String::new();
-    let mut rest = chars.as_str();
-    loop {
-        let mut it = rest.chars();
-        match it.next()? {
-            '"' => return Some(out),
-            '\\' => {
-                let esc = it.next()?;
-                rest = it.as_str();
-                match esc {
-                    '"' => out.push('"'),
-                    '\\' => out.push('\\'),
-                    '/' => out.push('/'),
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    'b' => out.push('\u{0008}'),
-                    'f' => out.push('\u{000C}'),
-                    'u' => {
-                        let hex = rest.get(..4)?;
-                        out.push(char::from_u32(u32::from_str_radix(hex, 16).ok()?)?);
-                        rest = &rest[4..];
-                        continue;
-                    }
-                    _ => return None,
-                }
-            }
-            c => {
-                out.push(c);
-                rest = it.as_str();
-            }
-        }
-    }
-}
-
-fn write_response(stream: &mut TcpStream, status: u16, body: &str) -> std::io::Result<()> {
-    let reason = match status {
-        200 => "OK",
-        400 => "Bad Request",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        _ => "Internal Server Error",
-    };
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(body.as_bytes())
-}
-
-fn error_body(message: &str) -> String {
-    format!("{{\"error\":\"{}\"}}", json_escape(message))
 }
 
 fn serve_peer(
@@ -209,78 +129,9 @@ fn handle_connection<F>(
 ) where
     F: Fn() -> PeerConfig,
 {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let mut buf: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let header_end = loop {
-        if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
-            break pos + 4;
-        }
-        if buf.len() > MAX_SIGNAL_BODY {
-            let _ = write_response(&mut stream, 400, &error_body("headers too large"));
-            return;
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) => return,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(_) => return,
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let mut lines = head.lines();
-    let request_line = lines.next().unwrap_or("");
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let request_path = parts.next().unwrap_or("");
-    let candidate_path = format!("{path}/candidate");
-    let restart_path = format!("{path}/restart");
-    let is_signal = request_path == path;
-    let is_candidate = request_path == candidate_path;
-    let is_restart = request_path == restart_path;
-    if !is_signal && !is_candidate && !is_restart {
-        let _ = write_response(&mut stream, 404, &error_body("not found"));
-        return;
-    }
-    if method != "POST" {
-        let _ = write_response(&mut stream, 405, &error_body("method not allowed"));
-        return;
-    }
-    let content_length = lines
-        .filter_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                value.trim().parse::<usize>().ok()
-            } else {
-                None
-            }
-        })
-        .next()
-        .unwrap_or(0);
-    if content_length > MAX_SIGNAL_BODY {
-        let _ = write_response(&mut stream, 400, &error_body("signaling body too large"));
-        return;
-    }
-    let mut body = buf.split_off(header_end);
-    while body.len() < content_length {
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => body.extend_from_slice(&chunk[..n]),
-            Err(_) => return,
-        }
-    }
-    body.truncate(content_length);
-    let body_text = match String::from_utf8(body) {
-        Ok(t) => t,
-        Err(_) => {
-            let _ = write_response(
-                &mut stream,
-                400,
-                &error_body("expected {\"type\":\"offer\",\"sdp\":...}"),
-            );
-            return;
-        }
-    };
-    if is_candidate || is_restart {
+    let Some((action, body_text)) = read_request(&mut stream, path) else { return; };
+    let is_candidate = action == Action::Candidate;
+    if is_candidate || action == Action::Restart {
         let session_id = json_string_field(&body_text, "session").unwrap_or_default();
         let session = sessions.lock().unwrap().get(&session_id).cloned();
         let session = match session {
@@ -383,10 +234,6 @@ fn handle_connection<F>(
     let services = clone_services(services);
     let registry = sessions.clone();
     std::thread::spawn(move || serve_peer(peer, services, session, trickle_rx, registry, session_id));
-}
-
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 /// Start the standalone signaling HTTP listener on `addr`

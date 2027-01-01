@@ -21,34 +21,32 @@ public sealed class PublishRequest : IMarshaler, IUnmarshaler {
         if (Tags != null) foreach (var x in Tags) w.BytesField(1, x.MarshalDc());
         if (Payload != null && Payload.Length > 0) w.BytesField(2, Payload);
         w.StringField(3, PublisherId);
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Tags = new System.Collections.Generic.List<TagValue>();
         Payload = new byte[0];
         PublisherId = "";
-        var r = new EventsPb.Reader(data);
-        EventsPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = EventsPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     var item = new TagValue();
                     item.UnmarshalDc(field.BytesValue);
                     Tags.Add(item);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     Payload = field.BytesValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     PublisherId = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                default: UnknownFields = EventsPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

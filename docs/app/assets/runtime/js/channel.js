@@ -6,7 +6,7 @@
 import {
   FrameType,
   StatusError,
-  StatusName,
+  traceStatusName,
   encodeFrame,
   encodeTimeout,
   formatTraceparent,
@@ -20,7 +20,8 @@ import {
   traceEnd,
   traceStart,
 } from "./codec.js";
-import { Endpoint } from "./endpoint.js";
+import { alarm, pullSource, responsesIterable, withinBudget } from "./flow.js";
+import { Endpoint, channelCall } from "./endpoint.js";
 import {
   STRUCT_CODEC_HEADER,
   STRUCT_CODEC_V1,
@@ -28,22 +29,22 @@ import {
   unmarshalForCodec,
 } from "./structdc.js";
 
-// Async generators serialize concurrent next() calls. Cancel before
-// queuing return() so a pending read on a quiet stream can finish.
-function responsesIterable(inner, cancel) {
-  return {
-    [Symbol.asyncIterator]() { return this; },
-    next() { return inner.next(); },
-    return(value) {
-      cancel();
-      return inner.return(value);
-    },
-  };
+function expired() {
+  return new StatusError(StatusCode.DEADLINE_EXCEEDED,"deadline exceeded");
+}
+
+function remaining(deadline) {
+  if (deadline === null) return undefined;
+  const left = deadline - performance.now();
+  if (left <= 0) throw expired();
+  return Math.ceil(left);
 }
 
 function checkSignal(signal) {
   if (signal?.aborted) throw new StatusError(StatusCode.CANCELLED, "call cancelled");
 }
+
+const shareEndpoint = Symbol("shareEndpoint");
 
 export class Channel {
   #endpoint;
@@ -89,7 +90,7 @@ export class Channel {
   registerAnonymousMethod(path) { registerAnonymousMethod(path); }
 
   withTraceContext(traceContext) {
-    const ch = new Channel(this.#endpoint);
+    const ch = new Channel(this.#endpoint, { [shareEndpoint]: true });
     ch.#traceContext = traceContext ?? null;
     ch.#metadataProvider = this.#metadataProvider;
     ch.#structCodec = this.#structCodec;
@@ -103,7 +104,7 @@ export class Channel {
   // still wins. Used by rendezvousChannel to attach the
   // authorization bearer token per call.
   withMetadata(provider) {
-    const ch = new Channel(this.#endpoint);
+    const ch = new Channel(this.#endpoint, { [shareEndpoint]: true });
     ch.#traceContext = this.#traceContext;
     ch.#metadataProvider = provider ?? null;
     ch.#structCodec = this.#structCodec;
@@ -113,34 +114,39 @@ export class Channel {
 
   /** Accepts an Endpoint or a raw RTCDataChannel-like object. */
   constructor(dcOrEndpoint, options) {
-    this.#endpoint =
-      dcOrEndpoint instanceof Endpoint ? dcOrEndpoint : new Endpoint(dcOrEndpoint, options);
+    this.#endpoint = options?.[shareEndpoint] ? dcOrEndpoint
+      : options?.backend ? options.backend.client(dcOrEndpoint)
+      : dcOrEndpoint instanceof Endpoint ? dcOrEndpoint : new Endpoint(dcOrEndpoint, options);
   }
 
   get endpoint() {
     return this.#endpoint;
   }
 
-  async #open(path, metadata, timeout, signal = null) {
+  async #prepare(path, metadata, timeout, signal) {
     checkSignal(signal);
-    if (this.#metadataProvider !== null) {
-      const provided =
-        typeof this.#metadataProvider === "function"
-          ? await this.#metadataProvider()
-          : this.#metadataProvider;
-      if (provided) metadata = { ...provided, ...metadata };
-    }
-    for (const interceptor of this.#interceptors) {
-      const extra = await interceptor({ path, metadata });
-      if (extra && typeof extra === "object") metadata = extra;
+    if (timeout != null && !Number.isFinite(timeout)) throw StatusError.invalidArgument("invalid timeout");
+    if (timeout != null && timeout <= 0) throw expired();
+    const deadline = timeout == null ? null : performance.now() + timeout;
+    if (this.#metadataProvider !== null || this.#interceptors.length) {
+      try {
+        metadata = await withinBudget({timeoutMs:remaining(deadline),timeout:expired,signals:[signal]},
+          async ({signal,step}) => {
+            if (this.#metadataProvider !== null) {
+              const provided = typeof this.#metadataProvider === "function"
+                ? await step(() => this.#metadataProvider()) : this.#metadataProvider;
+              if (provided) metadata = {...provided,...metadata};
+            }
+            for (const interceptor of this.#interceptors) {
+              const extra = await step(() => interceptor({path,metadata,signal}));
+              if (extra && typeof extra === "object") metadata = extra;
+            }
+            return metadata;
+          });
+      } catch (error) { checkSignal(signal); throw error; }
     }
     checkSignal(signal);
-    let deadline = null;
-    if (timeout !== undefined && timeout !== null) {
-      if (timeout <= 0) throw new StatusError(StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
-      deadline = Date.now() + timeout;
-      metadata = { ...metadata, "grpc-timeout": encodeTimeout(timeout) };
-    }
+    if (deadline !== null) metadata = {...metadata,"grpc-timeout":encodeTimeout(remaining(deadline))};
     if (this.#structCodec) {
       metadata = { ...metadata, [STRUCT_CODEC_HEADER]: STRUCT_CODEC_V1 };
     }
@@ -158,22 +164,57 @@ export class Channel {
         };
       }
     }
-    const [id, input] = this.#endpoint.openStream();
-    if (traceCtx !== null) this.#traces.set(id, { ctx: traceCtx, path });
-    if (signal) {
-      const onAbort = () => this.cancel(id);
-      signal.addEventListener("abort", onAbort, { once: true });
-      input.onEnd(() => signal.removeEventListener("abort", onAbort));
-      if (signal.aborted) onAbort();
-    }
+    return {metadata, deadline, traceCtx};
+  }
+
+  async #invoke(path, input, ReqType, RespType, manyIn, manyOut, options) {
+    const {metadata, deadline, traceCtx} = await this.#prepare(path,options.metadata,options.timeout,options.signal);
+    const onEnd = status => { if (traceCtx) traceEnd("client",path,traceCtx,status); };
     try {
-      await this.#endpoint.sendFrame(headersFrame(id, path, metadata), input);
-    } catch (e) {
-      this.#endTrace(id, "UNAVAILABLE");
-      this.#endpoint.closeStream(id);
-      throw e;
+      checkSignal(options.signal);
+      return await this.#endpoint.invoke(path,input,{
+        ...options, metadata, manyIn, manyOut, timeout:remaining(deadline),
+        encode: value => marshalForCodec(this.#structCodec,ReqType,value),
+        decode: bytes => unmarshalForCodec(this.#structCodec,RespType,bytes),
+        onEnd,
+      });
+    } catch (error) {
+      onEnd(traceStatusName(error.code) ?? "INTERNAL");
+      throw error;
     }
-    return [id, input, deadline];
+  }
+
+  async #open(path, fields, timeout, signal = null) {
+    const {metadata, deadline, traceCtx} = await this.#prepare(path,fields,timeout,signal);
+    let id, input;
+    try {
+      checkSignal(signal);
+      remaining(deadline);
+      [id,input] = this.#endpoint.openStream();
+      input[channelCall] = true;
+      if (traceCtx) this.#traces.set(id,{ctx:traceCtx,path});
+      if (signal || traceCtx || deadline !== null) {
+        const onAbort = () => this.cancel(id);
+        signal?.addEventListener("abort",onAbort,{once:true});
+        const disarm = deadline === null ? null : alarm(deadline,() => this.#endpoint.cancelStream(id,expired()));
+        input.onEnd(error => {
+          disarm?.();
+          signal?.removeEventListener("abort",onAbort);
+          const status = error ?? input.status;
+          if (status) this.#endTrace(id,traceStatusName(status.code) ?? "UNKNOWN");
+        });
+        if (signal?.aborted) onAbort();
+      }
+      await this.#endpoint.sendFrame(headersFrame(id,path,metadata),input);
+      return [id,input,deadline];
+    } catch (error) {
+      const status = traceStatusName(error.code) ?? "UNAVAILABLE";
+      if (input) {
+        this.#endTrace(id,status);
+        this.#endpoint.closeStream(id);
+      } else if (traceCtx) traceEnd("client",path,traceCtx,status);
+      throw error;
+    }
   }
 
   #endTrace(id, status) {
@@ -181,43 +222,6 @@ export class Channel {
     if (entry) {
       this.#traces.delete(id);
       traceEnd("client", entry.path, entry.ctx, status);
-    }
-  }
-
-  // Next event from input's iterator, enforcing the call deadline:
-  // on expiry the stream is aborted (RST) and DEADLINE_EXCEEDED
-  // (code 4) is thrown.
-  async #next(id, iterator, deadline) {
-    if (deadline === null) return iterator.next();
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      this.#endTrace(id, "DEADLINE_EXCEEDED");
-      await this.cancel(id).catch(() => {});
-      throw new StatusError(4, "deadline exceeded");
-    }
-    let timer;
-    try {
-      return await Promise.race([
-        iterator.next(),
-        new Promise((_, reject) => {
-          // Hosts clamp larger delays to a few milliseconds. Re-arm
-          // against the same absolute deadline without starting a second read.
-          const check = () => {
-            const left = deadline - Date.now();
-            if (left <= 0) reject(new StatusError(4, "deadline exceeded"));
-            else timer = setTimeout(check, Math.min(left, 0x7fffffff));
-          };
-          check();
-        }),
-      ]);
-    } catch (e) {
-      if (e instanceof StatusError && e.code === 4) {
-        this.#endTrace(id, "DEADLINE_EXCEEDED");
-        await this.cancel(id).catch(() => {});
-      }
-      throw e;
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -233,36 +237,14 @@ export class Channel {
   // the peer sent none). Trailers also ride the terminal
   // StatusError as .trailers, success or failure.
   async #collectOne(id, input, RespType, deadline = null, hooks = {}) {
-    const iterator = input[Symbol.asyncIterator]();
-    try {
-      let response = null;
-      for (;;) {
-        const step = await this.#next(id, iterator, deadline);
-        if (step.done) break;
-        const event = step.value;
-        if (event.kind === "headers") {
-          hooks.onHeaders?.(event.headers?.metadata ?? {});
-        } else if (event.kind === "data") {
-          if (response !== null) {
-            throw StatusError.internal("unary call received more than one response");
-          }
-          response = unmarshalForCodec(this.#structCodec, RespType, event.payload);
-        } else if (event.kind === "trailers") {
-          hooks.onTrailers?.(event.trailers ?? {});
-          this.#endTrace(id, StatusName[event.status.code] ?? `CODE_${event.status.code}`);
-          if (event.status.code !== 0) throw event.status;
-          if (response === null) throw StatusError.internal("call closed with no response");
-          return response;
-        } else if (event.kind === "rst") {
-          this.#endTrace(id, StatusName[event.status.code] ?? `CODE_${event.status.code}`);
-          throw event.status;
-        }
-      }
-      throw StatusError.unavailable("data channel closed");
-    } finally {
-      this.#endTrace(id, "UNAVAILABLE");
-      this.#endpoint.closeStream(id);
+    let response, received = false;
+    for await (const value of this.#responses(id,input,RespType,deadline,hooks)) {
+      if (received) throw StatusError.internal("unary call received more than one response");
+      response = value;
+      received = true;
     }
+    if (!received) throw StatusError.internal("call closed with no response");
+    return response;
   }
 
   async *#responses(id, input, RespType, deadline = null, hooks = {}) {
@@ -270,7 +252,11 @@ export class Channel {
     let completed = false;
     try {
       for (;;) {
-        const step = await this.#next(id, iterator, deadline);
+        // The timer covers sends and idle readers too. A synchronous
+        // handler may keep the host from running its timer on time.
+        remaining(deadline);
+        const step = await iterator.next();
+        remaining(deadline);
         if (step.done) break;
         const event = step.value;
         if (event.kind === "headers") {
@@ -280,21 +266,23 @@ export class Channel {
         } else if (event.kind === "trailers") {
           completed = true;
           hooks.onTrailers?.(event.trailers ?? {});
-          this.#endTrace(id, StatusName[event.status.code] ?? `CODE_${event.status.code}`);
+          this.#endTrace(id, traceStatusName(event.status.code) ?? `CODE_${event.status.code}`);
           if (event.status.code !== 0) throw event.status;
           return;
         } else if (event.kind === "rst") {
           completed = true;
-          this.#endTrace(id, StatusName[event.status.code] ?? `CODE_${event.status.code}`);
+          this.#endTrace(id, traceStatusName(event.status.code) ?? `CODE_${event.status.code}`);
           throw event.status;
         }
       }
       throw StatusError.unavailable("data channel closed");
     } catch (err) {
-      this.#endTrace(id, StatusName[err.code] ?? "UNAVAILABLE");
+      this.#endTrace(id, traceStatusName(err.code) ?? "UNAVAILABLE");
+      if (err.code === StatusCode.DEADLINE_EXCEEDED) this.#endpoint.cancelStream(id,err);
       throw err;
     } finally {
       this.#endTrace(id, completed ? "UNAVAILABLE" : "CANCELLED");
+      input.discard();
       if (completed) this.#endpoint.closeStream(id);
       else this.#endpoint.cancelStream(id);
     }
@@ -303,21 +291,13 @@ export class Channel {
   async #pump(id, input, requests, ReqType) {
     if (input.ended) return;
     try {
-      const iterator = requests[Symbol.asyncIterator]?.() ?? requests[Symbol.iterator]();
-      let finished = false;
-      input.onEnd(() => {
-        if (!finished) Promise.resolve().then(() => iterator.return?.()).catch(() => {});
-      });
-      while (!input.ended) {
-        const step = await iterator.next();
+      const source = pullSource(requests);
+      input.onEnd(source.stop);
+      for await (const request of source) {
         if (input.ended) return;
-        if (step.done) {
-          finished = true;
-          await this.#endpoint.sendFrame(encodeFrame(FrameType.HALF_CLOSE, id), input);
-          return;
-        }
-        await this.#sendMessage(id, input, ReqType, await step.value);
+        await this.#sendMessage(id,input,ReqType,request);
       }
+      if (!input.ended) await this.#endpoint.sendFrame(encodeFrame(FrameType.HALF_CLOSE,id),input);
     } catch (e) {
       const status = e instanceof StatusError ? e : StatusError.internal(e?.message ?? String(e));
       this.#endpoint.cancelStream(id, status);
@@ -335,39 +315,37 @@ export class Channel {
     }
   }
 
-  /** Unary: one request, one response. */
-  async unary(path, request, ReqType, RespType, { metadata = {}, timeout, onHeaders, onTrailers, signal } = {}) {
-    const [id, input, deadline] = await this.#open(path, metadata, timeout, signal);
-    await this.#sendSingle(id, input, ReqType, request);
-    return this.#collectOne(id, input, RespType, deadline, { onHeaders, onTrailers });
+  async #call(path, input, ReqType, RespType, manyIn, manyOut, options = {}) {
+    const {metadata = {}, timeout, signal} = options;
+    if (this.#endpoint.invoke)
+      return this.#invoke(path,input,ReqType,RespType,manyIn,manyOut,{...options,metadata});
+    const [id,reader,deadline] = await this.#open(path,metadata,timeout,signal);
+    if (manyIn) void this.#pump(id,reader,input,ReqType);
+    else await this.#sendSingle(id,reader,ReqType,input);
+    if (!manyOut) return this.#collectOne(id,reader,RespType,deadline,options);
+    return responsesIterable(this.#responses(id,reader,RespType,deadline,options),() => {
+      reader.discard();
+      this.cancel(id);
+    });
   }
 
-  /** Server-streaming: one request, async iterable of responses. */
-  serverStream(path, request, ReqType, RespType, { metadata = {}, timeout, onHeaders, onTrailers, signal } = {}) {
-    return (async () => {
-      const [id, input, deadline] = await this.#open(path, metadata, timeout, signal);
-      await this.#sendSingle(id, input, ReqType, request);
-      return responsesIterable(this.#responses(id, input, RespType, deadline, { onHeaders, onTrailers }), () => this.cancel(id));
-    })();
+
+  unary(path, request, ReqType, RespType, options) {
+    return this.#call(path,request,ReqType,RespType,false,false,options);
   }
 
-  /** Client-streaming: async iterable of requests, one response. */
-  async clientStream(path, requests, ReqType, RespType, { metadata = {}, timeout, onHeaders, onTrailers, signal } = {}) {
-    const [id, input, deadline] = await this.#open(path, metadata, timeout, signal);
-    void this.#pump(id, input, requests, ReqType);
-    return this.#collectOne(id, input, RespType, deadline, { onHeaders, onTrailers });
+  clientStream(path, requests, ReqType, RespType, options) {
+    return this.#call(path,requests,ReqType,RespType,true,false,options);
   }
 
-  /** Bidirectional: async iterable of requests and of responses. */
-  bidi(path, requests, ReqType, RespType, { metadata = {}, timeout, onHeaders, onTrailers, signal } = {}) {
-    return (async () => {
-      const [id, input, deadline] = await this.#open(path, metadata, timeout, signal);
-      void this.#pump(id, input, requests, ReqType);
-      return responsesIterable(this.#responses(id, input, RespType, deadline, { onHeaders, onTrailers }), () => this.cancel(id));
-    })();
+  serverStream(path, request, ReqType, RespType, options) {
+    return this.#call(path,request,ReqType,RespType,false,true,options);
   }
 
-  /** Abort a call: sends RST CANCELLED. */
+  bidi(path, requests, ReqType, RespType, options) {
+    return this.#call(path,requests,ReqType,RespType,true,true,options);
+  }
+
   /** Abort a call: RST CANCELLED to the peer, CANCELLED locally. */
   async cancel(streamId) {
     this.#endTrace(streamId, "CANCELLED");

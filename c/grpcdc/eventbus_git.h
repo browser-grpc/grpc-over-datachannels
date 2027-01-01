@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "events_messages.h"
 #include "grpcdc/eventbus.h"
@@ -74,10 +75,19 @@ static inline char *grpcdc_eventbus_git(const char *repo, const char *args,
       int fd = mkstemp(in_path);
       if (fd < 0) return NULL;
       f = fdopen(fd, "wb");
+      if (!f) {
+        close(fd);
+        remove(in_path);
+        return NULL;
+      }
     }
-    if (!f) return NULL;
-    if (input_len) fwrite(input, 1, input_len, f);
-    fclose(f);
+    {
+      size_t written = fwrite(input, 1, input_len, f);
+      if (fclose(f) != 0 || written != input_len) {
+        remove(in_path);
+        return NULL;
+      }
+    }
   }
   grpcdc_eventbus_git_quote(repo, quoted, sizeof(quoted));
   snprintf(cmd, sizeof(cmd), "%sgit -C %s %s%s%s", env_prefix ? env_prefix : "",
@@ -134,8 +144,8 @@ static inline char *grpcdc_eventbus_git_text(const char *repo,
 
 /* Create the log repo if needed (a plain `git init`). */
 static inline int grpcdc_eventbus_git_init_repo(const char *repo) {
-  char *head = grpcdc_eventbus_git_text(repo, "rev-parse --git-dir", NULL, 0,
-                                        NULL);
+  char *head = grpcdc_eventbus_git_text(repo, "rev-parse --git-dir 2>/dev/null",
+                                        NULL, 0, NULL);
   char quoted[4096];
   char cmd[8192];
   if (head) {
@@ -150,7 +160,7 @@ static inline int grpcdc_eventbus_git_init_repo(const char *repo) {
 static inline char *grpcdc_eventbus_git_branch_head(const char *repo,
                                                     const char *branch) {
   char args[1024];
-  snprintf(args, sizeof(args), "rev-parse --verify refs/heads/%s", branch);
+  snprintf(args, sizeof(args), "rev-parse --verify --quiet refs/heads/%s", branch);
   return grpcdc_eventbus_git_text(repo, args, NULL, 0, NULL);
 }
 

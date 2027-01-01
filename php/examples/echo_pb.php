@@ -8,155 +8,11 @@ require_once __DIR__ . "/../grpcdc.php";
 
 const STRUCTDC_DESCRIPTOR = "CsEJCgplY2hvLnByb3RvEgRlY2hvIlgKC0VjaG9SZXF1ZXN0EhgKB21lc3NhZ2UYASABKAlSB21lc3NhZ2USFAoFY291bnQYAiABKAVSBWNvdW50EhkKCGRlbGF5X21zGAMgASgFUgdkZWxheU1zIj4KDEVjaG9SZXNwb25zZRIYCgdtZXNzYWdlGAEgASgJUgdtZXNzYWdlEhQKBWluZGV4GAIgASgFUgVpbmRleDLbAQoERWNobxIuCgVVbmFyeRIRLmVjaG8uRWNob1JlcXVlc3QaEi5lY2hvLkVjaG9SZXNwb25zZRI3CgxTZXJ2ZXJTdHJlYW0SES5lY2hvLkVjaG9SZXF1ZXN0GhIuZWNoby5FY2hvUmVzcG9uc2UwARI3CgxDbGllbnRTdHJlYW0SES5lY2hvLkVjaG9SZXF1ZXN0GhIuZWNoby5FY2hvUmVzcG9uc2UoARIxCgRCaWRpEhEuZWNoby5FY2hvUmVxdWVzdBoSLmVjaG8uRWNob1Jlc3BvbnNlKAEwAUqsBgoGEgQAABUBCggKAQwSAwAAEgoICgECEgMCAA0KCgoCBAASBAQACAEKCgoDBAABEgMECBMKCwoEBAACABIDBQIVCgwKBQQAAgAFEgMFAggKDAoFBAACAAESAwUJEAoMCgUEAAIAAxIDBRMUCj8KBAQAAgESAwYCEiIyIHNlcnZlci1zdHJlYW1pbmc6IG51bWJlciBvZiByZXNwb25zZXMgdG8gcHJvZHVjZQoKDAoFBAACAQUSAwYCBwoMCgUEAAIBARIDBggNCgwKBQQAAgEDEgMGEBEKOQoEBAACAhIDBwIVIiwgaWdub3JlZCBieSB0aGUgcmVmZXJlbmNlIHNlcnZlcnM7IHJlc2VydmVkCgoMCgUEAAICBRIDBwIHCgwKBQQAAgIBEgMHCBAKDAoFBAACAgMSAwcTFAoKCgIEARIECgANAQoKCgMEAQESAwoIFAoLCgQEAQIAEgMLAhUKDAoFBAECAAUSAwsCCAoMCgUEAQIAARIDCwkQCgwKBQQBAgADEgMLExQKCwoEBAECARIDDAISCgwKBQQBAgEFEgMMAgcKDAoFBAECAQESAwwIDQoMCgUEAQIBAxIDDBARCkkKAgYAEgQQABUBGj0gRXhlcmNpc2VzIGFsbCBmb3VyIGdSUEMgbWV0aG9kIHNoYXBlcyBvdmVyIG9uZSBEYXRhQ2hhbm5lbC4KCgoKAwYAARIDEAgMCgsKBAYAAgASAxECMAoMCgUGAAIAARIDEQYLCgwKBQYAAgACEgMRDBcKDAoFBgACAAMSAxEiLgoLCgQGAAIBEgMSAj4KDAoFBgACAQESAxIGEgoMCgUGAAIBAhIDEhMeCgwKBQYAAgEGEgMSKS8KDAoFBgACAQMSAxIwPAoLCgQGAAICEgMTAj4KDAoFBgACAgESAxMGEgoMCgUGAAICBRIDExMZCgwKBQYAAgICEgMTGiUKDAoFBgACAgMSAxMwPAoLCgQGAAIDEgMUAj0KDAoFBgACAwESAxQGCgoMCgUGAAIDBRIDFAsRCgwKBQYAAgMCEgMUEh0KDAoFBgACAwYSAxQoLgoMCgUGAAIDAxIDFC87YgZwcm90bzM=";
 
-function pbFieldEquals(mixed $a, mixed $b): bool
-{
-    if ($a === $b) return true;
-    if (is_object($a)) return is_object($b) && $a->equals($b);
-    if (!is_array($a) || !is_array($b) || count($a) !== count($b)) return false;
-    foreach ($a as $key => $value) {
-        if (!array_key_exists($key, $b) || !pbFieldEquals($value, $b[$key])) return false;
-    }
-    return true;
-}
-
-function pbVarintBytes(int $value): string
-{
-    $out = "";
-    $v = $value;
-    while (true) {
-        $b = $v & 0x7f;
-        $v = ($v >> 7) & 0x01ffffffffffffff;
-        if ($v === 0) {
-            return $out . chr($b);
-        }
-        $out .= chr($b | 0x80);
-    }
-}
-
-final class Writer
-{
-    private string $out = "";
-
-    public function varint(int $value): void
-    {
-        $this->out .= pbVarintBytes($value);
-    }
-
-    public function tag(int $field, int $wire): void
-    {
-        $this->varint(($field << 3) | $wire);
-    }
-
-    public function bytesField(int $field, string $payload): void
-    {
-        $this->tag($field, 2);
-        $this->varint(strlen($payload));
-        $this->out .= $payload;
-    }
-
-    public function stringField(int $field, string $value): void
-    {
-        if ($value === "") {
-            return;
-        }
-        $this->bytesField($field, $value);
-    }
-
-    public function fixed(string $fmt, $value): void
-    {
-        $this->out .= pack($fmt, $value);
-    }
-
-    public function raw(string $payload): void
-    {
-        $this->out .= $payload;
-    }
-
-    public function toBytes(): string
-    {
-        return $this->out;
-    }
-}
-
-final class Reader
-{
-    private string $buf;
-    private int $pos = 0;
-
-    public function __construct(string $buf)
-    {
-        $this->buf = $buf;
-    }
-
-    public function done(): bool
-    {
-        return $this->pos >= strlen($this->buf);
-    }
-
-    public function varint(): int
-    {
-        $result = 0;
-        $shift = 0;
-        while (true) {
-            if ($this->pos >= strlen($this->buf)) {
-                throw new \InvalidArgumentException("truncated varint");
-            }
-            $b = ord($this->buf[$this->pos]);
-            $this->pos++;
-            if ($shift < 63) {
-                $result |= ($b & 0x7f) << $shift;
-            } elseif (($b & 1) !== 0) {
-                $result |= PHP_INT_MIN;
-            }
-            if (($b & 0x80) === 0) {
-                return $result;
-            }
-            $shift += 7;
-            if ($shift >= 70) {
-                throw new \InvalidArgumentException("varint too long");
-            }
-        }
-    }
-
-    public function take(int $n): string
-    {
-        if ($this->pos + $n > strlen($this->buf)) {
-            throw new \InvalidArgumentException("truncated field");
-        }
-        $value = substr($this->buf, $this->pos, $n);
-        $this->pos += $n;
-        return $value;
-    }
-
-    /** [number, wire, varint_value, bytes_value, fixed_value] or null. */
-    public function field(): ?array
-    {
-        if ($this->done()) {
-            return null;
-        }
-        $start = $this->pos;
-        $tag = $this->varint();
-        $num = $tag >> 3;
-        $wire = $tag & 7;
-        switch ($wire) {
-            case 0:
-                $v = $this->varint();
-                return [$num, $wire, $v, "", "", substr($this->buf, $start, $this->pos - $start)];
-            case 2:
-                $n = $this->varint();
-                $b = $this->take($n);
-                return [$num, $wire, 0, $b, "", substr($this->buf, $start, $this->pos - $start)];
-            case 1:
-                $b = $this->take(8);
-                return [$num, $wire, 0, "", $b, substr($this->buf, $start, $this->pos - $start)];
-            case 5:
-                $b = $this->take(4);
-                return [$num, $wire, 0, "", $b, substr($this->buf, $start, $this->pos - $start)];
-            default:
-                throw new \InvalidArgumentException("bad wire type");
-        }
-    }
-}
+if (!class_exists(\Grpcdc\Generated\Reader::class)) require_once __DIR__ . "/grpc_dc_support.php";
+class_alias(\Grpcdc\Generated\Writer::class, __NAMESPACE__ . '\\Writer');
+class_alias(\Grpcdc\Generated\Reader::class, __NAMESPACE__ . '\\Reader');
+function pbFieldEquals(mixed $a, mixed $b): bool { return \Grpcdc\Generated\pbFieldEquals($a, $b); }
+function pbVarintBytes(int $value): string { return \Grpcdc\Generated\pbVarintBytes($value); }
 
 class EchoRequest
 {
@@ -197,14 +53,14 @@ class EchoRequest
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->message = $bytesValue;
                     break;
-                case 2:
+                case 16:
                     $this->count = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
-                case 3:
+                case 24:
                     $this->delayMs = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
                 default:
@@ -271,11 +127,11 @@ class EchoResponse
         $r = new Reader($data);
         while (($item = $r->field()) !== null) {
             [$num, $wire, $varintValue, $bytesValue, $fixedValue, $rawValue] = $item;
-            switch ($num) {
-                case 1:
+            switch ($num << 3 | $wire) {
+                case 10:
                     $this->message = $bytesValue;
                     break;
-                case 2:
+                case 16:
                     $this->index = ((($varintValue & 0xffffffff) >= 0x80000000) ? (($varintValue & 0xffffffff) - 0x100000000) : ($varintValue & 0xffffffff));
                     break;
                 default:

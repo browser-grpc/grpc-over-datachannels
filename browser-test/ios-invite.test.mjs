@@ -8,7 +8,7 @@ import {tmpdir} from "node:os";
 import {randomBytes} from "node:crypto";
 import {discover,open} from "../examples/trust/mobile.mjs";
 import {start} from "../examples/rendezvous/invite-server.mjs";
-import {requireConnection} from "./invite-gate.mjs";
+import {requireConnection,requireConnectEvidence,safariCases,loopbackCases} from "./invite-gate.mjs";
 import {compareListeners} from "./invite-ports.mjs";
 import {leaseLanRoute,withWifi,nativeProbe,macLanAddress} from "./invite-mac.mjs";
 import {StunMessage} from "../webrtc/js/stun.js";
@@ -16,7 +16,7 @@ import {usable} from "../examples/mesh/directory.mjs";
 import {mappings} from "../examples/rendezvous/port-check.mjs";
 import {decodeInvite} from "../examples/rendezvous/invite.mjs";
 import {gatewayInfo,ipv6,stunEndpoints} from "../examples/rendezvous/routes.mjs";
-import {buildClient} from "./build-invite.mjs";
+import {safariBundle} from "./build-invite.mjs";
 import {ipv6Check,checkBrowserV6} from "./invite-ipv6.mjs";
 import {connectFixture} from "./safari-service.mjs";
 import {fallback,natFault} from "./safari-paths.mjs";
@@ -132,12 +132,21 @@ if(!Number.isInteger(rounds) || rounds<1 || rounds>20 || (!internet && wifi))
 const release=process.env.SAFARI_RELEASE==="1";
 if(release && (internet || wifi || !compareLan || !local6 || process.env.DIRECT_ANDROID_AVD || process.env.DIRECT_ANDROID_ONLY))
   throw Error("Safari release checks require local iOS simulators and LAN diagnostics");
-const scenarios=Array(rounds).fill("direct");
-if(release) scenarios.push("fallback","connect","nat");
+// A co-located server exercises real IPv6 sockets on the simulator host.
+// Keep this result independent of the routed LAN probe and fault tests.
+const loopback=process.argv.includes("--ipv6-loopback");
+if(loopback && (process.platform!=="darwin" || process.env.MOBILE_SSH_HOST || release ||
+    internet || wifi || compareLan || diagnose || rounds!==1 ||
+    process.env.DIRECT_ANDROID_AVD || process.env.DIRECT_ANDROID_ONLY))
+  throw Error("IPv6 loopback requires a local Mac and Safari simulators only");
+const bundle=(out,scenario)=>safariBundle(out,scenario,{prebuilt:loopback});
+const scenarios=loopback?loopbackCases:Array(rounds).fill("direct");
+if(release) scenarios.push(...safariCases);
 
 async function fixture(out,html,round,scenario) {
-  const address=internet?undefined:process.env.DIRECT_LAN || (await gatewayInfo()).local;
-  const service=scenario==="connect"?await connectFixture():null;
+  const address=loopback?"::1":internet?undefined:process.env.DIRECT_LAN || (await gatewayInfo()).local;
+  const dcs1=scenario==="connect-dcs1";
+  const service=scenario==="connect" || dcs1 ? await connectFixture(dcs1) : null;
   const listener=await start(internet?{out,servers:await stunEndpoints()}:{out,fixture:true,address,serve:service?.serve})
     .catch(error=>{service?.close();throw error;});
   let v6,controls,fault,restore;
@@ -146,6 +155,9 @@ async function fixture(out,html,round,scenario) {
     const code=l=>readFileSync(join(l.dir,"message.txt"),"utf8");
     const invite=decodeInvite(code(listener));
     const {descriptor}=invite;
+    if(loopback && (listener.socket.address().address!=="::1" || descriptor.host!=="::1"))
+      throw Error("Expected an IPv6 loopback-only listener and invitation");
+    const loop=loopback && await ipv6Check(listener.socket,code(listener),{local:true});
     if(scenario==="fallback") fault=await fallback(invite);
     if(compareLan) {
       const remote=await macLanAddress();
@@ -177,14 +189,11 @@ async function fixture(out,html,round,scenario) {
       probe=await ipv6Check(v6.socket,code(v6),{local:local6});
       probe.options.prime=wifi && Boolean(native6?.address);
     }
-    if(scenario==="nat") html=clientPage(await buildClient(out,undefined,new URL("./safari-fault.mjs",import.meta.url)));
-    if(service) {
-      const entry=new URL("./safari-connect.mjs",import.meta.url);
-      html=clientPage(await buildClient(out,undefined,entry))+"<script>window.testToken="+JSON.stringify(service.token)+"</script>";
-    }
+    if(service || scenario==="nat") html=clientPage(await bundle(out,scenario),dcs1);
+    if(service) html+="<script>window.testToken="+JSON.stringify(service.token)+"</script>";
     const page=html+"<script>"+mappings.toString()+";"+checkBrowserV6.toString()+";("+exercise.toString()+")("+
       JSON.stringify(image)+","+JSON.stringify(probe?.options||null)+","+internet+","+Boolean(native)+","+
-      JSON.stringify(controls?.urls||(local6?[]:null))+","+JSON.stringify(scenario)+")</script>";
+      JSON.stringify(controls?.urls||((local6 || loopback)?[]:null))+","+JSON.stringify(scenario)+")</script>";
     let checks=0,verified=0,reply,firstCheckMs;
     const peers=new Set(),application=new Set(),primed=new Set();
     let begun;
@@ -218,6 +227,7 @@ async function fixture(out,html,round,scenario) {
       },
       report() {
         return {...fault?.report(),...service?.report(),lanPorts:controls?.report(),native:native?.report,native6:native6?.report,ipv6Requests:probe?.requests(),ipv6Evidence:probe?.evidence(),
+          ...(loop?{loopback6:loop.evidence()}:{}),
           ...(internet?{checks,verified,firstCheckMs,distinct:peers.size>0,
             matched:reply?application.has(reply):undefined,appData:application.size>0,
             samePublicIP:native && reply?reply.split(":")[0]===native.address:undefined}:{})};
@@ -225,8 +235,10 @@ async function fixture(out,html,round,scenario) {
   } catch(error) {await close();throw error;}
 }
 
-function clientPage(path) {
-  return readFileSync(path,"utf8").replace("default-src 'none';","default-src 'none'; connect-src 'self';");
+function clientPage(path,dcs1=false) {
+  const html=readFileSync(path,"utf8").replace("default-src 'none';","default-src 'none'; connect-src 'self';");
+  // Only the local test page that embeds the codec needs Wasm compilation.
+  return dcs1?html.replace("script-src 'unsafe-inline'","script-src 'unsafe-inline' 'wasm-unsafe-eval'"):html;
 }
 
 async function run(target,signal) {
@@ -265,7 +277,7 @@ async function run(target,signal) {
     } catch {res.writeHead(400).end();}
   });
   try {
-    const html=clientPage(await buildClient(out));
+    const html=clientPage(await bundle(out,"direct"));
     server.listen(0,"127.0.0.1");
     await once(server,"listening");
     origin="http://127.0.0.1:"+server.address().port;
@@ -285,14 +297,14 @@ async function run(target,signal) {
       clearTimeout(timer);
       pending=res;
       const report=active.report();
-      console.log(JSON.stringify({target:target.label,round,rounds,scenario,...data,...report}));
+      console.log(JSON.stringify({target:target.label,round,rounds:loopback?scenarios.length:rounds,scenario,...data,...report}));
       if(round===1 && route6 && !data.v6?.opened) throw Error("Required Safari IPv6 connection failed");
       if(round===1 && local6 && !data.v6?.opened) console.error(target.label+" local IPv6 unavailable or did not open a channel");
       if(compareLan && report.lanPorts?.reuse==="unknown") throw Error(target.label+" incomplete LAN port observations");
       if(scenario==="fallback" && !(report.dropped6>0 && data.attempts===4))
         throw Error(target.label+" missing dual-stack fallback evidence");
-      if(scenario==="connect" && !(report.denied===2 && report.spans===8 && report.tracedModes.join()==="4,4"))
-        throw Error(target.label+" missing Connect auth or trace evidence");
+      if(scenario==="connect" || scenario==="connect-dcs1")
+        requireConnectEvidence(report,scenario==="connect-dcs1");
       if(scenario==="nat" && !(report.primed && report.dropped>0 && report.translated && report.delayMs>=1500))
         throw Error(target.label+" missing NAT reset or coordinated setup evidence");
       try {requireConnection(data,report,internet);}
@@ -301,7 +313,8 @@ async function run(target,signal) {
       active=null;
     }
     pending.end();
-    console.error(target.label+" passed "+rounds+"/"+rounds+" consecutive direct connections");
+    if(loopback) console.error(target.label+" completed IPv6 loopback scenarios");
+    else console.error(target.label+" passed "+rounds+"/"+rounds+" consecutive direct connections");
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort",cancel);

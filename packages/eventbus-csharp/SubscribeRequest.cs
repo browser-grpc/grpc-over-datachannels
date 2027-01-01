@@ -15,24 +15,22 @@ public sealed class SubscribeRequest : IMarshaler, IUnmarshaler {
     public byte[] MarshalDc() {
         var w = new EventsPb.Writer();
         if (Filter != null) foreach (var x in Filter) w.BytesField(1, x.MarshalDc());
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Filter = new System.Collections.Generic.List<TagValue>();
-        var r = new EventsPb.Reader(data);
-        EventsPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = EventsPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     var item = new TagValue();
                     item.UnmarshalDc(field.BytesValue);
                     Filter.Add(item);
                     break;
                 }
-                default: UnknownFields = EventsPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

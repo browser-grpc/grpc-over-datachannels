@@ -65,6 +65,10 @@ final class TestDeadline
         T::assertEq(\Grpcdc\Codec::encodeTimeout(100000000.0), "1666667M", "long timeout");
         T::assertEq(\Grpcdc\Codec::encodeTimeout(6000000001.0), "1666667H", "long timeout");
         T::assertEq(\Grpcdc\Codec::parseTimeout("10x"), null, "junk timeout");
+        T::assertEq(\Grpcdc\Codec::parseTimeout("9997626u"), 9.997626, "Go deadline");
+        foreach (["-1u", "+1m", " 2S", "1.2H", "1\0m", "１S", "123456789n"] as $invalid) {
+            T::assertEq(\Grpcdc\Codec::parseTimeout($invalid), null, "non-ASCII or malformed digits");
+        }
 
         [$a, $b] = \Grpcdc\memoryTransportPair();
         $hold = new HoldTransport($a);

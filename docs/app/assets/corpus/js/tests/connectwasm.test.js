@@ -59,6 +59,18 @@ test("wasm mux conversation parity", { skip }, () => {
   ev = client.onMessage(server.endFrame(1, "{}"));
   assert.equal(ev.kind, "end");
 
+  // A reader can see rejection before the writer finishes its request.
+  const early = client.openStream(JSON.stringify({ path: "/echo.Echo/Nope" }));
+  assert.equal(server.onMessage(early.frame).kind, "headers");
+  const error = JSON.stringify({error: {code: "unimplemented", message: "missing"}});
+  const reply = client.onMessage(server.endFrame(early.stream, error));
+  assert.equal(reply.kind, "end");
+  assert.equal(JSON.parse(reply.endJson).error.code, "unimplemented");
+  assert.equal(server.onMessage(client.halfCloseFrame(early.stream)).kind, "unknown");
+  assert.throws(() => client.halfCloseFrame(early.stream), /closed stream/);
+  assert.equal(client.onClose().length, 0);
+  assert.equal(server.onClose().length, 0);
+
   assert.equal(codeString(3), "invalid_argument");
 });
 
@@ -91,5 +103,27 @@ test("generated endpoint frames interoperate with the independent JS mux", { ski
     assert.throws(() => server.decode(new Uint8Array(7)));
   } finally {
     server.free();
+  }
+});
+
+test("wasm dataFrame owns its output and respects JS view boundaries", { skip }, () => {
+  const mux = new wasm.ConnectMux(true);
+  try {
+    for (const n of [0, 1, 65536]) {
+      const input = new Uint8Array(n + 8).fill(71);
+      const view = input.subarray(4, 4 + n).fill(82);
+      const expected = new Uint8Array(n + 9).fill(82);
+      const fields = new DataView(expected.buffer);
+      fields.setUint32(0, 0x01020304);
+      fields.setUint8(4, 0);
+      fields.setUint32(5, n);
+      const frame = mux.dataFrame(0x01020304, view);
+      assert.deepEqual(mux.dataFrame(0x01020304, view.slice().buffer), expected);
+      assert.deepEqual(mux.dataFrame(0x01020304, Array.from(view)), expected);
+      input.fill(0);
+      assert.deepEqual(frame, expected);
+    }
+  } finally {
+    mux.free();
   }
 });

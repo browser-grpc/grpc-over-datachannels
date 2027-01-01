@@ -32,8 +32,7 @@ public final class Step implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         if (windowAdvanceMs != 0) { pbW.tag(5, 0); pbW.varint(windowAdvanceMs); }
         if (graceMs != 0) { pbW.tag(6, 0); pbW.varint(graceMs); }
         if (gapMs != 0) { pbW.tag(7, 0); pbW.varint(gapMs); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -46,33 +45,32 @@ public final class Step implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         windowAdvanceMs = 0L;
         graceMs = 0L;
         gapMs = 0L;
-        Kafka_streamsPb.Reader pbR = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streamsPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     operator = Operator.fromNumber((int) pbField.varintValue);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     param = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     aggregator = Aggregator.fromNumber((int) pbField.varintValue);
                 }
-                case 4 -> {
+                case (4 << 3) | 0 -> {
                     windowSizeMs = pbField.varintValue;
                 }
-                case 5 -> {
+                case (5 << 3) | 0 -> {
                     windowAdvanceMs = pbField.varintValue;
                 }
-                case 6 -> {
+                case (6 << 3) | 0 -> {
                     graceMs = pbField.varintValue;
                 }
-                case 7 -> {
+                case (7 << 3) | 0 -> {
                     gapMs = pbField.varintValue;
                 }
-                default -> { unknownFields = Kafka_streamsPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

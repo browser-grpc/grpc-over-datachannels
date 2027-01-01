@@ -26,8 +26,7 @@ public final class FetchWindowResponse implements grpcdc.Marshaler, grpcdc.Unmar
         if (windowStartMs != 0) { pbW.tag(3, 0); pbW.varint(windowStartMs); }
         if (windowEndMs != 0) { pbW.tag(4, 0); pbW.varint(windowEndMs); }
         if (value != 0) { pbW.tag(5, 0); pbW.varint(value); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -38,27 +37,26 @@ public final class FetchWindowResponse implements grpcdc.Marshaler, grpcdc.Unmar
         windowStartMs = 0L;
         windowEndMs = 0L;
         value = 0L;
-        Kafka_streamsPb.Reader pbR = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streamsPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     found = pbField.varintValue != 0;
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     windowStartMs = pbField.varintValue;
                 }
-                case 4 -> {
+                case (4 << 3) | 0 -> {
                     windowEndMs = pbField.varintValue;
                 }
-                case 5 -> {
+                case (5 << 3) | 0 -> {
                     value = pbField.varintValue;
                 }
-                default -> { unknownFields = Kafka_streamsPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

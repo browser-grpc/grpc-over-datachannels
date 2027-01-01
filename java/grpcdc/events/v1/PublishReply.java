@@ -14,23 +14,21 @@ public final class PublishReply implements grpcdc.Marshaler, grpcdc.Unmarshaler 
     public byte[] marshalDc() {
         EventsPb.Writer pbW = new EventsPb.Writer();
         if (seq != 0) { pbW.tag(1, 0); pbW.varint(seq); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         seq = 0L;
-        EventsPb.Reader pbR = new EventsPb.Reader(data);
-        EventsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = EventsPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     seq = pbField.varintValue;
                 }
-                default -> { unknownFields = EventsPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

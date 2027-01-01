@@ -1,8 +1,6 @@
 /* Reference Echo implementation for the C harness (mirrors the
    other language demos): "fail" is rejected, everything else
-   echoes. Response strings are malloc'd; the generated adapters
-   marshal them before the next call, and this header's helpers
-   free what they allocate per call. */
+   echoes. Each call owns its response until it is marshaled. */
 #ifndef GRPCDC_ECHO_SERVICE_IMPL_H
 #define GRPCDC_ECHO_SERVICE_IMPL_H
 
@@ -10,17 +8,18 @@
 #include <string.h>
 #include <time.h>
 
+#ifndef GRPCDC_AUTO_CLEAR_REQUESTS
+#define GRPCDC_ECHO_OWNS_REQUESTS
+#define GRPCDC_AUTO_CLEAR_REQUESTS
+#endif
 #include "echo_grpc_dc.h"
+#ifdef GRPCDC_ECHO_OWNS_REQUESTS
+#undef GRPCDC_AUTO_CLEAR_REQUESTS
+#undef GRPCDC_ECHO_OWNS_REQUESTS
+#endif
 #ifdef __wasm__
 #include "transport.h"
 #endif
-
-static char *echo_strdup(const char *s) {
-    size_t n = strlen(s);
-    char *out = (char *)malloc(n + 1);
-    memcpy(out, s, n + 1);
-    return out;
-}
 
 static grpcdc_status echo_unary_impl(void *ctx, const grpcdc_kv *md,
                                      size_t md_count, const EchoRequest *req,
@@ -60,6 +59,10 @@ static grpcdc_status echo_unary_impl(void *ctx, const grpcdc_kv *md,
         out[len++] = ']';
     }
     out[len] = 0;
+    if (!grpcdc_server_defer_free(out)) {
+        free(out);
+        return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "allocating response");
+    }
     resp->message = out;
     resp->index = 0;
     grpcdc_status st = grpcdc_ok();
@@ -116,8 +119,13 @@ static grpcdc_status echo_client_stream_impl(void *ctx,
         }
         if (count > 0) joined[len++] = '+';
         memcpy(joined + len, req.message, n + 1);
+        EchoRequest_clear_decoded(&req);
         len += n;
         count++;
+    }
+    if (!grpcdc_server_defer_free(joined)) {
+        free(joined);
+        return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "allocating response");
     }
     resp->message = joined;
     resp->index = count;
@@ -133,13 +141,16 @@ static grpcdc_status echo_bidi_impl(void *ctx, EchoBidiStream *stream) {
         int r = EchoBidiStream_recv(stream, &req, &st);
         if (r == 0) return grpcdc_ok();
         if (r < 0) return st;
-        if (strcmp(req.message, "fail") == 0)
+        if (strcmp(req.message, "fail") == 0) {
+            EchoRequest_clear_decoded(&req);
             return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT, "asked to fail");
+        }
         EchoResponse resp;
         memset(&resp, 0, sizeof(resp));
         resp.message = (char *)req.message;
         resp.index = index++;
         st = EchoBidiStream_send(stream, &resp);
+        EchoRequest_clear_decoded(&req);
         if (!grpcdc_status_is_ok(st)) return st;
     }
 }

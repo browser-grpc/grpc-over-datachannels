@@ -27,7 +27,9 @@ int _fingerprint(String fullName) {
 bool _isFixed32(FieldModel f) =>
     f.type == typeFloat || f.type == typeFixed32 || f.type == typeSfixed32;
 
-int _slotSize(FieldModel f) => _isFixed32(f) ? 4 : 8;
+int _scalarSize(FieldModel f) => _isFixed32(f) ? 4 : 8;
+
+int _slotSize(FieldModel f) => f.repeated ? 8 : _scalarSize(f);
 
 int _s32(int v) {
   v &= 0xffffffff;
@@ -308,7 +310,7 @@ Uint8List encodeStruct(MessageModel model, GenericMessage msg, FileModel fm) {
       } else {
         for (final v in values) {
           _writeScalar(buf, vp, f, v);
-          vp += _slotSize(f);
+          vp += _scalarSize(f);
         }
       }
     } else if (f.type == typeString ||
@@ -439,9 +441,9 @@ GenericMessage decodeStruct(MessageModel model, Uint8List data, FileModel fm) {
         }
       } else {
         for (var j = 0; j < n; j++) {
-          msg.add(f.number, _readScalar(data, base + j * _slotSize(f), f));
+          msg.add(f.number, _readScalar(data, base + j * _scalarSize(f), f));
         }
-        if (base + n * _slotSize(f) > vend) vend = base + n * _slotSize(f);
+        if (base + n * _scalarSize(f) > vend) vend = base + n * _scalarSize(f);
       }
     } else if (f.type == typeString ||
         f.type == typeBytes ||
@@ -604,6 +606,8 @@ final _descriptorCache = <String, FileModel>{};
 /// FileDescriptorSet bytes [descriptor].
 Uint8List transcodeStruct(
     List<int> descriptor, String typeName, Uint8List data, bool encode) {
+  final core = rpcControl;
+  if (core is RpcStructControl) return core.transcode(descriptor, typeName, data, encode);
   final key = descriptor.join(',');
   var fm = _descriptorCache[key];
   if (fm == null) {

@@ -24,6 +24,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`connectmux_test.go`](connect/connectmux_test.go) — Generated suite/example
 - [`connectserver_test.go`](connect/connectserver_test.go) — Generated suite/example
 - [`coverage_runtime_test.go`](coverage_runtime_test.go) — Generated suite/example
+- [`dcs1_ffi_test.go`](dcs1_ffi_test.go) — Generated suite/example
 - [`deadline_test.go`](deadline_test.go) — Deadline propagation and enforcement
 - [`dynamic_test.go`](dynamic_test.go) — Generated suite/example
 - [`echo_e2e_test.go`](echo_e2e_test.go) — Echo: all four call shapes
@@ -34,6 +35,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`codec_properties_test.go`](examples/codec_properties_test.go) — Wire codec vectors
 - [`coverage_examples_test.go`](examples/coverage_examples_test.go) — Generated suite/example
 - [`echo_pb_test.go`](examples/echo_pb_test.go) — Echo: all four call shapes
+- [`nocgo_test.go`](examples/nocgo_test.go) — Generated suite/example
 - [`otlp_tracer_test.go`](examples/otlp_tracer_test.go) — Tracing: traceparent propagation, span observers, nested calls
 - [`frame_properties_test.go`](frame_properties_test.go) — Generated suite/example
 - [`http2_oracle_test.go`](http2_oracle_test.go) — Official-implementation oracle, via the proxy
@@ -50,16 +52,20 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`kafka_streams_e2e_test.go`](kafka_streams_e2e_test.go) — Kafka end-to-end (broker legs env-gated)
 - [`kafka_streams_scenarios_generated_test.go`](kafka_streams_scenarios_generated_test.go) — Kafka end-to-end (broker legs env-gated)
 - [`monitor_test.go`](monitor_test.go) — Generated suite/example
+- [`link_test.go`](monitoring/link_test.go) — Generated suite/example
 - [`monitor_test.go`](monitoring/monitor_test.go) — Generated suite/example
 - [`oracle_driver_generated_test.go`](oracle_driver_generated_test.go) — Official-implementation oracle, via the proxy
 - [`oracle_test.go`](oracle_test.go) — Official-implementation oracle, via the proxy
 - [`pb_messages_test.go`](pb_messages_test.go) — Generated suite/example
 - [`peer_cancel_test.go`](peer_cancel_test.go) — Generated suite/example
+- [`allocation_test.go`](protobuf/allocation_test.go) — Generated suite/example
 - [`registration_test.go`](registration_test.go) — Generated suite/example
 - [`registry_test.go`](registry_test.go) — Generated suite/example
 - [`reliability_test.go`](reliability_test.go) — Generated suite/example
 - [`rendezvous_auth_test.go`](rendezvous_auth_test.go) — Generated suite/example
 - [`rendezvous_test.go`](rendezvous_test.go) — Generated suite/example
+- [`sidecar_close_test.go`](sidecar_close_test.go) — Sidecar transport
+- [`sidecar_recovery_test.go`](sidecar_recovery_test.go) — Sidecar transport
 - [`sidecar_test.go`](sidecar_test.go) — Sidecar transport
 - [`struct_codec_test.go`](struct_codec_test.go) — Wire codec vectors
 - [`tracing_test.go`](tracing_test.go) — Tracing: traceparent propagation, span observers, nested calls
@@ -80,9 +86,8 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`echo_pb_test.go`](examples/echo_pb_test.go) — Echo: all four call shapes
 - [`main.go`](examples/echo_server_stdio/main.go) — Generated suite/example
 - [`echo_service.go`](examples/echo_service.go) — Echo: all four call shapes
-- [`echo_structdc.go`](examples/echo_structdc.go) — Echo: all four call shapes
-- [`echo_structdc_nocgo.go`](examples/echo_structdc_nocgo.go) — Echo: all four call shapes
 - [`main.go`](examples/eventbus_demo/main.go) — Generated suite/example
+- [`nocgo_test.go`](examples/nocgo_test.go) — Generated suite/example
 - [`otlp_tracer.go`](examples/otlp_tracer.go) — Tracing: traceparent propagation, span observers, nested calls
 - [`otlp_tracer_test.go`](examples/otlp_tracer_test.go) — Tracing: traceparent propagation, span observers, nested calls
 - [`stdio.go`](examples/stdio.go) — Generated suite/example
@@ -92,7 +97,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

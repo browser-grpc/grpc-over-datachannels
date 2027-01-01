@@ -24,8 +24,7 @@ public sealed class RecordBatch : IMarshaler, IUnmarshaler {
         if (Partition != 0) { w.Tag(2, 0); w.Varint(Partition); }
         if (HighWatermark != 0) { w.Tag(3, 0); w.Varint(HighWatermark); }
         if (Records != null) foreach (var x in Records) w.BytesField(4, x.MarshalDc());
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -33,30 +32,29 @@ public sealed class RecordBatch : IMarshaler, IUnmarshaler {
         Partition = 0;
         HighWatermark = 0;
         Records = new System.Collections.Generic.List<FetchedRecord>();
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Topic = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     Partition = (int) field.VarintValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 0: {
                     HighWatermark = field.VarintValue;
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 2: {
                     var item = new FetchedRecord();
                     item.UnmarshalDc(field.BytesValue);
                     Records.Add(item);
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

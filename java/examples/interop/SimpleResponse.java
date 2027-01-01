@@ -29,8 +29,7 @@ public final class SimpleResponse implements grpcdc.Marshaler, grpcdc.Unmarshale
         pbW.stringField(4, serverId);
         if (grpclbRouteType != null && grpclbRouteType.number != 0) { pbW.tag(5, 0); pbW.varint(grpclbRouteType.number); }
         pbW.stringField(6, hostname);
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -42,31 +41,30 @@ public final class SimpleResponse implements grpcdc.Marshaler, grpcdc.Unmarshale
         serverId = "";
         grpclbRouteType = GrpclbRouteType.GRPCLB_ROUTE_TYPE_UNKNOWN;
         hostname = "";
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     payload = new Payload();
                     payload.unmarshalDc(pbField.bytesValue);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     username = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     oauthScope = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 4 -> {
+                case (4 << 3) | 2 -> {
                     serverId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 5 -> {
+                case (5 << 3) | 0 -> {
                     grpclbRouteType = GrpclbRouteType.fromNumber((int) pbField.varintValue);
                 }
-                case 6 -> {
+                case (6 << 3) | 2 -> {
                     hostname = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

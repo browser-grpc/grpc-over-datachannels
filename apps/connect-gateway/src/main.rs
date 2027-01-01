@@ -20,12 +20,14 @@
 //!
 //! Backend forwarding: one cleartext HTTP/2 request per mux stream.
 //! Unary bodies are unframed. Streaming Connect
-//! envelopes pass through byte-for-byte (only the mux
-//! stream-ID prefix is added/removed). Backend errors
+//! envelopes pass through byte-for-byte unless a DCS1
+//! descriptor and a matching stream marker enable transcoding. Backend errors
 //! (non-200, unary error JSON) are mapped to end-stream
 //! errors via dc_connect::status. Plaintext HTTP only;
 //! TLS termination is future work (documented gap).
 
+mod codec;
+use codec::{Codecs, Payloads};
 use dc_connect::status::{code, code_from_http_status};
 use dc_connect::{EndStream, Envelope, EnvelopeDecoder, Mux, MuxEvent};
 use std::collections::HashMap;
@@ -50,75 +52,18 @@ impl Conn {
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 
 struct StreamTask {
+    payloads: Payloads,
     // Retain the abort handle until the *response* finishes.
     backend_tx: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
     abort: tokio::task::AbortHandle,
 }
 
 struct Gateway {
+    codecs: Codecs,
     backend: String, // host:port
     conn: Arc<Conn>,
     mux: Mutex<Mux>,
     streams: Mutex<HashMap<u32, StreamTask>>,
-}
-
-async fn write_chunk<W: AsyncWriteExt + Unpin>(w: &mut W, data: &[u8]) -> std::io::Result<()> {
-    if data.is_empty() {
-        return Ok(());
-    }
-    w.write_all(format!("{:x}\r\n", data.len()).as_bytes()).await?;
-    w.write_all(data).await?;
-    w.write_all(b"\r\n").await?;
-    w.flush().await
-}
-
-async fn read_line<R: AsyncReadExt + Unpin>(rx: &mut R, buf: &mut Vec<u8>) -> std::io::Result<String> {
-    let mut line = Vec::new();
-    loop {
-        if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
-            line.extend_from_slice(&buf[..pos]);
-            buf.drain(..pos + 2);
-            return Ok(String::from_utf8_lossy(&line).into_owned());
-        }
-        let mut chunk = [0u8; 4096];
-        let n = rx.read(&mut chunk).await?;
-        if n == 0 {
-            return Ok(String::from_utf8_lossy(&line).into_owned());
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-}
-
-async fn read_n<R: AsyncReadExt + Unpin>(rx: &mut R, buf: &mut Vec<u8>, n: usize) -> std::io::Result<Vec<u8>> {
-    while buf.len() < n {
-        let mut chunk = [0u8; 8192];
-        let got = rx.read(&mut chunk).await?;
-        if got == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..got]);
-    }
-    let take = n.min(buf.len());
-    Ok(buf.drain(..take).collect())
-}
-
-/// Forward one response envelope to the client mux.
-async fn forward_envelope(gw: &Arc<Gateway>, stream: u32, env: &Envelope) -> bool {
-    let mut mux = gw.mux.lock().await;
-    if env.is_end_stream() {
-        let end = EndStream::from_json_bytes(&env.payload)
-            .unwrap_or_else(|_| EndStream::error(code::UNKNOWN, "bad end-stream", vec![]));
-        if let Ok(frame) = mux.end_frame(stream, &end) {
-            drop(mux);
-            gw.conn.send_frame(&frame).await;
-        }
-        true
-    } else {
-        let frame = Mux::frame(stream, env);
-        drop(mux);
-        gw.conn.send_frame(&frame).await;
-        false
-    }
 }
 
 async fn fail_stream(gw: &Arc<Gateway>, stream: u32, code_v: u8, msg: String) {
@@ -131,187 +76,6 @@ async fn fail_stream(gw: &Arc<Gateway>, stream: u32, code_v: u8, msg: String) {
     }
 }
 
-/// Unary exchange over HTTP/1.1: Connect unary is an
-/// unframed protobuf body (application/proto), not
-/// envelopes. Collect request messages until half-close
-/// (exactly one is expected), POST, wrap the raw response
-/// body as one mux data frame + end-stream.
-async fn run_unary_h1(
-    gw: Arc<Gateway>,
-    stream: u32,
-    path: String,
-    metadata: Vec<(String, String)>,
-    mut env_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
-) {
-    let mut decoder = EnvelopeDecoder::new().with_max_payload(MAX_MESSAGE as u32);
-    let mut request_body: Vec<u8> = Vec::new();
-    let mut messages = 0usize;
-    while let Some(env_bytes) = env_rx.recv().await {
-        match decoder.push(&env_bytes) {
-            Ok(envs) => {
-                for env in envs {
-                    messages += 1;
-                    if messages > 1 {
-                        return fail_stream(&gw, stream, code::INVALID_ARGUMENT, "multiple unary requests".into()).await;
-                    }
-                    request_body = env.payload;
-                }
-            }
-            Err(_) => return fail_stream(&gw, stream, code::INVALID_ARGUMENT, "bad request envelope".into()).await,
-        }
-    }
-    if messages != 1 {
-        return fail_stream(&gw, stream, code::INVALID_ARGUMENT, format!("unary call carried {messages} messages")).await;
-    }
-    let mut backend = match TcpStream::connect(&gw.backend).await {
-        Ok(s) => s,
-        Err(e) => return fail_stream(&gw, stream, code::UNAVAILABLE, format!("backend connect: {e}")).await,
-    };
-    let (mut brx, mut btx) = backend.into_split();
-    let mut head = format!(
-        "POST {path} HTTP/1.1\r\nhost: {}\r\ncontent-type: {}\r\nconnect-protocol-version: 1\r\ncontent-length: {}\r\nconnection: close\r\n",
-        gw.backend,
-        request_content_type(&metadata, false),
-        request_body.len()
-    );
-    for (k, v) in &metadata {
-        let lk = k.to_ascii_lowercase();
-        if is_forwardable(&lk) {
-            head.push_str(&format!("{lk}: {v}\r\n"));
-        }
-    }
-    head.push_str("\r\n");
-    if btx.write_all(head.as_bytes()).await.is_err() || btx.write_all(&request_body).await.is_err() {
-        return fail_stream(&gw, stream, code::UNAVAILABLE, "backend write failed".into()).await;
-    }
-    let mut buf: Vec<u8> = Vec::new();
-    let status_line = match read_line(&mut brx, &mut buf).await {
-        Ok(l) => l,
-        Err(_) => return fail_stream(&gw, stream, code::UNAVAILABLE, "backend response read failed".into()).await,
-    };
-    let http_status: u16 = status_line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let mut chunked = false;
-    let mut content_length: Option<usize> = None;
-    let mut response_metadata: Vec<(String, String)> = Vec::new();
-    loop {
-        match read_line(&mut brx, &mut buf).await {
-            Ok(l) if l.is_empty() => break,
-            Ok(l) => {
-                let lower = l.to_ascii_lowercase();
-                if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
-                    chunked = true;
-                }
-                if let Some(v) = lower.strip_prefix("content-length:") {
-                    content_length = v.trim().parse().ok();
-                }
-                if let Some((k, v)) = l.split_once(':') {
-                    let lk = k.trim().to_ascii_lowercase();
-                    if is_forwardable(&lk) {
-                        response_metadata.push((lk, v.trim().to_string()));
-                    }
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    // Connect unary encodes trailers as `trailer-*`
-    // headers on HTTP/1.1; those belong in the mux
-    // end-stream metadata, not the response headers.
-    let (trailer_metadata, header_metadata): (Vec<(String, String)>, Vec<(String, String)>) =
-        response_metadata
-            .iter()
-            .cloned()
-            .partition(|(k, _)| k.starts_with("trailer-"));
-    let trailer_metadata: Vec<(String, String)> = trailer_metadata
-        .iter()
-        .map(|(k, v)| (k.trim_start_matches("trailer-").to_string(), v.clone()))
-        .collect();
-    if http_status == 200 {
-        let mut mux = gw.mux.lock().await;
-        if let Ok(frame) = mux.response_headers_frame(stream, &header_metadata) {
-            drop(mux);
-            gw.conn.send_frame(&frame).await;
-        }
-    }
-    // Read the body to EOF (connection: close).
-    let mut raw = buf.clone();
-    buf.clear();
-    loop {
-        let mut chunk = [0u8; 8192];
-        match brx.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => raw.extend_from_slice(&chunk[..n]),
-        }
-    }
-    let body: Vec<u8> = if chunked {
-        decode_chunked(&raw)
-    } else if let Some(n) = content_length {
-        raw.iter().take(n).cloned().collect()
-    } else {
-        raw
-    };
-    if http_status != 200 {
-        let text = String::from_utf8_lossy(&body);
-        if let Some((c, m)) = extract_connect_error(&text) {
-            return fail_stream(&gw, stream, c, m).await;
-        }
-        let msg = format!("backend HTTP {http_status}");
-        return fail_stream(&gw, stream, code_from_http_status(http_status), msg).await;
-    }
-    {
-        let mut mux = gw.mux.lock().await;
-        let frame = mux.data_frame(stream, body, false);
-        drop(mux);
-        gw.conn.send_frame(&frame).await;
-    }
-    {
-        let mut mux = gw.mux.lock().await;
-        if let Ok(frame) = mux.end_frame(stream, &EndStream::ok(trailer_metadata)) {
-            drop(mux);
-            gw.conn.send_frame(&frame).await;
-        }
-    }
-}
-
-async fn fail_free_end(gw: &Arc<Gateway>, stream: u32) {
-    let mut mux = gw.mux.lock().await;
-    if let Ok(frame) = mux.end_frame(stream, &EndStream::ok(vec![])) {
-        drop(mux);
-        gw.conn.send_frame(&frame).await;
-    }
-}
-
-fn decode_chunked(raw: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while pos < raw.len() {
-        let mut end = pos;
-        while end + 1 < raw.len() && !(raw[end] == b'\r' && raw[end + 1] == b'\n') {
-            end += 1;
-        }
-        let line = String::from_utf8_lossy(&raw[pos..end]).into_owned();
-        let size = usize::from_str_radix(line.trim().split(';').next().unwrap_or("0"), 16).unwrap_or(0);
-        if size == 0 {
-            break;
-        }
-        let start = (end + 2).min(raw.len());
-        let take = size.min(raw.len().saturating_sub(start));
-        out.extend_from_slice(&raw[start..start + take]);
-        pos = start + take + 2;
-    }
-    out
-}
-
-/// Headers the gateway must not forward (hop-by-hop or
-/// Connect-protocol-owned). Everything else the client
-/// sent reaches the backend, and vice versa.
-
-/// The Connect content-type for a call: the client's
-/// signaled codec (mux headers metadata "content-type")
-/// when it is a Connect codec this gateway speaks,
-/// normalized per call shape (unary JSON is
-/// application/json, streaming JSON is
-/// application/connect+json); otherwise protobuf.
 /// Inflate a gzip payload (backend-compressed envelope).
 fn gunzip(data: &[u8]) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
@@ -349,6 +113,8 @@ fn is_forwardable(lower_key: &str) -> bool {
             | "content-length"
             | "transfer-encoding"
             | "connection"
+            | "dc-codec"
+            | "dc-struct-schema"
             | "connect-protocol-version"
             | "te"
     ) && !lower_key.starts_with(':')
@@ -368,14 +134,6 @@ fn md_pairs(headers: &http::HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
-fn extract_connect_error(body: &str) -> Option<(u8, String)> {
-    let v: serde_json::Value = serde_json::from_str(body).ok()?;
-    let code_s = v.get("code")?.as_str()?;
-    let code_v = dc_connect::status::code_from_string(code_s)?;
-    let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string();
-    Some((code_v, msg))
-}
-
 /// Streaming exchange over HTTP/2 (h2c, prior knowledge):
 /// Connect client/bidi streaming requires full-duplex
 /// HTTP/2; HTTP/1.1 cannot answer mid-request. Envelopes
@@ -385,6 +143,7 @@ async fn run_stream_h2(
     stream: u32,
     path: String,
     metadata: Vec<(String, String)>,
+    payloads: Payloads,
     mut env_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
 ) {
     let tcp = match TcpStream::connect(&gw.backend).await {
@@ -464,7 +223,7 @@ async fn run_stream_h2(
     // response-headers frame.
     {
         let response_metadata = md_pairs(response.headers());
-        let mut mux = gw.mux.lock().await;
+        let mux = gw.mux.lock().await;
         if let Ok(frame) = mux.response_headers_frame(stream, &response_metadata) {
             drop(mux);
             gw.conn.send_frame(&frame).await;
@@ -483,7 +242,7 @@ async fn run_stream_h2(
             Ok(e) => e,
             Err(e) => return fail_stream(&gw, stream, code::INTERNAL, format!("invalid envelope: {e:?}")).await,
         };
-        for env in &envelopes {
+        for mut env in envelopes {
             if env.is_end_stream() {
                 // A backend that negotiated compression
                 // compresses the end-stream envelope too;
@@ -495,7 +254,11 @@ async fn run_stream_h2(
                 };
                 pending_end = EndStream::from_json_bytes(&payload).ok();
             } else if pending_end.is_none() {
-                let frame = Mux::frame(stream, env);
+                env.payload = match payloads.convert(false, env.is_compressed(), env.payload) {
+                    Ok(data) => data,
+                    Err((code, msg)) => return fail_stream(&gw, stream, code, msg).await,
+                };
+                let frame = Mux::frame(stream, &env);
                 gw.conn.send_frame(&frame).await;
             }
         }
@@ -521,11 +284,6 @@ async fn run_stream_h2(
     req_task.abort_all();
 }
 
-fn extract_connect_error_message(body: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(body).ok()?;
-    v.get("message")?.as_str().map(|s| s.to_string())
-}
-
 async fn handle_message(gw: &Arc<Gateway>, bytes: &[u8]) {
     let mut mux = gw.mux.lock().await;
     let event = match mux.on_message(bytes) {
@@ -547,7 +305,7 @@ async fn handle_message(gw: &Arc<Gateway>, bytes: &[u8]) {
                 .metadata
                 .iter()
                 .any(|(k, v)| k.eq_ignore_ascii_case("connect-kind") && v == "unary");
-            let fwd_metadata: Vec<(String, String)> = headers
+            let mut fwd_metadata: Vec<(String, String)> = headers
                 .metadata
                 .iter()
                 .filter(|(k, _)| {
@@ -556,6 +314,11 @@ async fn handle_message(gw: &Arc<Gateway>, bytes: &[u8]) {
                 })
                 .cloned()
                 .collect();
+            let payloads = match gw.codecs.select(&path, unary, &mut fwd_metadata) {
+                Ok(codec) => codec,
+                Err((code, msg)) => return fail_stream(gw, stream, code, msg).await,
+            };
+            let reply = payloads.clone();
             let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
             let mut streams = gw.streams.lock().await;
             let task_gw = gw.clone();
@@ -564,25 +327,33 @@ async fn handle_message(gw: &Arc<Gateway>, bytes: &[u8]) {
                 // (h2c): unary unframed, streaming
                 // enveloped.
                 if unary {
-                    run_unary_h2(task_gw.clone(), stream, path, fwd_metadata, rx).await;
+                    run_unary_h2(task_gw.clone(), stream, path, fwd_metadata, reply, rx).await;
                 } else {
-                    run_stream_h2(task_gw.clone(), stream, path, fwd_metadata, rx).await;
+                    run_stream_h2(task_gw.clone(), stream, path, fwd_metadata, reply, rx).await;
                 }
                 task_gw.streams.lock().await.remove(&stream);
             });
             streams.insert(
                 stream,
-                StreamTask { backend_tx: Some(tx), abort: handle.abort_handle() },
+                StreamTask { payloads, backend_tx: Some(tx), abort: handle.abort_handle() },
             );
         }
         MuxEvent::Data { stream, payload, compressed } => {
+            // Do not hold the registry lock during conversion or backpressure.
+            let target = gw.streams.lock().await.get(&stream)
+                .and_then(|t| Some((t.backend_tx.clone()?, t.payloads.clone())));
+            let Some((tx, payloads)) = target else { return };
+            let payload = match payloads.convert(true, compressed, payload) {
+                Ok(data) => data,
+                Err((code, msg)) => {
+                    if let Some(task) = gw.streams.lock().await.remove(&stream) {
+                        task.abort.abort();
+                    }
+                    return fail_stream(gw, stream, code, msg).await;
+                }
+            };
             let env = Envelope { flags: if compressed { 1 } else { 0 }, payload }.encode();
-            let tx = gw.streams.lock().await.get(&stream).and_then(|t| t.backend_tx.clone());
-            if let Some(tx) = tx {
-                // Apply backpressure without holding the registry lock. A
-                // backend which already replied may have closed its receiver.
-                let _ = tx.send(env).await;
-            }
+            let _ = tx.send(env).await;
         }
         MuxEvent::End { stream, .. } => {
             // Client half-close: close the backend request
@@ -601,10 +372,11 @@ async fn handle_message(gw: &Arc<Gateway>, bytes: &[u8]) {
     }
 }
 
-async fn handle_conn(gw_backend: String, socket: TcpStream) {
+async fn handle_conn(gw_backend: String, socket: TcpStream, codecs: Codecs) {
     let (mut rx, tx) = socket.into_split();
     let conn = Arc::new(Conn { tx: Mutex::new(tx) });
     let gw = Arc::new(Gateway {
+        codecs,
         backend: gw_backend,
         conn,
         mux: Mutex::new(Mux::new(false)),
@@ -632,9 +404,26 @@ async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut tcp = "127.0.0.1:50211".to_string();
     let mut backend = "127.0.0.1:18099".to_string();
+    let mut codecs = Codecs::default();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--help" | "-h" => {
+                println!("Usage: connect_gateway [--tcp ADDR] [--backend http://HOST:PORT] [--dcs1-descriptor FILE]");
+                return;
+            }
+            "--dcs1-descriptor" => {
+                i += 1;
+                codecs = match args.get(i).ok_or_else(|| "missing descriptor".into())
+                    .and_then(|file| Codecs::load(file))
+                {
+                    Ok(codecs) => codecs,
+                    Err(msg) => {
+                        eprintln!("DCS1: {msg}");
+                        std::process::exit(2);
+                    }
+                };
+            }
             "--tcp" => {
                 i += 1;
                 tcp = args.get(i).cloned().unwrap_or(tcp);
@@ -659,7 +448,8 @@ async fn main() {
         match listener.accept().await {
             Ok((socket, _)) => {
                 let b = backend.clone();
-                tokio::spawn(async move { handle_conn(b, socket).await });
+                let codecs = codecs.clone();
+                tokio::spawn(async move { handle_conn(b, socket, codecs).await });
             }
             Err(_) => break,
         }
@@ -679,6 +469,7 @@ async fn run_unary_h2(
     stream: u32,
     path: String,
     metadata: Vec<(String, String)>,
+    payloads: Payloads,
     mut env_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
 ) {
     let mut decoder = EnvelopeDecoder::new().with_max_payload(MAX_MESSAGE as u32);
@@ -778,7 +569,7 @@ async fn run_unary_h2(
         trailer_metadata.extend(md_pairs(&trailers));
     }
     {
-        let mut mux = gw.mux.lock().await;
+        let mux = gw.mux.lock().await;
         if let Ok(frame) = mux.response_headers_frame(stream, &response_metadata) {
             drop(mux);
             gw.conn.send_frame(&frame).await;
@@ -788,8 +579,12 @@ async fn run_unary_h2(
     // trailers and opaque protobuf details are meaningful on failure too.
     let mut end = EndStream::ok(trailer_metadata);
     if status == http::StatusCode::OK {
-        let mut mux = gw.mux.lock().await;
-        let frame = mux.data_frame(stream, raw, false);
+        let payload = match payloads.convert(false, false, raw) {
+            Ok(data) => data,
+            Err((code, msg)) => return fail_stream(&gw, stream, code, msg).await,
+        };
+        let mux = gw.mux.lock().await;
+        let frame = mux.data_frame(stream, payload, false);
         drop(mux);
         gw.conn.send_frame(&frame).await;
     } else {
@@ -852,6 +647,7 @@ async fn reset_can_abort_a_half_closed_call() {
     let _peer = TcpStream::connect(addr).await.unwrap();
     let (socket, _) = listener.accept().await.unwrap();
     let gw = Arc::new(Gateway {
+        codecs: Codecs::default(),
         backend: addr.to_string(), // No HTTP reply, so the call remains pending.
         conn: Arc::new(Conn { tx: Mutex::new(socket.into_split().1) }),
         mux: Mutex::new(Mux::new(false)),

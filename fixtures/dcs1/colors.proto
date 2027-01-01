@@ -1,0 +1,8 @@
+syntax = "proto3";
+
+package paint;
+
+enum Color {
+  WHITE = 0;
+  RED = 1;
+}

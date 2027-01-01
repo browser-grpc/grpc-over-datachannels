@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 const std = @import("std");
 const transport_mod = @import("transport.zig");
+const Codec = @import("codec.zig").Codec;
 
 /// Transport over the Rust WebRTC-Direct sidecar: the sidecar
 /// owns DTLS/SCTP/TURN and bridges one datachannel to a local
@@ -42,6 +43,7 @@ pub const SidecarTransport = struct {
     fn sendImpl(ctx: *anyopaque, data: []const u8) anyerror!void {
         const self: *SidecarTransport = @ptrCast(@alignCast(ctx));
         if (self.closed) return error.Closed;
+        if (data.len > Codec.max_data_payload + Codec.header_len) return error.FrameTooLarge;
         var header: [4]u8 = undefined;
         std.mem.writeInt(u32, &header, @intCast(data.len), .big);
         try self.stream.writeAll(&header);
@@ -52,6 +54,7 @@ pub const SidecarTransport = struct {
         const self: *SidecarTransport = @ptrCast(@alignCast(ctx));
         self.fill(alloc, 4) catch return null;
         const len = std.mem.readInt(u32, self.buf.items[0..4], .big);
+        if (len > Codec.max_data_payload + Codec.header_len) return error.FrameTooLarge;
         // Consume the header.
         const rest = try alloc.dupe(u8, self.buf.items[4..]);
         self.buf.clearRetainingCapacity();

@@ -5,10 +5,16 @@ import {createEchoService} from "../js/examples/echo_grpc_dc.js";
 import {handlers} from "../js/examples/echo_interop.js";
 import {getTracer,setTracer} from "../js/src/codec.js";
 import {handleConnectTrace} from "../js/src/tracing.js";
+import {readFileSync} from "node:fs";
+import {loadDcs1Schema} from "../js/src/rust_backend.js";
+import {checkedDcs1Mux} from "../js/test/dcs1-mux-wire.mjs";
 
-export async function connectFixture() {
+export async function connectFixture(withDcs1=false) {
   const key=randomBytes(32);
   const token=await issueRendezvousToken(key,{sub:"simulator",aud:"echo",exp:Math.floor(Date.now()/1000)+180});
+  const wire=[];
+  const schema=withDcs1 && await loadDcs1Schema(new URL("./dc_bridge_gen/",import.meta.url),
+    readFileSync(new URL("../fixtures/echo_descriptor_set.bin",import.meta.url)));
   const previous=getTracer();
   let denied=0,spans=0;
   const traces=new Map();
@@ -41,7 +47,20 @@ export async function connectFixture() {
       yield* items;
     };
   }
-  return {token,serve:dc=>serveGeneratedService(connectFrameChannel(dc),service),
-    report:()=>({denied,spans,tracedModes:[...traces.values()].map(set=>set.size)}),
-    close:()=>setTracer(previous)};
+  return {
+    token,
+    serve(dc) {
+      const frames=connectFrameChannel(dc);
+      if(!schema) return serveGeneratedService(frames,service);
+      const counts={headers:0,requests:0,responses:0};
+      wire.push(counts);
+      return serveGeneratedService(checkedDcs1Mux(frames,schema,{server:true,counts}),service,{dcs1:schema});
+    },
+    report:()=>({denied,spans,tracedModes:[...traces.values()].map(set=>set.size),
+      ...(schema?{dcs1:wire}:{})}),
+    close() {
+      if(schema) schema.free();
+      setTracer(previous);
+    }
+  };
 }

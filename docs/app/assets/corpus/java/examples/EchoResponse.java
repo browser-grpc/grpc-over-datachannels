@@ -17,8 +17,7 @@ public final class EchoResponse implements grpcdc.Marshaler, grpcdc.Unmarshaler 
         EchoPb.Writer pbW = new EchoPb.Writer();
         pbW.stringField(1, message);
         if (index != 0) { pbW.tag(2, 0); pbW.varint(index); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,19 +25,18 @@ public final class EchoResponse implements grpcdc.Marshaler, grpcdc.Unmarshaler 
         unknownFields = new byte[0];
         message = "";
         index = 0;
-        EchoPb.Reader pbR = new EchoPb.Reader(data);
-        EchoPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = EchoPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     message = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     index = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = EchoPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 
     @Override

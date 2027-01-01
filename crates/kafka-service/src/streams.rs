@@ -8,12 +8,11 @@
 //! results to the sink (partitioned by key hash), and
 //! commits source offsets under the topology's consumer
 //! group after each batch.
-//! Exactly-once transactional processing and standby tasks
-//! are future work; a restarted topology restores its store
-//! by replaying the already-committed source range without
+//! An exactly-once topology reads only committed inputs, including
+//! during standby and replay. Recovery restores the store without
 //! emitting, then resumes live at the committed offset.
 
-use kafka_native::client::{decode_assignment, encode_subscription, Broker};
+use kafka_native::client::{coordinator_pending, decode_assignment, encode_subscription, Broker};
 use crate::streams_pb as spb;
 use grpc_dc::{CallCtx, ServiceDef, Status};
 use std::collections::HashMap;
@@ -395,6 +394,7 @@ fn session_merge(
 }
 
 /// Back-compat chain check used by the original tests.
+#[cfg(test)]
 fn validate_chain(operators: &[spb::Operator]) -> Result<(), Status> {
     let topo = spb::Topology { operators: operators.to_vec(), ..Default::default() };
     resolve_ops(&topo).map(|_| ())
@@ -965,8 +965,8 @@ impl PipelineCtx<'_> {
     }
 }
 
-async fn apply_pipeline(ops: &[Op], rec: &PipeRec, ctx: &mut PipelineCtx<'_>) -> Vec<PipeRec> {
-    let mut current = vec![rec.clone()];
+async fn apply_pipeline(ops: &[Op], rec: PipeRec, ctx: &mut PipelineCtx<'_>) -> Vec<PipeRec> {
+    let mut current = vec![rec];
     for op in ops {
         let mut next = Vec::new();
         for r in current {
@@ -1286,7 +1286,7 @@ async fn join_topology_group(
             member_id = join.member_id;
             continue;
         }
-        if matches!(join.error_code, 14 | 15 | 16) {
+        if coordinator_pending(join.error_code) {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             continue;
         }
@@ -1364,7 +1364,8 @@ fn restore_changelog(records: &[(Vec<u8>, Vec<u8>)]) -> HashMap<Vec<u8>, i64> {
 async fn apply_with_state(
     handle: &TopologyHandle,
     ops: &[Op],
-    rec: &PipeRec,
+    record: crate::pb::FetchedRecord,
+    join_side: bool,
     topo_name: &str,
 ) -> Vec<PipeRec> {
     let (mut store, mut sessions, mut key_records, mut stream_time, table, mut processors, mut join_buffer) = {
@@ -1382,7 +1383,14 @@ async fn apply_with_state(
     let store_snapshot = store.clone();
     let outs = apply_pipeline(
         ops,
-        rec,
+        PipeRec {
+            key: record.key,
+            value: record.value,
+            ts: record.timestamp_ms,
+            window: None,
+            precomputed: false,
+            join_side,
+        },
         &mut PipelineCtx {
             store: &mut store,
             stream_time: &mut stream_time,
@@ -1417,13 +1425,75 @@ async fn apply_with_state(
     outs
 }
 
+fn update_table(
+    table: &mut HashMap<Vec<u8>, Vec<u8>>,
+    records: Vec<crate::pb::FetchedRecord>,
+    changed: &mut Vec<Vec<u8>>,
+) {
+    for record in records {
+        if record.key_null {
+            continue;
+        }
+        if record.value.is_empty() {
+            table.remove(&record.key);
+        } else {
+            table.insert(record.key.clone(), record.value);
+        }
+        changed.push(record.key);
+    }
+}
+
+// Every input in a topology uses the same isolation level. Kafka can
+// return a page with only aborts, control batches or compacted records.
+// Carry its cursor forward even when there are no values to process.
+struct Inputs<'a> {
+    broker: &'a Broker,
+    committed: bool,
+}
+
+impl Inputs<'_> {
+    async fn earliest(&self, topic: &str, partition: i32) -> Result<i64, Status> {
+        let (offset, _, error) = self.broker.list_offsets(topic, partition, -2, self.committed).await?;
+        if error != 0 {
+            return Err(Status::unavailable(format!("list offsets {topic}:{partition} error {error}")));
+        }
+        Ok(offset)
+    }
+
+    /// None means the cursor made no progress. A nonempty page of
+    /// physical records may yield Some(empty) after isolation filtering.
+    async fn next(
+        &self,
+        topic: &str,
+        partition: i32,
+        offset: &mut i64,
+        wait_ms: i32,
+    ) -> Result<Option<Vec<crate::pb::FetchedRecord>>, Status> {
+        let page = self.broker
+            .fetch(topic, partition, *offset, wait_ms, 1, 4 * 1024 * 1024, self.committed)
+            .await?;
+        if page.error_code != 0 {
+            return Err(Status::unavailable(format!("fetch {topic}:{partition} error {}", page.error_code)));
+        }
+        if page.next_offset <= *offset {
+            return Ok(None);
+        }
+        *offset = page.next_offset;
+        Ok(Some(page.records))
+    }
+}
+
 async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: spb::Topology, app_id: String, ops: Vec<Op>, standby: bool) {
     let topo_name = topo.name.clone();
+    let inputs = Inputs {
+        broker: &broker,
+        committed: topo.processing_guarantee == spb::ProcessingGuarantee::ExactlyOnce,
+    };
     if standby {
         // Passive phase: maintain a warm store from all
         // source partitions (no group, no emits, no
         // commits) until promoted or stopped.
-        let meta = broker.metadata(vec![topo.source_topic.clone()], false).await;
+        let meta = broker.topic_metadata(&topo.source_topic).await;
         if let Ok(meta) = meta {
             let parts: Vec<i32> = meta
                 .topics
@@ -1433,41 +1503,16 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
                 .collect();
             let mut offs: std::collections::HashMap<i32, i64> = std::collections::HashMap::new();
             for p in &parts {
-                offs.insert(
-                    *p,
-                    broker
-                        .list_offsets(&topo.source_topic, *p, -2, false)
-                        .await
-                        .map(|(o, _, _)| o)
-                        .unwrap_or(0),
-                );
+                offs.insert(*p, inputs.earliest(&topo.source_topic, *p).await.unwrap_or(0));
             }
             while handle.standby.load(Ordering::Relaxed) && !handle.stop.load(Ordering::Relaxed) {
                 let mut any = false;
                 for p in &parts {
-                    let off = offs[p];
-                    if let Ok(outcome) =
-                        broker.fetch(&topo.source_topic, *p, off, 200, 1, 4 * 1024 * 1024, false).await
-                    {
-                        if outcome.error_code == 0 && !outcome.records.is_empty() {
-                            any = true;
-                            for record in &outcome.records {
-                                offs.insert(*p, record.offset + 1);
-                                let _ = apply_with_state(
-                                    &handle,
-                                    &ops,
-                                    &PipeRec {
-                                        key: record.key.clone(),
-                                        value: record.value.clone(),
-                                        ts: record.timestamp_ms,
-                                        window: None,
-                                        precomputed: false,
-                                        join_side: false,
-                                    },
-                                    &topo_name,
-                                )
-                                .await;
-                            }
+                    let off = offs.get_mut(p).unwrap();
+                    if let Ok(Some(records)) = inputs.next(&topo.source_topic, *p, off, 200).await {
+                        any = true;
+                        for record in records {
+                            let _ = apply_with_state(&handle, &ops, record, false, &topo_name).await;
                         }
                     }
                 }
@@ -1483,7 +1528,7 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
         // warm store already reflects the source, so the
         // active restore must not replay into it again.
     }
-    let meta = match broker.metadata(vec![topo.source_topic.clone()], false).await {
+    let meta = match broker.topic_metadata(&topo.source_topic).await {
         Ok(m) => m,
         Err(e) => return fail(&handle, e.message.clone()).await,
     };
@@ -1496,7 +1541,7 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
     if all_partitions.is_empty() {
         return fail(&handle, format!("source topic {} has no partitions", topo.source_topic)).await;
     }
-    let sink_meta = match broker.metadata(vec![topo.sink_topic.clone()], false).await {
+    let sink_meta = match broker.topic_metadata(&topo.sink_topic).await {
         Ok(m) => m,
         Err(e) => return fail(&handle, e.message.clone()).await,
     };
@@ -1522,9 +1567,8 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
         state.info.assigned_partitions = partitions.clone();
         state.info.generation_id = membership.generation_id;
     }
-    let exactly_once = topo.processing_guarantee == spb::ProcessingGuarantee::ExactlyOnce;
     let mut txn: Option<TxnState> = None;
-    if exactly_once {
+    if inputs.committed {
         match broker.init_producer_id(Some(app_id.as_str()), 60_000).await {
             Ok((pid, epoch, 0)) => {
                 txn = Some(TxnState {
@@ -1546,7 +1590,7 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
     let mut table_offsets: HashMap<i32, i64> = HashMap::new();
     let mut table_partitions: Vec<i32> = Vec::new();
     if !topo.table_topic.is_empty() {
-        match broker.metadata(vec![topo.table_topic.clone()], false).await {
+        match broker.topic_metadata(&topo.table_topic).await {
             Ok(m) => {
                 for t in &m.topics {
                     if t.name == topo.table_topic {
@@ -1558,7 +1602,7 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
                 }
                 // Resolve true earliest per partition.
                 for p in &table_partitions {
-                    if let Ok((off, _, _)) = broker.list_offsets(&topo.table_topic, *p, -2, false).await {
+                    if let Ok(off) = inputs.earliest(&topo.table_topic, *p).await {
                         table_offsets.insert(*p, off);
                     }
                 }
@@ -1579,16 +1623,12 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
     let mut table2_offsets: HashMap<i32, i64> = HashMap::new();
     let mut table2_partitions: Vec<i32> = Vec::new();
     if has_table_table {
-        if let Ok(m) = broker.metadata(vec![topo.join_topic.clone()], false).await {
+        if let Ok(m) = broker.topic_metadata(&topo.join_topic).await {
             for t in &m.topics {
                 if t.name == topo.join_topic {
                     for part in &t.partitions {
                         table2_partitions.push(part.id);
-                        let off = broker
-                            .list_offsets(&topo.join_topic, part.id, -2, false)
-                            .await
-                            .map(|(o, _, _)| o)
-                            .unwrap_or(0);
+                        let off = inputs.earliest(&topo.join_topic, part.id).await.unwrap_or(0);
                         table2_offsets.insert(part.id, off);
                     }
                 }
@@ -1598,19 +1638,16 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
 
     // Cogroup sources: keyed decimal values folded into
     // the store (SUM) as they arrive.
-    let mut cogroup_offsets: HashMap<String, HashMap<i32, i64>> = HashMap::new();
+    type TopicOffsets = HashMap<String, HashMap<i32, i64>>;
+    let mut cogroup_offsets = TopicOffsets::new();
     for topic in &topo.cogroup_sources {
-        match broker.metadata(vec![topic.clone()], false).await {
+        match broker.topic_metadata(topic).await {
             Ok(m) => {
                 let mut parts = HashMap::new();
                 for t in &m.topics {
                     if &t.name == topic {
                         for part in &t.partitions {
-                            let off = broker
-                                .list_offsets(topic, part.id, -2, false)
-                                .await
-                                .map(|(o, _, _)| o)
-                                .unwrap_or(0);
+                            let off = inputs.earliest(topic, part.id).await.unwrap_or(0);
                             parts.insert(part.id, off);
                         }
                     }
@@ -1637,27 +1674,19 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
             .create_topics(vec![(topic.clone(), -1, -1)], 15_000, false)
             .await;
         // Read the whole changelog (all partitions) latest-per-key.
-        if let Ok(meta) = broker.metadata(vec![topic.clone()], false).await {
+        if let Ok(meta) = broker.topic_metadata(topic).await {
             let mut records: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
             for t in &meta.topics {
                 if &t.name != topic {
                     continue;
                 }
                 for part in &t.partitions {
-                    let mut off = broker
-                        .list_offsets(topic, part.id, -2, false)
-                        .await
-                        .map(|(o, _, _)| o)
-                        .unwrap_or(0);
+                    let mut off = inputs.earliest(topic, part.id).await.unwrap_or(0);
                     loop {
-                        match broker.fetch(topic, part.id, off, 200, 1, 4 * 1024 * 1024, false).await {
-                            Ok(outcome) if outcome.error_code == 0 && !outcome.records.is_empty() => {
-                                for r in &outcome.records {
-                                    off = r.offset + 1;
-                                    records.push((r.key.clone(), r.value.clone()));
-                                }
-                            }
-                            _ => break,
+                        match inputs.next(topic, part.id, &mut off, 200).await {
+                            Ok(Some(page)) => records.extend(page.into_iter().map(|r| (r.key, r.value))),
+                            Ok(None) => break,
+                            Err(e) => return fail(&handle, e.message).await,
                         }
                     }
                 }
@@ -1672,19 +1701,15 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
 
     // Join stream state: offsets per join partition plus
     // the sub-chain from JOIN_STREAM onward.
-    let mut join_state: Option<(HashMap<String, HashMap<i32, i64>>, Vec<Op>)> = None;
+    let mut join_state: Option<(TopicOffsets, Vec<Op>)> = None;
     if !topo.join_topic.is_empty() {
         if let Some(idx) = ops.iter().position(|o| matches!(o, Op::JoinStream { .. })) {
             let mut parts = HashMap::new();
-            if let Ok(m) = broker.metadata(vec![topo.join_topic.clone()], false).await {
+            if let Ok(m) = broker.topic_metadata(&topo.join_topic).await {
                 for t in &m.topics {
                     if t.name == topo.join_topic {
                         for part in &t.partitions {
-                            let off = broker
-                                .list_offsets(&topo.join_topic, part.id, -2, false)
-                                .await
-                                .map(|(o, _, _)| o)
-                                .unwrap_or(0);
+                            let off = inputs.earliest(&topo.join_topic, part.id).await.unwrap_or(0);
                             parts.insert(part.id, off);
                         }
                     }
@@ -1709,42 +1734,21 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
             Ok((c, _, _)) if c >= 0 => Some(c),
             _ => None,
         };
-        let earliest = match broker.list_offsets(&topo.source_topic, *p, -2, false).await {
-            Ok((off, _, _)) => off,
+        let earliest = match inputs.earliest(&topo.source_topic, *p).await {
+            Ok(off) => off,
             Err(e) => return fail(&handle, e.message.clone()).await,
         };
         let start = committed.unwrap_or(earliest);
         if start > earliest && !changelog_restored {
             let mut replay = earliest;
             while replay < start && !handle.stop.load(Ordering::Relaxed) {
-                let outcome = match broker.fetch(&topo.source_topic, *p, replay, 200, 1, 4 * 1024 * 1024, false).await {
-                    Ok(o) => o,
-                    Err(e) => return fail(&handle, e.message.clone()).await,
+                let records = match inputs.next(&topo.source_topic, *p, &mut replay, 200).await {
+                    Ok(Some(records)) => records,
+                    Ok(None) => break,
+                    Err(e) => return fail(&handle, e.message).await,
                 };
-                if outcome.records.is_empty() {
-                    break;
-                }
-                for record in &outcome.records {
-                    if record.offset >= start {
-                        break;
-                    }
-                    replay = record.offset + 1;
-                    {
-                        let _ = apply_with_state(
-                            &handle,
-                            &ops,
-                            &PipeRec {
-                                key: record.key.clone(),
-                                value: record.value.clone(),
-                                ts: record.timestamp_ms,
-                                window: None,
-                                precomputed: false,
-                                join_side: false,
-                            },
-                            &topo_name,
-                        )
-                        .await;
-                    }
+                for record in records.into_iter().take_while(|r| r.offset < start) {
+                    let _ = apply_with_state(&handle, &ops, record, false, &topo_name).await;
                 }
             }
         }
@@ -1774,17 +1778,13 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
                     match join_topology_group(&broker, &app_id, &topo.source_topic).await {
                         Ok(m) => {
                             membership = m;
-                            for p in membership.partitions.clone() {
-                                if !offsets.contains_key(&p) {
+                            for &p in &membership.partitions {
+                                if let std::collections::hash_map::Entry::Vacant(entry) = offsets.entry(p) {
                                     let start = match broker.offset_fetch(&app_id, &topo.source_topic, p).await {
                                         Ok((c, _, _)) if c >= 0 => c,
-                                        _ => broker
-                                            .list_offsets(&topo.source_topic, p, -2, false)
-                                            .await
-                                            .map(|(off, _, _)| off)
-                                            .unwrap_or(0),
+                                        _ => inputs.earliest(&topo.source_topic, p).await.unwrap_or(0),
                                     };
-                                    offsets.insert(p, start);
+                                    entry.insert(start);
                                 }
                             }
                             let mut state = handle.state.lock().await;
@@ -1801,53 +1801,20 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
             }
         }
         let mut progressed = false;
-        let mut left_changed: Vec<Vec<u8>> = Vec::new();
+        let mut changed = Vec::new();
         for tp in &table_partitions {
-            let toff = table_offsets[tp];
-            if let Ok(outcome) = broker
-                .fetch(&topo.table_topic, *tp, toff, 100, 1, 4 * 1024 * 1024, false)
-                .await
-            {
-                if outcome.error_code == 0 && !outcome.records.is_empty() {
-                    let mut state = handle.state.lock().await;
-                    for record in &outcome.records {
-                        table_offsets.insert(*tp, record.offset + 1);
-                        if record.key.is_empty() && record.key_null {
-                            continue;
-                        }
-                        if record.value.is_empty() {
-                            state.table.remove(&record.key);
-                        } else {
-                            state.table.insert(record.key.clone(), record.value.clone());
-                        }
-                        left_changed.push(record.key.clone());
-                    }
-                }
+            let toff = table_offsets.get_mut(tp).unwrap();
+            if let Ok(Some(records)) = inputs.next(&topo.table_topic, *tp, toff, 100).await {
+                update_table(&mut handle.state.lock().await.table, records, &mut changed);
             }
         }
         if has_table_table {
-            let mut changed: Vec<Vec<u8>> = Vec::new();
             for tp in &table2_partitions {
-                let toff = table2_offsets[tp];
-                if let Ok(outcome) = broker
-                    .fetch(&topo.join_topic, *tp, toff, 100, 1, 4 * 1024 * 1024, false)
-                    .await
-                {
-                    if outcome.error_code == 0 && !outcome.records.is_empty() {
-                        let mut state = handle.state.lock().await;
-                        for record in &outcome.records {
-                            table2_offsets.insert(*tp, record.offset + 1);
-                            if record.value.is_empty() {
-                                state.table2.remove(&record.key);
-                            } else {
-                                state.table2.insert(record.key.clone(), record.value.clone());
-                            }
-                            changed.push(record.key.clone());
-                        }
-                    }
+                let toff = table2_offsets.get_mut(tp).unwrap();
+                if let Ok(Some(records)) = inputs.next(&topo.join_topic, *tp, toff, 100).await {
+                    update_table(&mut handle.state.lock().await.table2, records, &mut changed);
                 }
             }
-            changed.extend(left_changed.iter().cloned());
             changed.sort_unstable();
             changed.dedup();
             if !changed.is_empty() {
@@ -1883,39 +1850,20 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
         if let Some((joffsets, jops)) = &mut join_state {
             for (_, parts) in joffsets.iter_mut() {
                 for (tp, toff) in parts.iter_mut() {
-                    if let Ok(outcome) = broker
-                        .fetch(&topo.join_topic, *tp, *toff, 100, 1, 4 * 1024 * 1024, false)
-                        .await
-                    {
-                        if outcome.error_code == 0 && !outcome.records.is_empty() {
-                            for record in &outcome.records {
-                                *toff = record.offset + 1;
-                                let outputs = apply_with_state(
-                                    &handle,
-                                    jops,
-                                    &PipeRec {
-                                        key: record.key.clone(),
-                                        value: record.value.clone(),
-                                        ts: record.timestamp_ms,
-                                        window: None,
-                                        precomputed: false,
-                                        join_side: true,
-                                    },
-                                    &topo_name,
-                                )
-                                .await;
-                                for out_rec in outputs {
-                                    let sink_partition =
-                                        (fnv1a(&out_rec.key) % sink_partitions as u64) as i32;
-                                    let out = crate::pb::Record {
-                                        key: out_rec.key,
-                                        value: out_rec.value,
-                                        ..Default::default()
-                                    };
-                                    let _ = broker
-                                        .produce(&topo.sink_topic, sink_partition, &[out], -1, 30_000, 0, -1, -1, -1, None)
-                                        .await;
-                                }
+                    if let Ok(Some(records)) = inputs.next(&topo.join_topic, *tp, toff, 100).await {
+                        for record in records {
+                            let outputs = apply_with_state(&handle, jops, record, true, &topo_name).await;
+                            for out_rec in outputs {
+                                let sink_partition =
+                                    (fnv1a(&out_rec.key) % sink_partitions as u64) as i32;
+                                let out = crate::pb::Record {
+                                    key: out_rec.key,
+                                    value: out_rec.value,
+                                    ..Default::default()
+                                };
+                                let _ = broker
+                                    .produce(&topo.sink_topic, sink_partition, &[out], -1, 30_000, 0, -1, -1, -1, None)
+                                    .await;
                             }
                         }
                     }
@@ -1924,17 +1872,11 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
         }
         for (topic, parts) in cogroup_offsets.iter_mut() {
             for (tp, toff) in parts.iter_mut() {
-                if let Ok(outcome) = broker
-                    .fetch(topic, *tp, *toff, 100, 1, 4 * 1024 * 1024, false)
-                    .await
-                {
-                    if outcome.error_code == 0 && !outcome.records.is_empty() {
-                        let mut state = handle.state.lock().await;
-                        for record in &outcome.records {
-                            *toff = record.offset + 1;
-                            if let Some(v) = parse_i64(&record.value) {
-                                *state.store.entry(record.key.clone()).or_insert(0) += v;
-                            }
+                if let Ok(Some(records)) = inputs.next(topic, *tp, toff, 100).await {
+                    let mut state = handle.state.lock().await;
+                    for record in records {
+                        if let Some(v) = parse_i64(&record.value) {
+                            *state.store.entry(record.key).or_insert(0) += v;
                         }
                     }
                 }
@@ -1950,34 +1892,19 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
                 // restore (see step below) before fetching.
                 continue;
             };
-            let outcome = match broker.fetch(&topo.source_topic, *p, offset, 200, 1, 4 * 1024 * 1024, false).await {
-                Ok(o) => o,
-                Err(e) => return fail(&handle, e.message.clone()).await,
+            let mut next_offset = offset;
+            let records = match inputs.next(&topo.source_topic, *p, &mut next_offset, 200).await {
+                Ok(Some(records)) => records,
+                Ok(None) => continue,
+                Err(e) => return fail(&handle, e.message).await,
             };
-            if outcome.error_code != 0 {
-                return fail(&handle, format!("fetch {}:{} error {}", topo.source_topic, p, outcome.error_code)).await;
-            }
-            if outcome.records.is_empty() {
+            progressed = true;
+            if records.is_empty() {
+                offsets.insert(*p, next_offset);
                 continue;
             }
-            progressed = true;
-            let mut next_offset = offset;
-            for record in &outcome.records {
-                next_offset = record.offset + 1;
-                let outputs = apply_with_state(
-                    &handle,
-                    &ops,
-                    &PipeRec {
-                        key: record.key.clone(),
-                        value: record.value.clone(),
-                        ts: record.timestamp_ms,
-                        window: None,
-                        precomputed: false,
-                        join_side: false,
-                    },
-                    &topo_name,
-                )
-                .await;
+            for record in records {
+                let outputs = apply_with_state(&handle, &ops, record, false, &topo_name).await;
                 for out_rec in outputs {
                     let sink_partition = (fnv1a(&out_rec.key) % sink_partitions as u64) as i32;
                     if let Some(t) = &mut txn {
@@ -2083,13 +2010,6 @@ async fn run_topology(broker: Arc<Broker>, handle: Arc<TopologyHandle>, topo: sp
                 }
                 match broker.end_txn(&app_id, t.producer_id, t.producer_epoch, true).await {
                     Ok(0) => {
-                        let parts: Vec<(String, i32)> =
-                            t.partitions_in_txn.iter().cloned().collect();
-                        if !parts.is_empty() {
-                            let _ = broker
-                                .write_txn_markers(&parts, t.producer_id, t.producer_epoch, true, &app_id)
-                                .await;
-                        }
                         t.partitions_in_txn.clear();
                     }
                     Ok(code) => {
@@ -2158,7 +2078,7 @@ mod tests {
     ) -> Vec<PipeRec> {
         apply_pipeline(
             ops,
-            &PipeRec { key: key.to_vec(), value: value.to_vec(), ts, window: None, precomputed: false, join_side: false },
+            PipeRec { key: key.to_vec(), value: value.to_vec(), ts, window: None, precomputed: false, join_side: false },
             &mut PipelineCtx {
                 store,
                 stream_time,
@@ -2195,6 +2115,23 @@ mod tests {
         // not alphanumeric: no tokens, no panic.
         assert!(tokenize(&[0xff, 0xfe, b'a']).is_empty() || tokenize(&[0xff, 0xfe, b'a']).len() == 1);
         assert_eq!(tokenize(b"caf\xc3\xa9 CAF\xc3\x89").len(), 2);
+    }
+
+    #[test]
+    fn materialized_tables_distinguish_null_keys_and_empty_keys() {
+        let row = |key_null, value: &[u8]| crate::pb::FetchedRecord {
+            key_null,
+            value: value.to_vec(),
+            ..Default::default()
+        };
+        let mut table = HashMap::new();
+        let mut changed = Vec::new();
+        update_table(&mut table, vec![row(false, b"value"), row(true, b"")], &mut changed);
+        assert_eq!(table.get(&Vec::new()).unwrap(), b"value");
+        assert_eq!(changed.len(), 1);
+        update_table(&mut table, vec![row(false, b"")], &mut changed);
+        assert!(table.is_empty());
+        assert_eq!(changed.len(), 2);
     }
 
     #[test]
@@ -2422,15 +2359,15 @@ mod tests {
         let mut records: HashMap<Vec<u8>, Vec<(i64, Option<i64>)>> = HashMap::new();
         let mut st = 0i64;
         let mut jb: Vec<(Vec<u8>, i64, Vec<u8>, bool)> = Vec::new();
-        let left = apply_pipeline(&ops, &PipeRec { key: b"k".to_vec(), value: b"L".to_vec(), ts: 100, window: None, precomputed: false, join_side: false },
+        let left = apply_pipeline(&ops, PipeRec { key: b"k".to_vec(), value: b"L".to_vec(), ts: 100, window: None, precomputed: false, join_side: false },
             &mut PipelineCtx { store: &mut store, stream_time: &mut st, table: &EMPTY_TABLE, sessions: &mut sessions, key_records: &mut records, processors: &mut HashMap::new(), topology_name: "t", join_buffer: &mut jb }).await;
         assert!(left.is_empty(), "no match yet");
-        let joined = apply_pipeline(&ops, &PipeRec { key: b"k".to_vec(), value: b"R".to_vec(), ts: 900, window: None, precomputed: false, join_side: true },
+        let joined = apply_pipeline(&ops, PipeRec { key: b"k".to_vec(), value: b"R".to_vec(), ts: 900, window: None, precomputed: false, join_side: true },
             &mut PipelineCtx { store: &mut store, stream_time: &mut st, table: &EMPTY_TABLE, sessions: &mut sessions, key_records: &mut records, processors: &mut HashMap::new(), topology_name: "t", join_buffer: &mut jb }).await;
         assert_eq!(joined.len(), 1);
         assert_eq!(joined[0].value, b"L:R".to_vec());
         // Different window: no match.
-        let other = apply_pipeline(&ops, &PipeRec { key: b"k".to_vec(), value: b"R2".to_vec(), ts: 2100, window: None, precomputed: false, join_side: true },
+        let other = apply_pipeline(&ops, PipeRec { key: b"k".to_vec(), value: b"R2".to_vec(), ts: 2100, window: None, precomputed: false, join_side: true },
             &mut PipelineCtx { store: &mut store, stream_time: &mut st, table: &EMPTY_TABLE, sessions: &mut sessions, key_records: &mut records, processors: &mut HashMap::new(), topology_name: "t", join_buffer: &mut jb }).await;
         assert!(other.is_empty());
     }

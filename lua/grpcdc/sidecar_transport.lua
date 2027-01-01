@@ -18,6 +18,7 @@
 ---   local host = require("my_host_socket") -- application-provided
 ---   local transport = SidecarTransport.connect(
 ---     function(h, p) return host.connect(h, p) end, "127.0.0.1", 50051)
+local Codec = require("grpcdc.codec")
 local statusModule = require("grpcdc.status")
 local EndOfStream = statusModule.EndOfStream
 
@@ -36,7 +37,7 @@ function SidecarTransport.connect(connector, host, port)
 end
 
 function SidecarTransport:send(data)
-  if self.closedFlag then
+  if self.closedFlag or #data > Codec.MAX_DATA_PAYLOAD + Codec.HEADER_LEN then
     error(EndOfStream, 0)
   end
   self.socket:sendAll(string.pack(">I4", #data) .. data)
@@ -49,6 +50,7 @@ function SidecarTransport:recvMessage()
   local header = self.socket:recvExact(4)
   if header == nil then return nil end
   local len = string.unpack(">I4", header)
+  if len > Codec.MAX_DATA_PAYLOAD + Codec.HEADER_LEN then self:close(); return nil end
   if len == 0 then return "" end
   return self.socket:recvExact(len)
 end

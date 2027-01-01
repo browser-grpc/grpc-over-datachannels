@@ -161,8 +161,20 @@ fn traceNowMs() i64 {
     return std.time.milliTimestamp();
 }
 
+// Opt in from the application root. Freestanding/Wasm builds leave this unset.
+pub const use_rust_control = @hasDecl(@import("root"), "grpcdc_rust_core") and
+    @import("root").grpcdc_rust_core;
+pub const rust_control = if (use_rust_control) @cImport({
+    @cInclude("dc_session.h");
+}) else null;
+
 pub fn parseTraceparent(value: ?[]const u8) ?Parent {
     const v = value orelse return null;
+    if (comptime use_rust_control) {
+        const sampled = rust_control.dc_control_traceparent(v.ptr, v.len);
+        if (sampled < 0) return null;
+        return .{ .trace_id = v[3..35], .span_id = v[36..52], .sampled = sampled != 0 };
+    }
     var it = std.mem.splitScalar(u8, v, '-');
     const version = it.next() orelse return null;
     const trace_id = it.next() orelse return null;

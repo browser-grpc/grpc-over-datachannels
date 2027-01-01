@@ -1,4 +1,6 @@
+#if canImport(Foundation)
 import Foundation
+#endif
 
 func buildOuter() -> Outer {
     let m = Outer()
@@ -31,8 +33,6 @@ func buildP2() -> P2 {
     return m
 }
 
-func hex(_ b: [UInt8]) -> String { b.map { String(format: "%02x", $0) }.joined() }
-
 func unhex(_ s: String) -> [UInt8] {
     var out: [UInt8] = []
     var idx = s.startIndex
@@ -44,29 +44,97 @@ func unhex(_ s: String) -> [UInt8] {
     return out
 }
 
-let goldenHex = CommandLine.arguments[1]
-let golden = unhex(goldenHex)
-let got = OuterStruct.Marshal(buildOuter())
-if got != golden {
-    print("MARSHAL_MISMATCH\n got \(hex(got))\nwant \(goldenHex)")
-    exit(1)
+func checkProtobuf<T: Marshaler & Unmarshaler>(_ text: String, _ make: () -> T) throws {
+    for (index, line) in text.split(separator: "\n").enumerated() {
+        let parts = line.split(separator: " ")
+        let input = unhex(String(parts[0]))
+        let message = make()
+        do {
+            try message.UnmarshalDcChecked(input)
+        } catch {
+            guard parts[1] == "-" else { throw error }
+            // The legacy, non-throwing method must also tolerate bad input.
+            make().UnmarshalDc(input)
+            continue
+        }
+        precondition(parts[1] != "-" && message.MarshalDc() == unhex(String(parts[1])),
+                     "protobuf vector \(index + 1)")
+    }
 }
-let back = OuterStruct.Unmarshal(golden)
-if OuterStruct.Marshal(back) != golden {
-    print("ROUNDTRIP_MISMATCH")
-    exit(1)
+
+func runCorpus(_ first: String, _ second: String, _ fixed: Bool,
+               _ inner: String, _ repeated: String) throws {
+    try checkProtobuf(inner) { Inner() }
+    try checkProtobuf(repeated) { WireSample() }
+
+    #if CORPUS_RPC
+    for payload: [UInt8] in [[0x0a, 1, 0x80], [0x22, 1, 0x80], [0x4a, 1, 0x80]] {
+        do {
+            try Codec.UnmarshalForCodec(false, payload, Outer())
+            fatalError("expected a malformed nested message or map entry to fail the RPC")
+        } catch {}
+    }
+    #endif
+
+    if fixed {
+        // Protobuf decoders must accept both packed and unpacked field 3.
+        let decoded = Outer()
+        decoded.UnmarshalDc([0x1a, 8, 1, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff,
+                             0x1d, 0x2c, 1, 0, 0])
+        precondition(decoded.nums == [1, -2, 300])
+    }
+
+    // Failed decodes must throw before overwriting the previously decoded value.
+    let keep = buildOuter()
+    do {
+        #if CORPUS_RPC
+        try Codec.UnmarshalForCodec(true, [68, 67, 83, 49], keep)
+        #else
+        try keep.UnmarshalStruct([68, 67, 83, 49])
+        #endif
+        fatalError("truncated DCS1 reached the RPC handler")
+    } catch let error as StatusException {
+        precondition(error.code == Wire.CodeInvalidArgument && !error.message.isEmpty)
+    }
+    precondition(keep.inner?.v == "x")
+    let empty = Inner()
+    try empty.UnmarshalStruct(empty.MarshalStruct())
+    precondition(empty.MarshalDc().isEmpty)
+
+    let golden = unhex(first)
+    precondition(OuterStruct.Marshal(buildOuter()) == golden, "DCS1 encode mismatch")
+    precondition(OuterStruct.Marshal(OuterStruct.Unmarshal(golden)) == golden, "DCS1 round trip mismatch")
+
+    // Proto2 shape (msgs2.proto) with explicit defaults and an extension.
+    let golden2 = unhex(second)
+    precondition(P2Struct.Marshal(buildP2()) == golden2, "proto2 DCS1 encode mismatch")
+    precondition(P2Struct.Marshal(P2Struct.Unmarshal(golden2)) == golden2, "proto2 DCS1 round trip mismatch")
 }
-// Proto2 shape (msgs2.proto): explicit defaults, extension.
-let golden2Hex = CommandLine.arguments[2]
-let golden2 = unhex(golden2Hex)
-let got2 = P2Struct.Marshal(buildP2())
-if got2 != golden2 {
-    print("P2_MARSHAL_MISMATCH\n got \(hex(got2))\nwant \(golden2Hex)")
-    exit(1)
-}
-let back2 = P2Struct.Unmarshal(golden2)
-if P2Struct.Marshal(back2) != golden2 {
-    print("P2_ROUNDTRIP_MISMATCH")
-    exit(1)
-}
+
+#if canImport(Foundation)
+let args = CommandLine.arguments
+try runCorpus(args[1], args[2], args[3] == "sfixed32",
+              String(contentsOfFile: args[4], encoding: .utf8),
+              String(contentsOfFile: args[5], encoding: .utf8))
 print("DECODE_OK")
+#else
+// Embedded Swift has no filesystem. The host supplies exactly the same inputs.
+@_extern(c, "read_fixture")
+func readFixture(_ i: Int, _ bytes: UnsafeMutablePointer<UInt8>?, _ len: Int) -> Int
+
+private func fixture(_ i: Int) -> String {
+    let size = readFixture(i, nil, 0)
+    var bytes = [UInt8](repeating: 0, count: size)
+    let read = bytes.withUnsafeMutableBufferPointer { readFixture(i, $0.baseAddress, size) }
+    precondition(read == size)
+    return String(decoding: bytes, as: UTF8.self)
+}
+
+@_cdecl("run_corpus")
+public func run_corpus(_ fixed: Int32) -> Int32 {
+    do {
+        try runCorpus(fixture(0), fixture(1), fixed != 0, fixture(2), fixture(3))
+        return 0
+    } catch { return 1 }
+}
+#endif

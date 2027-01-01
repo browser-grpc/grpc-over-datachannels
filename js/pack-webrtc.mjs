@@ -15,7 +15,9 @@ for (const name of ["webrtc_direct", "signaling_server", "rendezvous_server"]) {
 }
 for (const file of readdirSync("../webrtc/js").filter(name => name.endsWith(".js"))) {
   const source = readFileSync("../webrtc/js/" + file, "utf8");
-  writeFileSync(out + "/webrtc/" + file, source.replaceAll("../../browser-test/", "../cores/"));
+  writeFileSync(out + "/webrtc/" + file, source
+    .replaceAll("../../js/src/", "../../src/")
+    .replaceAll("../../browser-test/", "../cores/"));
 }
 for (const core of ["sctp", "dtls", "ice"]) {
   const dir = "dc_" + core + "_gen";

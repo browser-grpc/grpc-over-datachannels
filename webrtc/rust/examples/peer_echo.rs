@@ -8,8 +8,11 @@
 //! The answerer echoes. Used by JS tests for native cross-language
 //! full-stack checks.
 
+#[path = "support/echo.rs"]
+mod echo;
+
 use dc_webrtc::dcep::ChannelParams;
-use dc_webrtc::endpoint::{DcEndpoint, EndpointEvent};
+use dc_webrtc::endpoint::EndpointEvent;
 use dc_webrtc::mux::PeerMux;
 use dc_webrtc::peer::{Peer, PeerConfig};
 use std::io::{self, BufRead, Write};
@@ -32,16 +35,7 @@ fn loopback_config() -> PeerConfig {
     // interface too (browser tests: Firefox does not pair with
     // loopback-only remote candidates).
     let all_ips = std::env::args().nth(4).map(|a| a == "all-ips").unwrap_or(false);
-    PeerConfig {
-        local_ips: if all_ips { Vec::new() } else { vec![IpAddr::V4(Ipv4Addr::LOCALHOST)] },
-        require_peer_certificate: true,
-        certificate: None,
-        session_resumption: false,
-        session_ticket_key: None,
-        resume_session: None,
-        stun_servers: Vec::new(),
-        turn_servers: Vec::new(),
-    }
+    if all_ips { PeerConfig::default() } else { echo::loopback_config() }
 }
 
 fn loopback_peer() -> Peer {
@@ -62,32 +56,6 @@ fn mux_config() -> PeerConfig {
     config
 }
 
-/// Echo loop for one connected answerer endpoint ("re:" prefix).
-fn echo_loop(endpoint: DcEndpoint) -> io::Result<()> {
-    let mut channels = std::collections::HashMap::new();
-    loop {
-        match endpoint.recv_event_timeout(Duration::from_secs(120)) {
-            Some(EndpointEvent::ChannelOpened { channel }) => {
-                eprintln!("CHANNEL_OPEN stream={}", channel.stream);
-                channels.insert(channel.stream, channel);
-            }
-            Some(EndpointEvent::Message { stream, data, .. }) => {
-                if let Some(channel) = channels.get(&stream) {
-                    let mut reply = b"re:".to_vec();
-                    reply.extend_from_slice(&data);
-                    channel.send_binary(&reply)?;
-                }
-            }
-            Some(EndpointEvent::ChannelClosed { stream }) => {
-                eprintln!("CHANNEL_CLOSED stream={stream}");
-                channels.remove(&stream);
-            }
-            None => return Ok(()),
-            _ => {}
-        }
-    }
-}
-
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let mode = args.get(1).map(|s| s.as_str()).unwrap_or("");
@@ -102,7 +70,7 @@ fn main() -> io::Result<()> {
             eprintln!("ANSWER_WRITTEN");
             let endpoint = peer.connect()?;
             eprintln!("CONNECTED");
-            echo_loop(endpoint)
+            echo::serve(endpoint, b"re:", Duration::from_secs(120), true)
         }
         "mux-answerer" => {
             // Two pairs over one PeerMux socket; SDP via
@@ -118,10 +86,10 @@ fn main() -> io::Result<()> {
                 peers.push(peer);
             }
             let mut handles = Vec::new();
-            for mut peer in peers {
+            for peer in peers {
                 handles.push(std::thread::spawn(move || {
                     let endpoint = peer.connect()?;
-                    echo_loop(endpoint)
+                    echo::serve(endpoint, b"re:", Duration::from_secs(120), true)
                 }));
             }
             eprintln!("MUX_ANSWERER_READY");
@@ -227,7 +195,7 @@ fn main() -> io::Result<()> {
                     io::stdout().flush()?;
                     continue;
                 }
-                channel.send_binary(line.as_bytes())?;
+                channel.send_binary_owned(line.into_bytes())?;
                 match endpoint.recv_event_timeout(Duration::from_secs(15)) {
                     Some(EndpointEvent::Message { data, .. }) => {
                         println!("{}", String::from_utf8_lossy(&data));

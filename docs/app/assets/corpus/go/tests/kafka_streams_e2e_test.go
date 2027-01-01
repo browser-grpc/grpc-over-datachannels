@@ -1,8 +1,8 @@
 package grpcdc_test
 
 // Kafka Streams generated-scenario interpreter (Go): runs
-// the the streams scenario spec table stamped into
-// kafka_streams_scenarios_generated.go. Env-gated like the
+// the scenario table stamped into
+// kafka_streams_scenarios_generated_test.go. Env-gated like the
 // other kafka suites (KAFKA_E2E_PROXY_ADDR).
 
 import (
@@ -118,44 +118,29 @@ func TestKafkaStreamsScenarios(t *testing.T) {
 					time.Sleep(250 * time.Millisecond)
 				}
 			}
-			// Final sink values.
-			stream, err := kafka.Consume(ctx, &kafkav1.ConsumeRequest{
-				Topic: sink, Partition: 0, Offset: 0, MaxRecords: 200,
+			// Keys can arrive before the last update to an earlier key.
+			readCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			stream, err := kafka.Consume(readCtx, &kafkav1.ConsumeRequest{
+				Topic: sink, Partition: 0, Offset: 0, MaxRecords: 1,
 			})
 			if err != nil {
 				t.Fatalf("consume sink: %v", err)
 			}
 			final := map[string]string{}
-			type chunkRes struct {
-				chunk *kafkav1.ConsumeResponse
-				err   error
-			}
-			chunkCh := make(chan chunkRes, 1)
-			go func() {
-				for {
-					chunk, err := stream.Recv()
-					chunkCh <- chunkRes{chunk, err}
-					if err != nil {
-						return
-					}
+			for i := 0; i < sc.SinkRecords; {
+				chunk, err := stream.Recv()
+				if err != nil {
+					t.Fatalf("sink after %d of %d records: %v", i, sc.SinkRecords, err)
 				}
-			}()
-			deadline := time.After(20 * time.Second)
-		outer:
-			for len(final) < len(sc.Sink) {
-				select {
-				case res := <-chunkCh:
-					if res.err != nil {
-						break outer
-					}
-					for _, r := range res.chunk.Records {
-						final[string(r.Key)] = string(r.Value)
-					}
-				case <-deadline:
-					break outer
+				if chunk.ErrorCode != 0 || len(chunk.Records) > 1 {
+					t.Fatalf("unexpected sink chunk: %+v", chunk)
+				}
+				for _, r := range chunk.Records {
+					final[string(r.Key)] = string(r.Value)
+					i++
 				}
 			}
-			_ = stream
 			if len(final) != len(sc.Sink) {
 				t.Fatalf("sink final: got %v want %v", final, sc.Sink)
 			}

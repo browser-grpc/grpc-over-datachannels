@@ -29,7 +29,7 @@ reassembly layer are needed:
 | Type | Name       | Direction       | Payload |
 |------|------------|-----------------|---------|
 | 0x01 | HEADERS    | both, first     | UTF-8 JSON: `{"path":"/pkg.Service/Method","metadata":{"k":"v"}}` (client→server); `{"metadata":{...}}` for server initial metadata |
-| 0x02 | DATA       | both            | exactly one serialized protobuf message, raw bytes |
+| 0x02 | DATA       | both            | one serialized message, protobuf by default or DCS1 when selected |
 | 0x03 | TRAILERS   | server→client   | UTF-8 JSON: `{"code":0,"message":""}` — terminal, carries the gRPC status; with trailing metadata: `{"code":0,"message":"","metadata":{...}}` |
 | 0x04 | HALF_CLOSE | client→server   | empty — client will send no more DATA |
 | 0x05 | RST        | both            | UTF-8 JSON: `{"code":1,"message":"..."}` — aborts the stream |
@@ -52,9 +52,13 @@ and new peers inter-operate.
   created the channel, even ids when it answered — so two peers that both
   act as client never collide. A `Channel`/`Server` pair over one channel
   therefore supports bidirectional calling (`DcPeer` in Rust).
-- A call is: HEADERS (client) → HEADERS (server, initial metadata) →
-  DATA* → HALF_CLOSE (client) → DATA* → TRAILERS (server, terminal).
-  Unary is the degenerate case of one DATA frame in each direction.
+- The client sends HEADERS, zero or more DATA frames and HALF_CLOSE.
+  The server can send initial HEADERS and DATA while the request is
+  still open. A successful unary call carries one DATA in each direction.
+- Server TRAILERS end the call, including a trailers-only error returned
+  before the client finishes writing. For example, an unknown method can
+  return `UNIMPLEMENTED` on HEADERS alone. The DCS1 adapter preserves
+  this status when queued request DATA or HALF_CLOSE crosses it.
 - Either side may send RST at any time to abort; unknown stream ids,
   malformed frames, and calls to unregistered methods close with
   `UNIMPLEMENTED` / `INTERNAL` trailers instead of crashing the endpoint.
@@ -222,16 +226,16 @@ bounded queues). Per-stream flow-control windows are a v2 concern.
 
 ## Deliberate divergence from gRPC-over-HTTP/2
 
-No HTTP/2, no HPACK, no LPM: one DataChannel message == one protobuf
-message. HEADERS/TRAILERS payloads are JSON rather than HTTP header blocks
-so both runtimes stay dependency-light and debuggable; every other gRPC
-concept (paths, methods, streaming shapes, status codes, metadata,
-deadlines via RST) maps one-to-one.
+Each DataChannel DATA frame carries one serialized message.
+DataChannel message boundaries replace the HTTP/2 length prefix.
+HEADERS and TRAILERS carry JSON. Paths, methods, streaming shapes,
+status codes, metadata and deadline cancellation map to gRPC.
 
 ## Struct codec (opt-in)
 
-Protobuf is the default and the interop format. Plugins accept
-`struct_codec=true` and additionally generate a Cap'n-Proto-style
+Protobuf is the default. The optional DCS1 encoding has two entry
+points. `codec=dcs1` generates a local binding for the checked Rust
+and Wasm adapters. `struct_codec=true` adds legacy typed helpers for a
 packed layout per message (`MarshalStructDC` / `UnmarshalStructDC`
 in Go, `marshal_struct` / `unmarshal_struct` in Rust, companion
 `*Struct` types elsewhere). One shared, descriptor-driven
@@ -243,14 +247,53 @@ run `scripts/test-struct-corpus.py`):
 
 - header: magic `DCS1`, total length, FNV-1a schema fingerprint
   of the message full name, presence bitmap words;
-- fixed area: one slot per field in field-number order (8 bytes
-  for varint-family/fixed64/double, 4 for fixed32/float, offset+
-  length for string/bytes/message/repeated/map);
+- fixed area: one slot per field in field-number order. Singular
+  fixed32, sfixed32 and float take 4 bytes. All other slots take
+  8 bytes, including every repeated field. Strings, bytes and
+  messages store a 32-bit offset and byte length. Repeated fields
+  and maps store a 32-bit offset and element count;
 - variable area: raw strings/bytes, nested struct encodings,
   packed repeated scalars, element tables, and map entries with
   sorted keys; unknown-fields bytes form the tail.
 
-Presence is proto3-style throughout: a singular field is
+**DCS1 upgrade note for v0.60.0.** Older implementations could
+reserve only four bytes for the offset and count of a repeated
+fixed32, sfixed32 or float, letting the next field overwrite the
+count. Each such element still occupies four bytes in the variable
+area. Regenerate and upgrade both endpoints together for schemas
+with these fields, or use standard protobuf during migration.
+Damaged counts cannot reliably be recovered from old messages.
+
+### Checked DCS1 adapters
+
+Each initiating adapter sets request metadata `dc-codec` to
+`struct-v1/<id>`. The ID consists of 64 lowercase hexadecimal digits
+from SHA-256 over the canonical method layout. It includes the RPC
+path and shape, both message types, reachable fields, presence and
+oneof rules, defaults and enum definitions. See the
+[canonical encoding](rust/src/dcs1.rs) and
+[independent Echo implementation](oracle/go-interop/dcs1-oracle/main.go).
+The embedded per-message name fingerprint still occupies its original
+slot. It cannot detect layout changes on its own.
+
+Before interpreting DATA the receiver checks the marker against its
+own schema. A mismatched method ID fails with `FAILED_PRECONDITION`.
+An unsupported marker fails with `UNIMPLEMENTED`. A request without
+a marker uses protobuf. The reply uses the request encoding. Endpoints
+must never infer an encoding from the first four bytes of DATA or retry
+a call in a different encoding. The marker is reserved for the adapter
+and is removed before dispatch. It conveys no authorization.
+
+A checked conversion retains explicitly encoded defaults and requires
+all proto2 required fields. Callers must supply at most one value for
+a singular field and at most one arm per oneof. See the
+[encoding guide](DCS1.md) for migration, limits and the separate HTTP
+profiles. The transport, stream IDs, non-DATA frames and statuses keep
+their original framing.
+
+### Legacy typed helpers
+
+Presence uses proto3-style defaults. A singular field is
 present iff its value is non-default (nonzero / non-empty).
 Proto2 messages transcode with the same rule — an explicitly
 set proto2 field whose value equals its default (e.g. an
@@ -265,7 +308,7 @@ supported by any plugin (generation rejects TYPE_GROUP). The
 corpus locks these semantics with a second proto2 shape
 (`conformance/struct/msgs2.proto`, `golden2.hex`).
 
-All tier-1 languages negotiate the codec the same way: channel
+For the legacy protocol, both channel
 and server opt in with `SetStructCodec` / `setStructCodec` /
 `set_struct_codec` (Go, JS-style, and Rust/Dart spellings per
 language): the client sends HEADERS `dc-codec: struct-v1`, the
@@ -273,9 +316,8 @@ server decodes and answers in kind only when it is also enabled;
 an explicit marker against a protobuf-only server (or any other
 `dc-codec` value) fails `UNIMPLEMENTED`. Messages generated
 without `struct_codec=true` have no struct codec and fail
-`INTERNAL` if one is negotiated for them. Use the struct codec
-for low-latency internal paths and transcode at interop
-boundaries; coverage: `go/struct_codec_test.go`,
+`INTERNAL` if one is negotiated for them. For examples see
+`go/struct_codec_test.go`,
 `rust/tests/struct_codec.rs`, `rust/tests/structdc_corpus.rs`,
 `rust/tests/structdc_negotiation.rs`, and a `TestStructCodec`
 negotiation test in every other tier-1 language's suite (Java,
@@ -292,7 +334,12 @@ language with a generated runtime:
   `grpc-dc/stdio`, Go `NewStdioTransport`/`DialUds`) frame
   messages as a 4-byte big-endian length prefix plus the
   frame, so a plugin process speaks grpc-dc to the host
-  without a WebRTC stack.
+  without a WebRTC stack. The Rust and Go RPC endpoints and the C and Lua stdio examples can discard
+  an oversized DATA frame in bounded chunks and reset only that RPC.
+  Recovery requires matching IPC and DATA lengths, a complete body
+  and at most 64 MiB including the header. A lost boundary closes
+  the reader. Raw IPC readers still get an immediate limit error
+  before any body allocation.
 - **Runtime registration.** Services register and unregister
   after serve (`Server::serve_handle` + endpoint registry in
   Rust, `addService`/`removeService` in JS, mutex-guarded

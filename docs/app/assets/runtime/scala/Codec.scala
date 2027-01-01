@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets
  * grpc-dc codegen.
  */
 object Codec {
+
   val HEADER_LEN: Int = 9
 
   /** HEADERS metadata key a client sends to request the struct codec for a call. */
@@ -32,39 +33,46 @@ object Codec {
 
   /** Build one DataChannel message: header + payload. */
   def encodeFrame(frameType: Int, streamId: Long, payload: Array[Byte]): Array[Byte] = {
-    if (!Wire.isFrameType(frameType)) {
-      throw StatusException(Wire.CODE_INVALID_ARGUMENT, s"unknown frame type $frameType")
+    val core = Tracing.control
+    val head = new Array[Byte](HEADER_LEN)
+    if (core != null) {
+      val r = core.writeFrame(frameType, streamId, payload.length, head)
+      if (r == -3) throw StatusException(Wire.CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
+      if (r != HEADER_LEN) throw StatusException(Wire.CODE_INVALID_ARGUMENT, "unknown frame type " + frameType)
+    } else {
+      if (!Wire.isFrameType(frameType)) throw StatusException(Wire.CODE_INVALID_ARGUMENT, "unknown frame type " + frameType)
+      if (frameType == Wire.FRAME_DATA && payload.length > MAX_DATA_PAYLOAD) throw StatusException(Wire.CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
+      head(0) = frameType.toByte
+      putU32(head, 1, streamId)
+      putU32(head, 5, payload.length.toLong)
     }
-    if (frameType == Wire.FRAME_DATA && payload.length > MAX_DATA_PAYLOAD) {
-      throw StatusException(Wire.CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
-    }
+    if (payload.length > Int.MaxValue - HEADER_LEN) throw StatusException(Wire.CODE_INVALID_ARGUMENT, "payload length exceeds host range")
     val out = new Array[Byte](HEADER_LEN + payload.length)
-    out(0) = frameType.toByte
-    putU32(out, 1, streamId)
-    putU32(out, 5, payload.length.toLong)
+    System.arraycopy(head, 0, out, 0, HEADER_LEN)
     System.arraycopy(payload, 0, out, HEADER_LEN, payload.length)
     out
   }
 
   /** Parse one DataChannel message. */
   def decodeFrame(data: Array[Byte]): Frame = {
-    if (data.length < HEADER_LEN) {
-      throw StatusException(
-        Wire.CODE_INVALID_ARGUMENT,
-        s"frame shorter than 9-byte header: ${data.length} bytes")
+    if (data.length < HEADER_LEN) throw StatusException(Wire.CODE_INVALID_ARGUMENT, "frame shorter than 9-byte header: " + data.length + " bytes")
+    val core = Tracing.control
+    val size = data.length - HEADER_LEN
+    var tag = 0L
+    if (core != null) {
+      tag = core.readFrame(data)
+    } else if (getU32(data, 5) != size.toLong) {
+      tag = -2L
+    } else if ((data(0).toInt & 255) == Wire.FRAME_DATA && size > MAX_DATA_PAYLOAD) {
+      tag = -3L
+    } else {
+      tag = (data(0).toInt & 255) * 4294967296L + getU32(data, 1)
     }
-    val length = getU32(data, 5)
-    if (length != (data.length - HEADER_LEN).toLong) {
-      throw StatusException(
-        Wire.CODE_INVALID_ARGUMENT,
-        s"payload length $length does not match message size ${data.length}")
-    }
-    if (data(0).toInt == Wire.FRAME_DATA && length > MAX_DATA_PAYLOAD) {
-      throw StatusException(Wire.CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
-    }
-    val payload = new Array[Byte](data.length - HEADER_LEN)
-    System.arraycopy(data, HEADER_LEN, payload, 0, payload.length)
-    Frame(data(0).toInt & 0xff, getU32(data, 1), payload)
+    if (tag == -3L) throw StatusException(Wire.CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB")
+    if (tag < 0L) throw StatusException(Wire.CODE_INVALID_ARGUMENT, "payload length " + getU32(data, 5) + " does not match message size " + data.length)
+    val payload = new Array[Byte](size)
+    System.arraycopy(data, HEADER_LEN, payload, 0, size)
+    Frame((tag >>> 32).toInt, tag & 0xffffffffL, payload)
   }
 
   def putU32(out: Array[Byte], off: Int, value: Long): Unit = {
@@ -83,6 +91,10 @@ object Codec {
   class Headers(val path: String, val metadata: Map[String, String])
 
   def headersFrame(streamId: Long, path: String, metadata: Map[String, String]): Array[Byte] = {
+    val core = Tracing.control
+    if (core != null) {
+      return encodeFrame(Wire.FRAME_HEADERS, streamId, core.writeJson(Wire.FRAME_HEADERS, if (path == null) 0 else 1, Option(path).getOrElse(""), metadata))
+    }
     val sb = new StringBuilder("{")
     var first = true
     if (path != null) {
@@ -105,7 +117,9 @@ object Codec {
   }
 
   def parseHeaders(payload: Array[Byte]): Headers = {
-    val body = parseJsonObject(new String(payload, StandardCharsets.UTF_8))
+    val core = Tracing.control
+    val body = if (core != null) core.readJson(Wire.FRAME_HEADERS, payload)
+        else parseJsonObject(new String(payload, StandardCharsets.UTF_8))
     val metadata = scala.collection.mutable.LinkedHashMap[String, String]()
     body.get("metadata") match {
       case Some(md: Map[_, _]) =>
@@ -125,6 +139,8 @@ object Codec {
     if (timeout.isNegative || timeout.isZero) return "0m"
     if (timeout.getSeconds >= 359999996400L) return "99999999H"
     val ms = timeout.toMillis + (if (timeout.getNano % 1000000 == 0) 0 else 1)
+    val core = Tracing.control
+    if (core != null) return core.encode(ms)
     if (ms <= 99999999L) return s"${ms}m"
     val secs = (ms - 1) / 1000 + 1
     if (secs <= 99999999L) return s"${secs}S"
@@ -136,8 +152,10 @@ object Codec {
   /** Decoded grpc-timeout, or null when malformed/absent. */
   def parseTimeout(text: String): java.time.Duration = {
     if (text == null || text.length < 2 || text.length > 9) return null
+    val core = Tracing.control
+    if (core != null) return core.parse(text.getBytes(StandardCharsets.UTF_8))
     val digits = text.dropRight(1)
-    if (!digits.forall(_.isDigit)) return null
+    if (!digits.forall(c => c >= '0' && c <= '9')) return null
     val n = digits.toLong
     text.last match {
       case 'H' => java.time.Duration.ofHours(n)
@@ -150,7 +168,21 @@ object Codec {
     }
   }
 
+  private[grpcdc] def deadlineNanos(duration: java.time.Duration): Long = {
+    val now = System.nanoTime()
+    val room = Long.MaxValue - math.max(0L, now)
+    val delta = if (duration.isNegative) 0L
+      else if (duration.compareTo(java.time.Duration.ofNanos(room)) >= 0) room
+      else duration.toNanos
+    val end = now + delta
+    if (end == -1L) -2L else end
+  }
+
   def statusFrame(frameType: Int, streamId: Long, status: StatusException): Array[Byte] = {
+    val core = Tracing.control
+    if (core != null) {
+      return encodeFrame(frameType, streamId, core.writeJson(Wire.FRAME_TRAILERS, status.code, Option(status.getMessage).getOrElse(""), status.trailers))
+    }
     val sb = new StringBuilder
     sb.append("{\"code\":").append(status.code)
       .append(",\"message\":").append(jsonString(Option(status.getMessage).getOrElse("")))
@@ -170,7 +202,9 @@ object Codec {
 
   def parseStatus(payload: Array[Byte]): StatusException = {
     try {
-      val body = parseJsonObject(new String(payload, StandardCharsets.UTF_8))
+      val core = Tracing.control
+      val body = if (core != null) core.readJson(Wire.FRAME_TRAILERS, payload)
+          else parseJsonObject(new String(payload, StandardCharsets.UTF_8))
       val code = body("code").asInstanceOf[Number].intValue
       val message = body.getOrElse("message", null)
       val status = StatusException(code, if (message == null) "" else message.toString)
@@ -181,7 +215,7 @@ object Codec {
       }
       status
     } catch {
-      case e: RuntimeException => StatusException(Wire.CODE_UNKNOWN, "malformed trailers")
+      case e: Exception => StatusException(Wire.CODE_UNKNOWN, "malformed trailers")
     }
   }
 

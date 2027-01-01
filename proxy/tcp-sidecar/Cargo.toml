@@ -1,0 +1,37 @@
+[package]
+name = "tcp-sidecar"
+version = "0.1.0"
+edition = "2021"
+description = "Userspace TCP leg (smoltcp) for the grpc-dc native wrapper: dc <-> http2 <-> stock gRPC server with a selectable OS/smoltcp TCP leg"
+license = "Apache-2.0"
+
+[features]
+default = []
+ipv6 = ["smoltcp/proto-ipv6"]
+http2-tls = ["grpc-dc/http2-tls", "tokio/process", "tokio/signal"]
+
+[[bin]]
+name = "grpc-dc-h2"
+path = "src/bin/grpc-dc-h2.rs"
+required-features = ["http2-tls"]
+
+[[example]]
+name = "http2_timing"
+required-features = ["http2-tls"]
+
+[dev-dependencies]
+serde_json = "1"
+
+[dependencies]
+grpc-dc = { path = "../../rust", features = ["webrtc"] }
+dc-webrtc = { path = "../../webrtc/rust" }
+smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp", "medium-ip"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "io-util"] }
+bytes = "1"
+futures-util = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+mio = { version = "1", default-features = false, features = ["os-poll", "os-ext"] }

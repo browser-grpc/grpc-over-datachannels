@@ -15,24 +15,22 @@ public sealed class ListTopologiesResponse : IMarshaler, IUnmarshaler {
     public byte[] MarshalDc() {
         var w = new Kafka_streamsPb.Writer();
         if (Topologies != null) foreach (var x in Topologies) w.BytesField(1, x.MarshalDc());
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Topologies = new System.Collections.Generic.List<TopologyInfo>();
-        var r = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = Kafka_streamsPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     var item = new TopologyInfo();
                     item.UnmarshalDc(field.BytesValue);
                     Topologies.Add(item);
                     break;
                 }
-                default: UnknownFields = Kafka_streamsPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

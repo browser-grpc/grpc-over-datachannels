@@ -18,27 +18,25 @@ public sealed class OutRecord : IMarshaler, IUnmarshaler {
         var w = new Kafka_streams_processorPb.Writer();
         if (Key != null && Key.Length > 0) w.BytesField(1, Key);
         if (Value != null && Value.Length > 0) w.BytesField(2, Value);
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Key = new byte[0];
         Value = new byte[0];
-        var r = new Kafka_streams_processorPb.Reader(data);
-        Kafka_streams_processorPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = Kafka_streams_processorPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Key = field.BytesValue;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     Value = field.BytesValue;
                     break;
                 }
-                default: UnknownFields = Kafka_streams_processorPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

@@ -133,7 +133,6 @@ fn ffi_error_paths() {
 fn ffi_subscribe_stream() {
     let Some(broker) = broker_or_skip() else { return };
     unsafe {
-        use grpc_dc::Message;
         let h = new_handle(&broker);
         let topic = unique_topic("grpc-dc-ffi-sub");
         let group = unique_topic("grpc-dc-ffi-group");
@@ -207,7 +206,6 @@ fn ffi_stream_free_mid_stream_keeps_connection() {
     unsafe {
         let h = new_handle(&broker);
         let topic = unique_topic("grpc-dc-ffi-cancel");
-        use grpc_dc::Message;
         // Create topic through the ABI.
         let req = kafka_native::pb::CreateTopicsRequest {
             topics: vec![kafka_native::pb::NewTopic {

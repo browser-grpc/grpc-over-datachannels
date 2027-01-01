@@ -6,13 +6,12 @@ import Foundation
 import Glibc
 #endif
 
-/// Cleartext HTTP/2 frame transport (RFC 9113, generated from
+/// HTTP/2 frame transport (RFC 9113, generated from
 /// http2-spec.rkt) over a POSIX TCP socket: a generated client
 /// can dial a stock gRPC server directly (grpc-java server,
 /// grpc-go server), no bridge process. Client endpoints only.
-/// TLS is not offered: Swift has no stdlib TLS on this
-/// platform, so DialTls throws CodeUnimplemented with that
-/// message rather than silently dialing cleartext.
+/// DialTls uses the optional Rust client for verified TLS and h2 ALPN.
+/// Set GRPC_DC_HTTP2_LIB to its absolute shared-library path.
 public final class Http2Transport: Transport {
     public static let H2Data = 0x0
     public static let H2Headers = 0x1
@@ -21,6 +20,7 @@ public final class Http2Transport: Transport {
     public static let H2Ping = 0x6
     public static let H2WindowUpdate = 0x8
     public static let H2Continuation = 0x9
+    private static let resetCodes = [13, 13, 13, 8, 13, 13, 13, 14, 1, 13, 13, 8, 7, 13]
     public static let FlagEndStream = 0x1
     public static let FlagEndHeaders = 0x4
     public static let FlagAck = 0x1
@@ -537,30 +537,67 @@ public final class Http2Transport: Transport {
     private var compressOut = Set<UInt32>()
     private var decompressIn = Set<UInt32>()
     private var closedFlag = false
+    private var socketClosed = false
     private var recvBuffer: [UInt8] = []
 
     /// Cleartext (h2c, prior knowledge) connection to authority.
     public static func Dial(_ authority: String) throws -> Http2Transport {
-        return try Http2Transport(authority, tls: false)
+        return try Http2Transport(authority)
     }
 
-    /// TLS is not offered by the generated Swift transport (no
-    /// stdlib TLS on this platform): throws CodeUnimplemented.
-    public static func DialTls(_ authority: String) throws -> Http2Transport {
-        throw StatusException(Wire.CodeUnimplemented,
-                              "generated Swift HTTP/2 transport has no TLS (no stdlib TLS on this platform)")
-    }
-
-    private init(_ authority: String, tls: Bool) throws {
-        self.authority = authority
-        self.scheme = tls ? "https" : "http"
-        var host = authority
-        var port = tls ? 443 : 80
-        if let colon = authority.lastIndex(of: ":") {
-            host = String(authority[authority.startIndex..<colon])
-            port = Int(authority[authority.index(after: colon)...]) ?? port
+    // Resolve once. Keep the handle open because the library owns TLS workers.
+    private typealias TlsDial = @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>) -> Int32
+    private static let tlsDial: TlsDial? = {
+        guard let path = ProcessInfo.processInfo.environment["GRPC_DC_HTTP2_LIB"], path.hasPrefix("/"),
+              let lib = dlopen(path, RTLD_NOW | RTLD_LOCAL) else { return nil }
+        guard let symbol = dlsym(lib, "grpc_dc_http2_tls_dial_v1") else {
+            dlclose(lib)
+            return nil
         }
-        self.fd = try Http2Transport.connect(host, port)
+        return unsafeBitCast(symbol, to: TlsDial.self)
+    }()
+
+    /// Verified TLS with ALPN h2. The authority supplies the default TLS
+    /// name. Use caFile for a private root or omit it for the system bundle.
+    public static func DialTls(_ authority: String, serverName: String = "", caFile: String = "") throws -> Http2Transport {
+        guard let dial = tlsDial else {
+            throw StatusException(Wire.CodeUnavailable, "set GRPC_DC_HTTP2_LIB to the absolute path of the http2-tls library")
+        }
+        guard ![authority, serverName, caFile].contains(where: { $0.utf8.contains(0) }) else {
+            throw StatusException(Wire.CodeInvalidArgument, "invalid TLS argument")
+        }
+        let fd = authority.withCString { endpoint in
+            serverName.withCString { name in
+                caFile.withCString { ca in dial(endpoint, name, ca) }
+            }
+        }
+        switch fd {
+        case -1: throw StatusException(Wire.CodeInvalidArgument, "invalid HTTP/2 TLS argument")
+        case -2: throw StatusException(Wire.CodeUnavailable, "TLS configuration failed")
+        case -3: throw StatusException(Wire.CodeUnavailable, "TCP connection failed")
+        case -4: throw StatusException(Wire.CodeUnavailable, "TLS handshake failed")
+        case 0...: return try Http2Transport(authority, verifiedFD: fd)
+        default: throw StatusException(Wire.CodeUnavailable, "TLS bridge unavailable")
+        }
+    }
+
+    private init(_ authority: String, verifiedFD: Int32? = nil) throws {
+        self.authority = authority
+        self.scheme = verifiedFD == nil ? "http" : "https"
+        if let fd = verifiedFD {
+            self.fd = fd
+        } else {
+            var host = authority
+            var port = 80
+            if let colon = authority.lastIndex(of: ":") {
+                host = String(authority[authority.startIndex..<colon])
+                guard let value = UInt16(authority[authority.index(after: colon)...]), value != 0 else {
+                    throw StatusException(Wire.CodeInvalidArgument, "invalid port")
+                }
+                port = Int(value)
+            }
+            self.fd = try Http2Transport.connect(host, port)
+        }
         // Connection preface + an empty SETTINGS frame.
         WriteRaw([UInt8]("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".utf8))
         WriteFrame(Http2Transport.H2Settings, 0, 0, [])
@@ -573,6 +610,11 @@ public final class Http2Transport: Transport {
         let fd = Glibc.socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
         if fd < 0 {
             throw StatusException(Wire.CodeUnavailable, "socket() failed")
+        }
+        var one: Int32 = 1
+        guard Glibc.setsockopt(fd, Int32(IPPROTO_TCP), TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            Glibc.close(fd)
+            throw StatusException(Wire.CodeUnavailable, "cannot set TCP_NODELAY")
         }
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
@@ -601,6 +643,7 @@ public final class Http2Transport: Transport {
     private func WriteRaw(_ bytes: [UInt8]) {
         sendLock.lock()
         defer { sendLock.unlock() }
+        if socketClosed { return }
         var off = 0
         while off < bytes.count {
             let n = bytes.withUnsafeBytes { raw -> Int in
@@ -652,6 +695,16 @@ public final class Http2Transport: Transport {
     }
 
     private func ReaderLoop() {
+        // Only the reader releases the descriptor. Close wakes recv, and
+        // the send lock prevents concurrent writes to a recycled number.
+        defer {
+            MarkClosed()
+            sendLock.lock()
+            socketClosed = true
+            Glibc.close(fd)
+            sendLock.unlock()
+            queue.Close()
+        }
         var chunk = [UInt8](repeating: 0, count: 65536)
         while true {
             let n = chunk.withUnsafeMutableBytes { raw -> Int in
@@ -673,20 +726,17 @@ public final class Http2Transport: Transport {
                     | (UInt32(recvBuffer[7]) << 8) | UInt32(recvBuffer[8])
                 let payload = Array(recvBuffer[9..<(9 + len)])
                 recvBuffer.removeFirst(9 + len)
-                if !OnFrame(type, flags, streamId, payload) {
-                    MarkClosed()
-                    queue.Close()
-                    return
-                }
+                if !OnFrame(type, flags, streamId, payload) { return }
             }
         }
-        MarkClosed()
-        queue.Close()
     }
 
     private func MarkClosed() {
         cond.lock()
-        closedFlag = true
+        if !closedFlag {
+            closedFlag = true
+            _ = Glibc.shutdown(fd, Int32(SHUT_RDWR))
+        }
         cond.broadcast()
         cond.unlock()
     }
@@ -737,7 +787,12 @@ public final class Http2Transport: Transport {
                 WriteFrame(Http2Transport.H2Ping, Http2Transport.FlagAck, 0, payload)
             }
         case Http2Transport.H2RstStream:
-            Emit(Wire.FrameRst, streamId, [UInt8]("{\"code\":8,\"message\":\"rst stream\"}".utf8))
+            let reset = payload.count == 4 ? payload.reduce(0) { ($0 << 8) | Int($1) } : -1
+            let codes = Http2Transport.resetCodes
+            let code = codes.indices.contains(reset) ? codes[reset] : Wire.CodeUnknown
+            if let frame = try? Codec.StatusFrame(Wire.FrameRst, streamId, StatusException(code, "rst stream")) {
+                queue.Add(frame)
+            }
         case Http2Transport.H2Headers, Http2Transport.H2Continuation:
             var block = headerBlocks[streamId] ?? []
             block.append(contentsOf: payload)
@@ -955,7 +1010,6 @@ public final class Http2Transport: Transport {
 
     public func Close() {
         MarkClosed()
-        _ = Glibc.shutdown(fd, Int32(SHUT_RDWR))
-        Glibc.close(fd)
+        queue.Close()
     }
 }

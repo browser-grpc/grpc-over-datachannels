@@ -17,15 +17,10 @@ public final class ClientConfigureRequest implements grpcdc.Marshaler, grpcdc.Un
     @Override
     public byte[] marshalDc() {
         MessagesPb.Writer pbW = new MessagesPb.Writer();
-        if (types != null && !types.isEmpty()) {
-            MessagesPb.Writer pbPayload = new MessagesPb.Writer();
-            for (RpcType pbX : types) pbPayload.varint(pbX.number);
-            pbW.bytesField(1, pbPayload.toBytes());
-        }
+        pbW.packed(1, types, (pbOut, pbX) -> pbOut.varint(pbX.number));
         if (metadata != null) for (ClientConfigureRequest.Metadata pbX : metadata) pbW.bytesField(2, pbX.marshalDc());
         if (timeoutSec != 0) { pbW.tag(3, 0); pbW.varint(timeoutSec); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -34,31 +29,23 @@ public final class ClientConfigureRequest implements grpcdc.Marshaler, grpcdc.Un
         types = new java.util.ArrayList<>();
         metadata = new java.util.ArrayList<>();
         timeoutSec = 0;
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
-                    if (pbField.wire == 2) {
-                        MessagesPb.Reader pbSub = new MessagesPb.Reader(pbField.bytesValue);
-                        while (!pbSub.done()) {
-                            types.add(RpcType.fromNumber((int) pbSub.varint()));
-                        }
-                    } else {
-                        types.add(RpcType.fromNumber((int) pbField.varintValue));
-                    }
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0, (1 << 3) | 2 -> {
+                    pbField.numbers(0, pbValue -> types.add(RpcType.fromNumber((int) pbValue)));
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     ClientConfigureRequest.Metadata pbItem = new ClientConfigureRequest.Metadata();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     metadata.add(pbItem);
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     timeoutSec = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
     public static final class Metadata implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         public RpcType type = RpcType.EMPTY_CALL;
@@ -78,8 +65,7 @@ public final class ClientConfigureRequest implements grpcdc.Marshaler, grpcdc.Un
         if (type != null && type.number != 0) { pbW.tag(1, 0); pbW.varint(type.number); }
         pbW.stringField(2, key);
         pbW.stringField(3, value);
-            pbW.raw(unknownFields);
-            return pbW.toBytes();
+            return pbW.finish(unknownFields);
         }
 
         @Override
@@ -88,22 +74,21 @@ public final class ClientConfigureRequest implements grpcdc.Marshaler, grpcdc.Un
             type = RpcType.EMPTY_CALL;
             key = "";
             value = "";
-            MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-            MessagesPb.Field pbField;
-            while ((pbField = pbR.next()) != null) {
-                switch (pbField.number) {
-                case 1 -> {
+            unknownFields = MessagesPb.readFields(data, pbField -> {
+                switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     type = RpcType.fromNumber((int) pbField.varintValue);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     value = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                    default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                    default -> { return false; }
                 }
-            }
+                return true;
+            });
         }
     }
         public enum RpcType {

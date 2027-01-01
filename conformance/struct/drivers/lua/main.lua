@@ -4,6 +4,16 @@ local Outer, Inner, Hue = messages.Outer, messages.Inner, messages.Hue
 local messages2 = require("msgs2_messages")
 local P2 = messages2.P2
 
+if package.loaded.dc_session or os.getenv("GRPC_DC_CORPUS_LINKED") == "1" then
+  require("grpcdc.codec").useRustControl()
+end
+
+local empty = Inner.new()
+empty:unmarshalStruct(empty:marshalStruct())
+assert(empty:marshalDc() == "")
+local valid, err = pcall(empty.unmarshalStruct, empty, "DCS1")
+assert(not valid and err.code == 3 and #err.message > 0, tostring(err))
+
 local goldenHex = arg[1]
 local golden = (goldenHex:gsub("%s", "")):gsub("..", function(cc)
   return string.char(tonumber(cc, 16))
@@ -37,13 +47,13 @@ local m = Outer.new(
 local got = m:marshalStruct()
 if hexOf(got) ~= goldenHex then
   print("MARSHAL_MISMATCH\n got " .. hexOf(got) .. "\nwant " .. goldenHex)
-  os.exit(1)
+  error("DCS1 mismatch")
 end
 local back = Outer.new()
 back:unmarshalStruct(golden)
 if hexOf(back:marshalStruct()) ~= goldenHex then
   print("ROUNDTRIP_MISMATCH")
-  os.exit(1)
+  error("DCS1 mismatch")
 end
 
 -- Proto2 shape (msgs2.proto): explicit defaults, unpacked
@@ -59,12 +69,30 @@ local p2 = P2.new("req", 42, "hi", false, 2.5, { 5, -6 }, "note!")
 local got2 = p2:marshalStruct()
 if hexOf(got2) ~= golden2Hex then
   print("P2_MARSHAL_MISMATCH\n got " .. hexOf(got2) .. "\nwant " .. golden2Hex)
-  os.exit(1)
+  error("DCS1 mismatch")
 end
 local back2 = P2.new("", 0, "", false, 0.0, {}, "")
 back2:unmarshalStruct(golden2)
 if hexOf(back2:marshalStruct()) ~= golden2Hex then
   print("P2_ROUNDTRIP_MISMATCH")
-  os.exit(1)
+  error("DCS1 mismatch")
 end
+
+local function checkProtobuf(model, path)
+  local i = 0
+  -- The worker has no io or os library. Load the same text as a module there.
+  local lines = io and io.lines(path) or require("vectors")[path]:gmatch("[^\n]+")
+  for line in lines do
+    i = i + 1
+    local src, want = line:match("^(%x+) (%S+)$")
+    local raw = src:gsub("..", function(c) return string.char(tonumber(c, 16)) end)
+    local message = model.new()
+    local ok = pcall(message.unmarshalDc, message, raw)
+    local got = ok and hexOf(message:marshalDc()) or "-"
+    assert(got == want, path .. " vector " .. i)
+  end
+end
+checkProtobuf(Inner, arg[3])
+checkProtobuf(messages.WireSample, arg[4])
+
 print("DECODE_OK")

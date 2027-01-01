@@ -88,5 +88,7 @@ public static class TestDeadline
         EchoResponse joined = client.ClientStream(
             new[] { Req("a", 0), Req("b", 0) }, null, TimeSpan.FromSeconds(5));
         Program.Check(joined.Message == "a+b", "generous timeout: " + joined);
+        joined = client.ClientStream(new[] { Req("a", 0), Req("b", 0) }, null, TimeSpan.MaxValue);
+        Program.Check(joined.Message == "a+b", "saturating timeout: " + joined);
     }
 }

@@ -23,8 +23,7 @@ public final class LoadBalancerAccumulatedStatsResponse implements grpcdc.Marsha
         if (numRpcsSucceededByMethod != null) for (java.util.Map.Entry<String, Integer> pbE : numRpcsSucceededByMethod.entrySet()) pbW.bytesField(2, MessagesPb.LoadBalancerAccumulatedStatsResponseNumRpcsSucceededByMethodEntryEncode(pbE.getKey(), pbE.getValue()));
         if (numRpcsFailedByMethod != null) for (java.util.Map.Entry<String, Integer> pbE : numRpcsFailedByMethod.entrySet()) pbW.bytesField(3, MessagesPb.LoadBalancerAccumulatedStatsResponseNumRpcsFailedByMethodEntryEncode(pbE.getKey(), pbE.getValue()));
         if (statsPerMethod != null) for (java.util.Map.Entry<String, LoadBalancerAccumulatedStatsResponse.MethodStats> pbE : statsPerMethod.entrySet()) pbW.bytesField(4, MessagesPb.LoadBalancerAccumulatedStatsResponseStatsPerMethodEntryEncode(pbE.getKey(), pbE.getValue()));
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -34,29 +33,28 @@ public final class LoadBalancerAccumulatedStatsResponse implements grpcdc.Marsha
         numRpcsSucceededByMethod = new java.util.LinkedHashMap<>();
         numRpcsFailedByMethod = new java.util.LinkedHashMap<>();
         statsPerMethod = new java.util.LinkedHashMap<>();
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     Object[] pbKv = MessagesPb.LoadBalancerAccumulatedStatsResponseNumRpcsStartedByMethodEntryDecode(pbField.bytesValue);
                     numRpcsStartedByMethod.put((String) pbKv[0], (Integer) pbKv[1]);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     Object[] pbKv = MessagesPb.LoadBalancerAccumulatedStatsResponseNumRpcsSucceededByMethodEntryDecode(pbField.bytesValue);
                     numRpcsSucceededByMethod.put((String) pbKv[0], (Integer) pbKv[1]);
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     Object[] pbKv = MessagesPb.LoadBalancerAccumulatedStatsResponseNumRpcsFailedByMethodEntryDecode(pbField.bytesValue);
                     numRpcsFailedByMethod.put((String) pbKv[0], (Integer) pbKv[1]);
                 }
-                case 4 -> {
+                case (4 << 3) | 2 -> {
                     Object[] pbKv = MessagesPb.LoadBalancerAccumulatedStatsResponseStatsPerMethodEntryDecode(pbField.bytesValue);
                     statsPerMethod.put((String) pbKv[0], (LoadBalancerAccumulatedStatsResponse.MethodStats) pbKv[1]);
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
     public static final class NumRpcsStartedByMethodEntry implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         public String key = "";
@@ -73,8 +71,7 @@ public final class LoadBalancerAccumulatedStatsResponse implements grpcdc.Marsha
             MessagesPb.Writer pbW = new MessagesPb.Writer();
         pbW.stringField(1, key);
         if (value != 0) { pbW.tag(2, 0); pbW.varint(value); }
-            pbW.raw(unknownFields);
-            return pbW.toBytes();
+            return pbW.finish(unknownFields);
         }
 
         @Override
@@ -82,19 +79,18 @@ public final class LoadBalancerAccumulatedStatsResponse implements grpcdc.Marsha
             unknownFields = new byte[0];
             key = "";
             value = 0;
-            MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-            MessagesPb.Field pbField;
-            while ((pbField = pbR.next()) != null) {
-                switch (pbField.number) {
-                case 1 -> {
+            unknownFields = MessagesPb.readFields(data, pbField -> {
+                switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     value = (int) pbField.varintValue;
                 }
-                    default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                    default -> { return false; }
                 }
-            }
+                return true;
+            });
         }
     }
     public static final class NumRpcsSucceededByMethodEntry implements grpcdc.Marshaler, grpcdc.Unmarshaler {
@@ -112,8 +108,7 @@ public final class LoadBalancerAccumulatedStatsResponse implements grpcdc.Marsha
             MessagesPb.Writer pbW = new MessagesPb.Writer();
         pbW.stringField(1, key);
         if (value != 0) { pbW.tag(2, 0); pbW.varint(value); }
-            pbW.raw(unknownFields);
-            return pbW.toBytes();
+            return pbW.finish(unknownFields);
         }
 
         @Override
@@ -121,19 +116,18 @@ public final class LoadBalancerAccumulatedStatsResponse implements grpcdc.Marsha
             unknownFields = new byte[0];
             key = "";
             value = 0;
-            MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-            MessagesPb.Field pbField;
-            while ((pbField = pbR.next()) != null) {
-                switch (pbField.number) {
-                case 1 -> {
+            unknownFields = MessagesPb.readFields(data, pbField -> {
+                switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     value = (int) pbField.varintValue;
                 }
-                    default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                    default -> { return false; }
                 }
-            }
+                return true;
+            });
         }
     }
     public static final class NumRpcsFailedByMethodEntry implements grpcdc.Marshaler, grpcdc.Unmarshaler {
@@ -151,8 +145,7 @@ public final class LoadBalancerAccumulatedStatsResponse implements grpcdc.Marsha
             MessagesPb.Writer pbW = new MessagesPb.Writer();
         pbW.stringField(1, key);
         if (value != 0) { pbW.tag(2, 0); pbW.varint(value); }
-            pbW.raw(unknownFields);
-            return pbW.toBytes();
+            return pbW.finish(unknownFields);
         }
 
         @Override
@@ -160,19 +153,18 @@ public final class LoadBalancerAccumulatedStatsResponse implements grpcdc.Marsha
             unknownFields = new byte[0];
             key = "";
             value = 0;
-            MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-            MessagesPb.Field pbField;
-            while ((pbField = pbR.next()) != null) {
-                switch (pbField.number) {
-                case 1 -> {
+            unknownFields = MessagesPb.readFields(data, pbField -> {
+                switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     value = (int) pbField.varintValue;
                 }
-                    default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                    default -> { return false; }
                 }
-            }
+                return true;
+            });
         }
     }
     public static final class MethodStats implements grpcdc.Marshaler, grpcdc.Unmarshaler {
@@ -190,8 +182,7 @@ public final class LoadBalancerAccumulatedStatsResponse implements grpcdc.Marsha
             MessagesPb.Writer pbW = new MessagesPb.Writer();
         if (rpcsStarted != 0) { pbW.tag(1, 0); pbW.varint(rpcsStarted); }
         if (result != null) for (java.util.Map.Entry<Integer, Integer> pbE : result.entrySet()) pbW.bytesField(2, MessagesPb.LoadBalancerAccumulatedStatsResponseMethodStatsResultEntryEncode(pbE.getKey(), pbE.getValue()));
-            pbW.raw(unknownFields);
-            return pbW.toBytes();
+            return pbW.finish(unknownFields);
         }
 
         @Override
@@ -199,60 +190,57 @@ public final class LoadBalancerAccumulatedStatsResponse implements grpcdc.Marsha
             unknownFields = new byte[0];
             rpcsStarted = 0;
             result = new java.util.LinkedHashMap<>();
-            MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-            MessagesPb.Field pbField;
-            while ((pbField = pbR.next()) != null) {
-                switch (pbField.number) {
-                case 1 -> {
+            unknownFields = MessagesPb.readFields(data, pbField -> {
+                switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     rpcsStarted = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     Object[] pbKv = MessagesPb.LoadBalancerAccumulatedStatsResponseMethodStatsResultEntryDecode(pbField.bytesValue);
                     result.put((Integer) pbKv[0], (Integer) pbKv[1]);
                 }
-                    default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                    default -> { return false; }
                 }
+                return true;
+            });
+        }
+        public static final class ResultEntry implements grpcdc.Marshaler, grpcdc.Unmarshaler {
+            public int key = 0;
+            public int value = 0;
+            public byte[] unknownFields = new byte[0];
+            public ResultEntry() {}
+            public ResultEntry(int key, int value) {
+                this.key = key;
+                this.value = value;
             }
-        }
-    public static final class ResultEntry implements grpcdc.Marshaler, grpcdc.Unmarshaler {
-        public int key = 0;
-        public int value = 0;
-        public byte[] unknownFields = new byte[0];
-        public ResultEntry() {}
-        public ResultEntry(int key, int value) {
-            this.key = key;
-            this.value = value;
-        }
 
-        @Override
-        public byte[] marshalDc() {
-            MessagesPb.Writer pbW = new MessagesPb.Writer();
+            @Override
+            public byte[] marshalDc() {
+                MessagesPb.Writer pbW = new MessagesPb.Writer();
         if (key != 0) { pbW.tag(1, 0); pbW.varint(key); }
         if (value != 0) { pbW.tag(2, 0); pbW.varint(value); }
-            pbW.raw(unknownFields);
-            return pbW.toBytes();
-        }
+                return pbW.finish(unknownFields);
+            }
 
-        @Override
-        public void unmarshalDc(byte[] data) {
-            unknownFields = new byte[0];
-            key = 0;
-            value = 0;
-            MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-            MessagesPb.Field pbField;
-            while ((pbField = pbR.next()) != null) {
-                switch (pbField.number) {
-                case 1 -> {
+            @Override
+            public void unmarshalDc(byte[] data) {
+                unknownFields = new byte[0];
+                key = 0;
+                value = 0;
+                unknownFields = MessagesPb.readFields(data, pbField -> {
+                    switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     key = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     value = (int) pbField.varintValue;
                 }
-                    default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
-                }
+                        default -> { return false; }
+                    }
+                    return true;
+                });
             }
         }
-    }
     }
     public static final class StatsPerMethodEntry implements grpcdc.Marshaler, grpcdc.Unmarshaler {
         public String key = "";
@@ -269,8 +257,7 @@ public final class LoadBalancerAccumulatedStatsResponse implements grpcdc.Marsha
             MessagesPb.Writer pbW = new MessagesPb.Writer();
         pbW.stringField(1, key);
         if (value != null) pbW.bytesField(2, value.marshalDc());
-            pbW.raw(unknownFields);
-            return pbW.toBytes();
+            return pbW.finish(unknownFields);
         }
 
         @Override
@@ -278,20 +265,19 @@ public final class LoadBalancerAccumulatedStatsResponse implements grpcdc.Marsha
             unknownFields = new byte[0];
             key = "";
             value = null;
-            MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-            MessagesPb.Field pbField;
-            while ((pbField = pbR.next()) != null) {
-                switch (pbField.number) {
-                case 1 -> {
+            unknownFields = MessagesPb.readFields(data, pbField -> {
+                switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     value = new LoadBalancerAccumulatedStatsResponse.MethodStats();
                     value.unmarshalDc(pbField.bytesValue);
                 }
-                    default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                    default -> { return false; }
                 }
-            }
+                return true;
+            });
         }
     }
 }

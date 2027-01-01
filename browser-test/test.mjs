@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, firefox, webkit } from "playwright";
+import { launchBrowser, runEngines } from "./harness.mjs";
 
 import { Peer } from "../webrtc/js/peer.js";
 import { Server } from "../js/index.js";
@@ -55,20 +55,10 @@ const handlers = {
   },
 };
 
-async function runBrowser(name, engine) {
-  const answerer = await Peer.create() // all interface IPs: browsers may refuse loopback<->non-loopback pairs;
-    // Playwright's Firefox answers no mDNS queries for its obfuscated
-  // .local candidates and will not initiate checks to same-IP pairs,
-  // so legs where our stack must reach it need raw IP candidates.
-  // Chromium needs no equivalent (it answers mDNS queries itself).
-  const launchOptions = { args: ["--no-sandbox", "--disable-dev-shm-usage"] };
-  if (name === "firefox") {
-    launchOptions.firefoxUserPrefs = {
-      "media.peerconnection.ice.obfuscate_host_addresses": false,
-    };
-  }
-  if (name === "webkit") delete launchOptions.args; // Chromium-only flags; MiniBrowser rejects them
-  const browser = await engine.launch(launchOptions);
+async function runBrowser(name) {
+  // Browsers may decline to pair a loopback and a non-loopback address.
+  const answerer = await Peer.create();
+  const browser = await launchBrowser(name);
   try {
     const grpcServer = new Server();
     grpcServer.addService(createEchoService(handlers));
@@ -93,6 +83,30 @@ async function runBrowser(name, engine) {
     assert.deepEqual(result.ticks, [0, 1, 2]);
     assert.deepEqual(result.echoed, ["x", "y"]);
     console.log(`${name}: browser gRPC over native RTCDataChannel OK`, result);
+    // Check the browser's actual RTCDataChannel properties, including
+    // zero-valued reliability limits. No signaling is needed for these.
+    const policies = await page.evaluate(async () => {
+      const { chunkedDataChannel } = await import("/js/src/chunking.js");
+      const peer = new RTCPeerConnection();
+      try {
+        return [{}, { ordered: false }, { maxRetransmits: 0 }, { maxPacketLifeTime: 100 }]
+          .map(options => {
+            const dc = peer.createDataChannel("policy", options);
+            try {
+              chunkedDataChannel(dc).close();
+              return "accepted";
+            } catch (err) {
+              if (!(err instanceof TypeError) || !/reliable ordered/.test(err.message)) throw err;
+              dc.close();
+              return "rejected";
+            }
+          });
+      } finally {
+        peer.close();
+      }
+    });
+    assert.deepEqual(policies, ["accepted", "rejected", "rejected", "rejected"]);
+    console.log(`${name}: native DataChannel chunk policy OK`);
   } finally {
     await browser.close();
     await answerer.close();
@@ -100,9 +114,7 @@ async function runBrowser(name, engine) {
 }
 
 const which = process.argv[2] ?? "chromium";
-if (which === "chromium" || which === "all") await runBrowser("chromium", chromium);
-if (which === "firefox" || which === "all") await runBrowser("firefox", firefox);
-if (which === "webkit" || which === "all") await runBrowser("webkit", webkit);
+await runEngines(which, runBrowser);
 
 server.close();
 console.log("browser test passed");

@@ -11,7 +11,7 @@
  * (The previous bump allocator never freed; a large call whose
  * copies summed past the arena trapped Swift's allocation
  * failure, and repeated calls leaked the arena per page.)
- * Compiled with zig cc -target wasm32-freestanding and linked
+ * Compiled with Zig's compiler-rt builtins and linked
  * with wasm-ld next to the Swift object. */
 #include <stddef.h>
 
@@ -218,8 +218,9 @@ size_t strlen(const char *s) {
     return n;
 }
 
-/* libm/compiler-rt helpers Swift's stdlib references on this
- * target (Double rounding / conversion, 128-bit multiply). */
+/* Floating-point helpers for Embedded Swift. Let compiler-rt supply
+ * __multi3. A 128-bit multiply in a hand-written version of that builtin
+ * lowers to a recursive call to itself on wasm32. */
 double round(double x) {
     if (x != x) return x;
     if (x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;
@@ -228,13 +229,3 @@ double round(double x) {
 }
 
 double fma(double a, double b, double c) { return a * b + c; }
-
-void __multi3(unsigned long long *ret, unsigned long long a_lo,
-              unsigned long long a_hi, unsigned long long b_lo,
-              unsigned long long b_hi) {
-    unsigned __int128 a = ((unsigned __int128)a_hi << 64) | a_lo;
-    unsigned __int128 b = ((unsigned __int128)b_hi << 64) | b_lo;
-    unsigned __int128 r = a * b;
-    ret[0] = (unsigned long long)r;
-    ret[1] = (unsigned long long)(r >> 64);
-}

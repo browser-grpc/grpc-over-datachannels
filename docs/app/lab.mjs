@@ -134,7 +134,7 @@ function attach(s, dc) {
   s.dc = dc;
   dc.binaryType = "arraybuffer";
   dc.onclose = () => { if (current === s) end("Peer disconnected. Open a new connection."); };
-  dc.onopen = () => {
+  function start() {
     if (current !== s) return;
     clearTimeout(s.timeout);
     const service = createEchoService(handlers(s));
@@ -154,7 +154,10 @@ function attach(s, dc) {
     const update = () => inspect(s).catch(e => log(e.message));
     update();
     s.interval = setInterval(update, 1000);
-  };
+  }
+  // Incoming channels may already be open, or report open twice.
+  if (dc.readyState === "open") start();
+  else dc.addEventListener("open", start, { once: true });
 }
 async function start() {
   const id = room || crypto.randomUUID();

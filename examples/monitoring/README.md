@@ -155,19 +155,40 @@ begin 17 /echo.Echo/Unary
 end 17 OK
 bytes 248 156
 transport 1 0 3 12500 25
+link 1 41,38,12,11,0,0,0 - 14,13,3
 nat 1 7 0 0
 peer -
 ```
 
 - `ready` takes 0 or 1. `peer` takes + or - for an open or closed connection.
 - `ice` takes a standard connection state such as checking or connected.
-- `end` can append a 32-hex-digit trace ID and 16-hex-digit span ID for a sampled span.
+- `end` can append a 32-hex-digit trace ID, 16-hex-digit span ID and optional
+  16-hex-digit parent ID for a sampled span.
 - `bytes` adds sent and received frame byte counts.
 - `transport` replaces the direct and relayed peer counts, cumulative retransmissions,
   RTT in microseconds and loss in basis points. Use `-` for unavailable
   retransmissions or RTT. `transport clear` removes a stale snapshot. The example reports 12.5 ms and 0.25%.
 - `nat` replaces the observed mapping count, probe count, timeout count and
   inconsistent-mapping flag. Only the host knows these values.
+
+### Transport measurements
+
+Use Rust `LinkStats::monitor_line()` or `ProxyLinkStats::monitor_line()`,
+Go `LinkStats.MonitorLine()`, or JavaScript `linkMonitorLine(stats)`.
+Write the result and a newline to the event pipe. Each `link 1` record
+replaces the previous sample. It has three comma-separated groups of
+unsigned counters in SCTP, TCP and HTTP/2 order. Use `-` for an unmeasured
+group and `link 1 - - -` to clear all three. The
+[generated field order](../../go/monitoring/link_stats_gen.go) includes
+an optional extension for HTTP/2 wire bytes, resets and queue depths.
+
+The dashboard, `Link` in `/api/stats` and `grpc_dc_link_*` in `/metrics`
+show the latest sample. Values can fall when the observed connection
+changes. HTTP/2 counts frames on a connection, SCTP counts packets and
+chunks on an association, and smoltcp counts frames on its interface.
+These resources can carry many RPCs at once. OS sockets leave TCP absent.
+The collector retains 64-bit integers. Use the text metrics endpoint for
+exact values above the browser's safe integer range.
 
 For a Rust rendezvous server, pass a monitor to
 `grpc_dc::rendezvous::serve_rendezvous_monitored`. Use a dedicated line sink

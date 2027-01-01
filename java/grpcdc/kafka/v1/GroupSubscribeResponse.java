@@ -24,8 +24,7 @@ public final class GroupSubscribeResponse implements grpcdc.Marshaler, grpcdc.Un
         if (batch != null) pbW.bytesField(2, batch.marshalDc());
         }
         if (groupError != null) pbW.bytesField(3, groupError.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -34,30 +33,29 @@ public final class GroupSubscribeResponse implements grpcdc.Marshaler, grpcdc.Un
         assignment = null;
         batch = null;
         groupError = null;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     batch = null;
                     groupError = null;
                     assignment = new Assignment();
                     assignment.unmarshalDc(pbField.bytesValue);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     assignment = null;
                     groupError = null;
                     batch = new RecordBatch();
                     batch.unmarshalDc(pbField.bytesValue);
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     assignment = null;
                     batch = null;
                     groupError = new GroupError();
                     groupError.unmarshalDc(pbField.bytesValue);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

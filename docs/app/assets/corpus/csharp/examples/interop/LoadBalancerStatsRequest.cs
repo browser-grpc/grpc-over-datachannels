@@ -18,27 +18,25 @@ public sealed class LoadBalancerStatsRequest : IMarshaler, IUnmarshaler {
         var w = new MessagesPb.Writer();
         if (NumRpcs != 0) { w.Tag(1, 0); w.Varint(NumRpcs); }
         if (TimeoutSec != 0) { w.Tag(2, 0); w.Varint(TimeoutSec); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         NumRpcs = 0;
         TimeoutSec = 0;
-        var r = new MessagesPb.Reader(data);
-        MessagesPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = MessagesPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: {
                     NumRpcs = (int) field.VarintValue;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     TimeoutSec = (int) field.VarintValue;
                     break;
                 }
-                default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

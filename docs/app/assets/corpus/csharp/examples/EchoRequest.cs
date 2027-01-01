@@ -21,33 +21,31 @@ public sealed class EchoRequest : IMarshaler, IUnmarshaler, IStructMarshaler, IS
         w.StringField(1, Message);
         if (Count != 0) { w.Tag(2, 0); w.Varint(Count); }
         if (DelayMs != 0) { w.Tag(3, 0); w.Varint(DelayMs); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Message = "";
         Count = 0;
         DelayMs = 0;
-        var r = new EchoPb.Reader(data);
-        EchoPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = EchoPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Message = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     Count = (int) field.VarintValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 0: {
                     DelayMs = (int) field.VarintValue;
                     break;
                 }
-                default: UnknownFields = EchoPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
     public byte[] MarshalStruct() => EchoRequestStruct.Marshal(this);
     public void UnmarshalStruct(byte[] data) {

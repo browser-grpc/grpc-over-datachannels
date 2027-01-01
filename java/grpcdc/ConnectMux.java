@@ -18,6 +18,8 @@ import java.nio.charset.StandardCharsets;
  * path (dc_connect_jni).
  */
 public final class ConnectMux implements AutoCloseable {
+    static void ensureLoaded() {}
+
     static {
         String jni = System.getenv("GRPC_DC_CONNECT_JNI");
         try {

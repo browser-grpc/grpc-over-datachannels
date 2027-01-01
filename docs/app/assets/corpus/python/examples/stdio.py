@@ -5,10 +5,14 @@ message). Used by the cross-language interop harnesses.
 Mirrors go/examples/stdio.go.
 """
 
+import os
 import struct
 import threading
 
 import grpcdc
+
+if os.getenv("GRPC_DC_RUST_CORE") == "1":
+    grpcdc.use_rust_control()
 
 
 class StdioTransport(grpcdc.Transport):

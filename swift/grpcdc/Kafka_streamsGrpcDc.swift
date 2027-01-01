@@ -68,35 +68,35 @@ public enum Kafka_streamsGrpcDc {
         #if canImport(Foundation)
 
         public func CreateTopologyAsync(_ req: CreateTopologyRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> TopologyInfo {
-            try await Task.detached { try self.CreateTopology(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.CreateTopology(req, metadata, timeout) }
         }
 
         public func DescribeTopologyAsync(_ req: DescribeTopologyRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> TopologyInfo {
-            try await Task.detached { try self.DescribeTopology(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.DescribeTopology(req, metadata, timeout) }
         }
 
         public func ListTopologiesAsync(_ req: ListTopologiesRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> ListTopologiesResponse {
-            try await Task.detached { try self.ListTopologies(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.ListTopologies(req, metadata, timeout) }
         }
 
         public func DeleteTopologyAsync(_ req: DeleteTopologyRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> DeleteTopologyResponse {
-            try await Task.detached { try self.DeleteTopology(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.DeleteTopology(req, metadata, timeout) }
         }
 
         public func GetStoreValueAsync(_ req: GetStoreValueRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> GetStoreValueResponse {
-            try await Task.detached { try self.GetStoreValue(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.GetStoreValue(req, metadata, timeout) }
         }
 
         public func FetchWindowAsync(_ req: FetchWindowRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> FetchWindowResponse {
-            try await Task.detached { try self.FetchWindow(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.FetchWindow(req, metadata, timeout) }
         }
 
         public func FetchRangeAsync(_ req: FetchRangeRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> FetchRangeResponse {
-            try await Task.detached { try self.FetchRange(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.FetchRange(req, metadata, timeout) }
         }
 
         public func FetchWindowRangeAsync(_ req: FetchWindowRangeRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> FetchWindowRangeResponse {
-            try await Task.detached { try self.FetchWindowRange(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.FetchWindowRange(req, metadata, timeout) }
         }
 
         #endif

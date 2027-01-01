@@ -1,17 +1,32 @@
 <Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <Import Project="Worker.props" />
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <InvariantGlobalization>true</InvariantGlobalization>
-    <WasmBuildNative>false</WasmBuildNative>
-    <PublishTrimmed>false</PublishTrimmed>
-    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
-    <WasmMainJSPath>../../browser-test/worker-csharp.mjs</WasmMainJSPath>
     <DefineConstants>$(DefineConstants);ECHO_WORKER</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../csharp/examples/Examples.csproj" />
     <Compile Include="../../csharp/examples/EchoClientStdio/Program.cs" />
   </ItemGroup>
+  <!-- .NET 8 assigns process-specific suffixes to private JS binding caches.
+       For release assets only, get the SDK's actual stubs from a compile pass
+       and stabilize their field names before the SDK generates boot hashes.
+       The worker imports use distinct names, without overloads. -->
+  <Target Name="StableWorkerImports" BeforeTargets="CoreCompile" Condition="'$(StableWorkerImports)' == 'true'">
+    <PropertyGroup>
+      <_Imports>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'imports'))</_Imports>
+      <_Generator>Microsoft.Interop.JavaScript.JSImportGenerator</_Generator>
+    </PropertyGroup>
+    <MakeDir Directories="$(_Imports)" />
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="Compile"
+             Properties="StableWorkerImports=false;BuildProjectReferences=false;EmitCompilerGeneratedFiles=true;CompilerGeneratedFilesOutputPath=$(_Imports);NonExistentFile=$(_Imports)/force" />
+    <PropertyGroup>
+      <_Source>$([System.IO.File]::ReadAllText('$(_Imports)/$(_Generator)/$(_Generator)/JSImports.g.cs'))</_Source>
+      <_Stable>$([System.Text.RegularExpressions.Regex]::Replace('$(_Source)', '\b(__signature_\w+)_\d+\b', '$1'))</_Stable>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_Imports)/Bindings.g.cs" Lines="$([MSBuild]::Escape($(_Stable)))" Overwrite="true" />
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer->WithMetadataValue('Filename', '$(_Generator)'))" />
+      <Compile Include="$(_Imports)/Bindings.g.cs" />
+    </ItemGroup>
+  </Target>
 </Project>

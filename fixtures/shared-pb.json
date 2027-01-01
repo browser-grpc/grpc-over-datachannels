@@ -1,0 +1,176 @@
+{
+  "c": {
+    "file": "echo_messages.h",
+    "helper": "grpc_dc_protobuf.h",
+    "signature": "field->number = (int)(tag >> 3)"
+  },
+  "python": {
+    "file": "echo_pb.py",
+    "helper": "grpc_dc_support.py",
+    "signature": "class _Reader:"
+  },
+  "js": {
+    "file": "echo_pb.js",
+    "helper": "grpc-dc-protobuf.js",
+    "signature": "class Reader {",
+    "runtime": "../src/grpc-dc-protobuf.js\";",
+    "runtimeDir": "src",
+    "packages": [
+      "examples",
+      "examples/interop"
+    ]
+  },
+  "rust": {
+    "file": "echo_pb.rs",
+    "helper": "grpc_dc_protobuf.rs",
+    "signature": "struct PbReader<",
+    "runtime": "use ::grpc_dc::protobuf::*;"
+  },
+  "lua": {
+    "file": "echo_messages.lua",
+    "helper": "grpc_dc_protobuf.lua",
+    "signature": "function Reader:next()",
+    "reference": "examples.grpc_dc_protobuf",
+    "packages": [
+      "examples"
+    ]
+  },
+  "zig": {
+    "file": "echo_messages.zig",
+    "helper": "grpc_dc_protobuf.zig",
+    "signature": "pub const PbReader = struct",
+    "reference": "grpc_dc_protobuf.zig",
+    "packages": [
+      "examples",
+      "examples/interop"
+    ]
+  },
+  "cpp": {
+    "file": "echo_messages.hpp",
+    "helper": "grpc_dc_protobuf.hpp",
+    "signature": "class Reader {",
+    "reference": "grpc_dc_protobuf.hpp",
+    "packages": [
+      "examples"
+    ]
+  },
+  "php": {
+    "file": "echo_pb.php",
+    "helper": "grpc_dc_support.php",
+    "signature": "final class Reader",
+    "reference": "Grpcdc\\Generated\\Reader",
+    "packages": [
+      "examples",
+      "grpcdc"
+    ],
+    "stream": "class RecvStream\n{",
+    "inherits": "class RecvStream extends"
+  },
+  "ruby": {
+    "file": "echo_pb.rb",
+    "helper": "grpc_dc_support.rb",
+    "signature": "  class Reader\n",
+    "reference": "::GrpcdcGeneratedSupport::Reader",
+    "packages": [
+      "examples",
+      "examples/interop",
+      "grpcdc"
+    ],
+    "stream": "  class RecvStream\n",
+    "inherits": "  class RecvStream <"
+  },
+  "java": {
+    "file": "EchoPb.java",
+    "helper": "GrpcDcProtobuf.java",
+    "signature": "class Reader {",
+    "runtime": "extends grpcdc.GrpcDcProtobuf",
+    "runtimeDir": "grpcdc",
+    "packages": [
+      "examples",
+      "examples/interop",
+      "grpcdc/events/v1",
+      "grpcdc/kafka/v1"
+    ]
+  },
+  "csharp": {
+    "file": "EchoPb.cs",
+    "helper": "GrpcDcProtobuf.cs",
+    "signature": "class Reader {",
+    "runtime": ": global::Grpcdc.GrpcDcProtobuf",
+    "runtimeDir": "grpcdc",
+    "packages": [
+      "examples",
+      "examples/interop",
+      "grpcdc/events/v1",
+      "grpcdc/kafka/v1"
+    ]
+  },
+  "swift": {
+    "file": "EchoMessages.swift",
+    "helper": "GrpcDcGeneratedProtobuf.swift",
+    "signature": "final class Reader {",
+    "runtime": "typealias Reader = GrpcDcProtobuf.Reader",
+    "runtimeDir": "grpcdc",
+    "packages": [
+      "examples",
+      "examples/interop",
+      "grpcdc"
+    ],
+    "runtimeFile": "GrpcDcProtobuf.swift"
+  },
+  "scala": {
+    "file": "EchoMessages.scala",
+    "helper": "GrpcDcProtobuf.scala",
+    "signature": "class Reader(private val buf:",
+    "runtime": "extends _root_.grpcdc.GrpcDcProtobuf",
+    "runtimeDir": "grpcdc",
+    "packages": [
+      "examples",
+      "examples/interop",
+      "grpcdc"
+    ]
+  },
+  "kotlin": {
+    "file": "EchoMessages.kt",
+    "helper": "GrpcDcProtobuf.kt",
+    "signature": "class Reader(private val buf:",
+    "runtime": ": grpcdc.GrpcDcProtobuf()",
+    "runtimeDir": "grpcdc",
+    "packages": [
+      "examples",
+      "examples/interop",
+      "grpcdc"
+    ]
+  },
+  "kotlin-native": {
+    "file": "EchoMessages.kt",
+    "helper": "GrpcDcProtobuf.kt",
+    "signature": "class Reader(private val buf:",
+    "runtime": ": grpcdc.GrpcDcProtobuf()"
+  },
+  "dart": {
+    "file": "echo_messages.dart",
+    "helper": "grpc_dc_protobuf.dart",
+    "signature": "final BytesBuilder _out = BytesBuilder();",
+    "runtime": "import '../grpcdc/grpc_dc_protobuf.dart' as _wire;",
+    "runtimeDir": "grpcdc",
+    "packages": [
+      "examples",
+      "grpcdc"
+    ]
+  },
+  "go": {
+    "file": "echo_pb.go",
+    "helper": "grpc_dc_protobuf.go",
+    "signature": "Pos int",
+    "runtime": "pbwire \"github.com/browser-grpc/grpc-over-datachannels/go/protobuf\"",
+    "runtimeDir": "protobuf",
+    "runtimeFile": "protobuf.go",
+    "packages": [
+      "examples",
+      "interop",
+      "kafka",
+      "eventbus"
+    ]
+  }
+}

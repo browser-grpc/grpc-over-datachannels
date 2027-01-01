@@ -72,66 +72,28 @@ public enum EchoGrpcDc {
         #if canImport(Foundation)
 
         public func UnaryAsync(_ req: EchoRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> EchoResponse {
-            try await Task.detached { try self.Unary(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.Unary(req, metadata, timeout) }
         }
 
         public func ServerStreamAsync(_ reqs: EchoRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) -> AsyncThrowingStream<EchoResponse, Error> {
-            let stream: EchoServerStreamStream
             do {
-                stream = try ServerStream(reqs, metadata, timeout)
+                let stream = try ServerStream(reqs, metadata, timeout)
+                return GrpcResponseStream(stream.Recv, cancel: stream.Cancel)
             } catch {
-                return AsyncThrowingStream { continuation in
-                    continuation.finish(throwing: error)
-                }
-            }
-            return AsyncThrowingStream { continuation in
-                let task = Task.detached {
-                    do {
-                        while true {
-                            continuation.yield(try stream.Recv())
-                        }
-                    } catch is EndOfStreamError {
-                        continuation.finish()
-                    } catch {
-                        continuation.finish(throwing: error)
-                    }
-                }
-                continuation.onTermination = { _ in
-                    stream.Cancel()
-                    task.cancel()
-                }
+                return AsyncThrowingStream { $0.finish(throwing: error) }
             }
         }
 
         public func ClientStreamAsync(_ reqs: [EchoRequest], _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> EchoResponse {
-            try await Task.detached { try self.ClientStream(reqs, metadata, timeout) }.value
+            try await GrpcBlocking { try self.ClientStream(reqs, metadata, timeout) }
         }
 
         public func BidiAsync(_ reqs: [EchoRequest], _ metadata: [String: String]? = nil, _ timeout: Double? = nil) -> AsyncThrowingStream<EchoResponse, Error> {
-            let stream: EchoBidiStream
             do {
-                stream = try Bidi(reqs, metadata, timeout)
+                let stream = try Bidi(reqs, metadata, timeout)
+                return GrpcResponseStream(stream.Recv, cancel: stream.Cancel)
             } catch {
-                return AsyncThrowingStream { continuation in
-                    continuation.finish(throwing: error)
-                }
-            }
-            return AsyncThrowingStream { continuation in
-                let task = Task.detached {
-                    do {
-                        while true {
-                            continuation.yield(try stream.Recv())
-                        }
-                    } catch is EndOfStreamError {
-                        continuation.finish()
-                    } catch {
-                        continuation.finish(throwing: error)
-                    }
-                }
-                continuation.onTermination = { _ in
-                    stream.Cancel()
-                    task.cancel()
-                }
+                return AsyncThrowingStream { $0.finish(throwing: error) }
             }
         }
 

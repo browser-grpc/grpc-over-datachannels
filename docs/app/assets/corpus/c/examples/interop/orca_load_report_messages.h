@@ -3,61 +3,38 @@
 #ifndef GRPCDC_ORCA_LOAD_REPORT_MESSAGES_H
 #define GRPCDC_ORCA_LOAD_REPORT_MESSAGES_H
 
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+#include "grpc_dc_protobuf.h"
 
-typedef struct { uint8_t *data; size_t len; } Orca_load_reportPbBytes;
-
-static inline Orca_load_reportPbBytes Orca_load_reportPb_bytes_empty(void) { Orca_load_reportPbBytes b; b.data = NULL; b.len = 0; return b; }
-static inline Orca_load_reportPbBytes Orca_load_reportPb_bytes_copy(const uint8_t *data, size_t len) { Orca_load_reportPbBytes b; b.data = (uint8_t *)malloc(len ? len : 1); if (len) memcpy(b.data, data, len); b.len = len; return b; }
-static inline char *Orca_load_reportPb_strdup_bytes(const uint8_t *data, size_t len) { char *s = (char *)malloc(len + 1); if (len) memcpy(s, data, len); s[len] = 0; return s; }
-
-typedef struct { uint8_t *data; size_t len; size_t cap; } Orca_load_reportPbWriter;
-
-static inline void Orca_load_reportPb_writer_init(Orca_load_reportPbWriter *w) { w->data = NULL; w->len = 0; w->cap = 0; }
-static inline void Orca_load_reportPb_writer_free(Orca_load_reportPbWriter *w) { free(w->data); w->data = NULL; w->len = w->cap = 0; }
-static inline void Orca_load_reportPb_writer_reserve(Orca_load_reportPbWriter *w, size_t n) { if (w->len + n > w->cap) { size_t cap = w->cap ? w->cap * 2 : 64; while (cap < w->len + n) cap *= 2; w->data = (uint8_t *)realloc(w->data, cap); w->cap = cap; } }
-static inline void Orca_load_reportPb_writer_varint(Orca_load_reportPbWriter *w, uint64_t v) { Orca_load_reportPb_writer_reserve(w, 10); while (v > 0x7f) { w->data[w->len++] = (uint8_t)((v & 0x7f) | 0x80); v >>= 7; } w->data[w->len++] = (uint8_t)v; }
-static inline void Orca_load_reportPb_writer_tag(Orca_load_reportPbWriter *w, int field, int wire) { Orca_load_reportPb_writer_varint(w, (uint64_t)((field << 3) | wire)); }
-static inline void Orca_load_reportPb_writer_bytes_field(Orca_load_reportPbWriter *w, int field, const uint8_t *payload, size_t len) { Orca_load_reportPb_writer_tag(w, field, 2); Orca_load_reportPb_writer_varint(w, (uint64_t)len); Orca_load_reportPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void Orca_load_reportPb_writer_string_field(Orca_load_reportPbWriter *w, int field, const char *value) { if (!value || !value[0]) return; Orca_load_reportPb_writer_bytes_field(w, field, (const uint8_t *)value, strlen(value)); }
-static inline void Orca_load_reportPb_writer_raw(Orca_load_reportPbWriter *w, const uint8_t *payload, size_t len) { Orca_load_reportPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void Orca_load_reportPb_writer_fixed_u32(Orca_load_reportPbWriter *w, uint32_t v) { Orca_load_reportPb_writer_reserve(w, 4); for (int i = 0; i < 4; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void Orca_load_reportPb_writer_fixed_u64(Orca_load_reportPbWriter *w, uint64_t v) { Orca_load_reportPb_writer_reserve(w, 8); for (int i = 0; i < 8; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void Orca_load_reportPb_writer_fixed_i32(Orca_load_reportPbWriter *w, int32_t v) { Orca_load_reportPb_writer_fixed_u32(w, (uint32_t)v); }
-static inline void Orca_load_reportPb_writer_fixed_i64(Orca_load_reportPbWriter *w, int64_t v) { Orca_load_reportPb_writer_fixed_u64(w, (uint64_t)v); }
-static inline void Orca_load_reportPb_writer_fixed_f32(Orca_load_reportPbWriter *w, float v) { uint32_t u; memcpy(&u, &v, 4); Orca_load_reportPb_writer_fixed_u32(w, u); }
-static inline void Orca_load_reportPb_writer_fixed_f64(Orca_load_reportPbWriter *w, double v) { uint64_t u; memcpy(&u, &v, 8); Orca_load_reportPb_writer_fixed_u64(w, u); }
-static inline float Orca_load_reportPb_fixed_to_f32(uint32_t u) { float v; memcpy(&v, &u, 4); return v; }
-static inline double Orca_load_reportPb_fixed_to_f64(uint64_t u) { double v; memcpy(&v, &u, 8); return v; }
-static inline Orca_load_reportPbBytes Orca_load_reportPb_writer_to_bytes(Orca_load_reportPbWriter *w) { Orca_load_reportPbBytes b; b.data = w->data; b.len = w->len; w->data = NULL; w->len = w->cap = 0; return b; }
-
-typedef struct { int number; int wire; uint64_t varint_value; Orca_load_reportPbBytes bytes_value; uint64_t fixed_value; Orca_load_reportPbBytes raw_value; } Orca_load_reportPbField;
-
-typedef struct { const uint8_t *buf; size_t len; size_t pos; } Orca_load_reportPbReader;
-
-static inline void Orca_load_reportPb_reader_init(Orca_load_reportPbReader *r, const uint8_t *buf, size_t len) { r->buf = buf; r->len = len; r->pos = 0; }
-static inline bool Orca_load_reportPb_reader_done(const Orca_load_reportPbReader *r) { return r->pos >= r->len; }
-static inline uint64_t Orca_load_reportPb_reader_varint(Orca_load_reportPbReader *r) { uint64_t result = 0; int shift = 0; while (1) { if (r->pos >= r->len) return result; uint8_t b = r->buf[r->pos++]; result |= (uint64_t)(b & 0x7f) << shift; if ((b & 0x80) == 0) return result; shift += 7; if (shift >= 64) return result; } }
-static inline uint32_t Orca_load_reportPb_reader_fixed_u32(Orca_load_reportPbReader *r) { uint32_t v = 0; for (int i = 0; i < 4; i++) { if (r->pos < r->len) v |= (uint32_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline uint64_t Orca_load_reportPb_reader_fixed_u64(Orca_load_reportPbReader *r) { uint64_t v = 0; for (int i = 0; i < 8; i++) { if (r->pos < r->len) v |= (uint64_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline bool Orca_load_reportPb_reader_next(Orca_load_reportPbReader *r, Orca_load_reportPbField *field) {
-    if (r->pos >= r->len) return false;
-    size_t start = r->pos;
-    uint64_t tag = Orca_load_reportPb_reader_varint(r); field->number = (int)(tag >> 3); field->wire = (int)(tag & 7);
-    field->varint_value = 0; field->fixed_value = 0; field->bytes_value.data = NULL; field->bytes_value.len = 0;
-    switch (field->wire) {
-        case 0: field->varint_value = Orca_load_reportPb_reader_varint(r); break;
-        case 2: { uint64_t n = Orca_load_reportPb_reader_varint(r); if (r->pos + (size_t)n > r->len) n = r->len - r->pos; field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = (size_t)n; r->pos += (size_t)n; break; }
-        case 1: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 8 <= r->len - r->pos ? 8 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        case 5: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 4 <= r->len - r->pos ? 4 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        default: return false;
-    }
-    field->raw_value.data = (uint8_t *)(r->buf + start); field->raw_value.len = r->pos - start;
-    return true;
-}
+typedef GrpcDcSharedPbBytes Orca_load_reportPbBytes;
+#define Orca_load_reportPb_bytes_empty GrpcDcSharedPb_bytes_empty
+#define Orca_load_reportPb_bytes_copy GrpcDcSharedPb_bytes_copy
+#define Orca_load_reportPb_strdup_bytes GrpcDcSharedPb_strdup_bytes
+typedef GrpcDcSharedPbWriter Orca_load_reportPbWriter;
+#define Orca_load_reportPb_writer_init GrpcDcSharedPb_writer_init
+#define Orca_load_reportPb_writer_free GrpcDcSharedPb_writer_free
+#define Orca_load_reportPb_writer_reserve GrpcDcSharedPb_writer_reserve
+#define Orca_load_reportPb_writer_varint GrpcDcSharedPb_writer_varint
+#define Orca_load_reportPb_writer_tag GrpcDcSharedPb_writer_tag
+#define Orca_load_reportPb_writer_bytes_field GrpcDcSharedPb_writer_bytes_field
+#define Orca_load_reportPb_writer_string_field GrpcDcSharedPb_writer_string_field
+#define Orca_load_reportPb_writer_raw GrpcDcSharedPb_writer_raw
+#define Orca_load_reportPb_writer_fixed_u32 GrpcDcSharedPb_writer_fixed_u32
+#define Orca_load_reportPb_writer_fixed_u64 GrpcDcSharedPb_writer_fixed_u64
+#define Orca_load_reportPb_writer_fixed_i32 GrpcDcSharedPb_writer_fixed_i32
+#define Orca_load_reportPb_writer_fixed_i64 GrpcDcSharedPb_writer_fixed_i64
+#define Orca_load_reportPb_writer_fixed_f32 GrpcDcSharedPb_writer_fixed_f32
+#define Orca_load_reportPb_writer_fixed_f64 GrpcDcSharedPb_writer_fixed_f64
+#define Orca_load_reportPb_fixed_to_f32 GrpcDcSharedPb_fixed_to_f32
+#define Orca_load_reportPb_fixed_to_f64 GrpcDcSharedPb_fixed_to_f64
+#define Orca_load_reportPb_writer_to_bytes GrpcDcSharedPb_writer_to_bytes
+typedef GrpcDcSharedPbField Orca_load_reportPbField;
+typedef GrpcDcSharedPbReader Orca_load_reportPbReader;
+#define Orca_load_reportPb_reader_init GrpcDcSharedPb_reader_init
+#define Orca_load_reportPb_reader_done GrpcDcSharedPb_reader_done
+#define Orca_load_reportPb_reader_varint GrpcDcSharedPb_reader_varint
+#define Orca_load_reportPb_reader_fixed_u32 GrpcDcSharedPb_reader_fixed_u32
+#define Orca_load_reportPb_reader_fixed_u64 GrpcDcSharedPb_reader_fixed_u64
+#define Orca_load_reportPb_reader_next GrpcDcSharedPb_reader_next
 
 typedef struct OrcaLoadReport OrcaLoadReport;
 typedef struct OrcaLoadReport_RequestCostEntry OrcaLoadReport_RequestCostEntry;
@@ -80,7 +57,14 @@ struct OrcaLoadReport_UtilizationEntry { char * key; double value; };
 
 static inline void OrcaLoadReport_init(OrcaLoadReport *m);
 static inline Orca_load_reportPbBytes OrcaLoadReport_marshal(const OrcaLoadReport *m);
+static inline bool OrcaLoadReport_unmarshal_checked(OrcaLoadReport *m, const uint8_t *data, size_t len);
 static inline void OrcaLoadReport_unmarshal(OrcaLoadReport *m, const uint8_t *data, size_t len);
+static inline void OrcaLoadReport_clear_decoded(OrcaLoadReport *m);
+
+static inline void clear_OrcaLoadReport_RequestCostEntry(OrcaLoadReport_RequestCostEntry *m) {
+    (void)m;
+    free(m->key);
+}
 
 static inline Orca_load_reportPbBytes encode_OrcaLoadReport_RequestCostEntry(char * key, double value) {
     Orca_load_reportPbWriter w; Orca_load_reportPb_writer_init(&w);
@@ -89,20 +73,37 @@ static inline Orca_load_reportPbBytes encode_OrcaLoadReport_RequestCostEntry(cha
     return Orca_load_reportPb_writer_to_bytes(&w);
 }
 
-static inline OrcaLoadReport_RequestCostEntry decode_OrcaLoadReport_RequestCostEntry(const uint8_t *data, size_t len) {
+static inline OrcaLoadReport_RequestCostEntry decode_OrcaLoadReport_RequestCostEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     OrcaLoadReport_RequestCostEntry result; memset(&result, 0, sizeof(result));
-    result.key = "";
+    result.key = NULL;
     result.value = 0;
     Orca_load_reportPbReader r; Orca_load_reportPb_reader_init(&r, data, len);
     Orca_load_reportPbField field;
     while (Orca_load_reportPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = Orca_load_reportPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len); break;
-            case 2: result.value = Orca_load_reportPb_fixed_to_f64(field.fixed_value); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 10:
+                free(result.key);
+                result.key = Orca_load_reportPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
+                break;
+            case 17:
+                result.value = Orca_load_reportPb_fixed_to_f64(field.fixed_value);
+                break;
             default: break;
         }
     }
+    if (!result.key) result.key = Orca_load_reportPb_strdup_bytes(NULL, 0);
+    *failed = r.failed;
     return result;
+}
+
+static inline OrcaLoadReport_RequestCostEntry decode_OrcaLoadReport_RequestCostEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_OrcaLoadReport_RequestCostEntry_checked(data, len, &failed);
+}
+
+static inline void clear_OrcaLoadReport_UtilizationEntry(OrcaLoadReport_UtilizationEntry *m) {
+    (void)m;
+    free(m->key);
 }
 
 static inline Orca_load_reportPbBytes encode_OrcaLoadReport_UtilizationEntry(char * key, double value) {
@@ -112,20 +113,32 @@ static inline Orca_load_reportPbBytes encode_OrcaLoadReport_UtilizationEntry(cha
     return Orca_load_reportPb_writer_to_bytes(&w);
 }
 
-static inline OrcaLoadReport_UtilizationEntry decode_OrcaLoadReport_UtilizationEntry(const uint8_t *data, size_t len) {
+static inline OrcaLoadReport_UtilizationEntry decode_OrcaLoadReport_UtilizationEntry_checked(const uint8_t *data, size_t len, bool *failed) {
     OrcaLoadReport_UtilizationEntry result; memset(&result, 0, sizeof(result));
-    result.key = "";
+    result.key = NULL;
     result.value = 0;
     Orca_load_reportPbReader r; Orca_load_reportPb_reader_init(&r, data, len);
     Orca_load_reportPbField field;
     while (Orca_load_reportPb_reader_next(&r, &field)) {
-        switch (field.number) {
-            case 1: result.key = Orca_load_reportPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len); break;
-            case 2: result.value = Orca_load_reportPb_fixed_to_f64(field.fixed_value); break;
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+            case 10:
+                free(result.key);
+                result.key = Orca_load_reportPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
+                break;
+            case 17:
+                result.value = Orca_load_reportPb_fixed_to_f64(field.fixed_value);
+                break;
             default: break;
         }
     }
+    if (!result.key) result.key = Orca_load_reportPb_strdup_bytes(NULL, 0);
+    *failed = r.failed;
     return result;
+}
+
+static inline OrcaLoadReport_UtilizationEntry decode_OrcaLoadReport_UtilizationEntry(const uint8_t *data, size_t len) {
+    bool failed;
+    return decode_OrcaLoadReport_UtilizationEntry_checked(data, len, &failed);
 }
 
 static inline void OrcaLoadReport_init(OrcaLoadReport *m) {
@@ -143,45 +156,58 @@ static inline Orca_load_reportPbBytes OrcaLoadReport_marshal(const OrcaLoadRepor
     return Orca_load_reportPb_writer_to_bytes(&w);
 }
 
-static inline void OrcaLoadReport_unmarshal(OrcaLoadReport *m, const uint8_t *data, size_t len) {
+static inline bool OrcaLoadReport_unmarshal_checked(OrcaLoadReport *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    Orca_load_reportPbWriter unknown; Orca_load_reportPb_writer_init(&unknown);
     Orca_load_reportPbReader r; Orca_load_reportPb_reader_init(&r, data, len);
     Orca_load_reportPbField field;
     while (Orca_load_reportPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 9: {
                     m->cpu_utilization = Orca_load_reportPb_fixed_to_f64(field.fixed_value);
                     break;
                 }
-                case 2: {
+                case 17: {
                     m->mem_utilization = Orca_load_reportPb_fixed_to_f64(field.fixed_value);
                     break;
                 }
-                case 3: {
+                case 25: {
                     m->rps_fractional = Orca_load_reportPb_fixed_to_f64(field.fixed_value);
                     break;
                 }
-                case 4: {
-                    OrcaLoadReport_RequestCostEntry kv = decode_OrcaLoadReport_RequestCostEntry(field.bytes_value.data, field.bytes_value.len);
+                case 34: {
+                    OrcaLoadReport_RequestCostEntry kv = decode_OrcaLoadReport_RequestCostEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->request_cost = (OrcaLoadReport_RequestCostEntry *)realloc(m->request_cost, sizeof(OrcaLoadReport_RequestCostEntry) * (m->request_cost_count + 1));
                     m->request_cost[m->request_cost_count++] = kv;
                     break;
                 }
-                case 5: {
-                    OrcaLoadReport_UtilizationEntry kv = decode_OrcaLoadReport_UtilizationEntry(field.bytes_value.data, field.bytes_value.len);
+                case 42: {
+                    OrcaLoadReport_UtilizationEntry kv = decode_OrcaLoadReport_UtilizationEntry_checked(field.bytes_value.data, field.bytes_value.len, &r.failed);
                     m->utilization = (OrcaLoadReport_UtilizationEntry *)realloc(m->utilization, sizeof(OrcaLoadReport_UtilizationEntry) * (m->utilization_count + 1));
                     m->utilization[m->utilization_count++] = kv;
                     break;
                 }
-            default: {
-                Orca_load_reportPbBytes raw = Orca_load_reportPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: Orca_load_reportPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = Orca_load_reportPb_writer_to_bytes(&unknown);
+    if (r.failed) { OrcaLoadReport_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void OrcaLoadReport_unmarshal(OrcaLoadReport *m, const uint8_t *data, size_t len) {
+    (void)OrcaLoadReport_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void OrcaLoadReport_clear_decoded(OrcaLoadReport *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->request_cost_count; i++) clear_OrcaLoadReport_RequestCostEntry(&m->request_cost[i]);
+    free(m->request_cost);
+    for (size_t i = 0; i < m->utilization_count; i++) clear_OrcaLoadReport_UtilizationEntry(&m->utilization[i]);
+    free(m->utilization);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 #endif /* GRPCDC_ORCA_LOAD_REPORT_MESSAGES_H */

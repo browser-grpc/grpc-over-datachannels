@@ -72,6 +72,7 @@ public final class TestKafkaStreamsE2E {
             String[] lines = (String[]) raw[2];
             Map<String, String> storeWant = parsePairs((String) raw[3]);
             Map<String, String> sinkWant = parsePairs((String) raw[4]);
+            int sinkRecords = (int) raw[5];
             String suffix = "%012x".formatted(new SecureRandom().nextLong());
             String source = "java-streams-in-" + suffix;
             String sink = "java-streams-out-" + suffix;
@@ -118,18 +119,19 @@ public final class TestKafkaStreamsE2E {
                         Thread.sleep(250);
                     }
                 }
-                // Final sink values.
+                // A later chunk may update a key that is already present.
                 Map<String, String> fin = new HashMap<>();
-                var stream = kafka.Consume(new ConsumeRequest(sink, 0, 0, 200, 0, 0, false));
-                long deadline = System.currentTimeMillis() + 20000;
-                while (fin.size() < sinkWant.size() && System.currentTimeMillis() < deadline) {
-                    var chunk = stream.recv();
-                    if (chunk == null) {
-                        break;
-                    }
-                    for (var r : chunk.records) {
-                        fin.put(new String(r.key, StandardCharsets.UTF_8),
-                                new String(r.value, StandardCharsets.UTF_8));
+                var request = new ConsumeRequest(sink, 0, 0, 1, 0, 0, false);
+                try (var stream = kafka.Consume(request, null, java.time.Duration.ofSeconds(20))) {
+                    for (int seen = 0; seen < sinkRecords; ) {
+                        var chunk = stream.recv();
+                        check(chunk.errorCode == 0, "consume error " + chunk.errorCode);
+                        check(chunk.records.size() <= 1, "expected one sink record per chunk");
+                        for (var r : chunk.records) {
+                            fin.put(new String(r.key, StandardCharsets.UTF_8),
+                                    new String(r.value, StandardCharsets.UTF_8));
+                            seen++;
+                        }
                     }
                 }
                 check(fin.equals(sinkWant), "sink final: got " + fin + " want " + sinkWant);

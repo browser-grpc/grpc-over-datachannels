@@ -61,6 +61,8 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`eventbus_demo.cpp`](examples/eventbus_demo.cpp) — Event bus end-to-end
 - [`events_grpc_dc.hpp`](examples/events_grpc_dc.hpp) — Event bus end-to-end
 - [`events_messages.hpp`](examples/events_messages.hpp) — Event bus end-to-end
+- [`grpc_dc_protobuf.hpp`](examples/grpc_dc_protobuf.hpp) — Generated suite/example
+- [`grpc_dc_struct.hpp`](examples/grpc_dc_struct.hpp) — Generated suite/example
 - [`interop_server_stdio.cpp`](examples/interop_server_stdio.cpp) — Cross-language interop
 - [`interop_service_impl.hpp`](examples/interop_service_impl.hpp) — Cross-language interop
 - [`kafka_grpc_dc.hpp`](examples/kafka_grpc_dc.hpp) — Kafka end-to-end (broker legs env-gated)
@@ -84,7 +86,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

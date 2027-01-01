@@ -5,50 +5,7 @@ package grpcdc.kafka.v1
 import grpcdc.Marshaler
 import grpcdc.Unmarshaler
 
-object KafkaPb {
-    class Writer {
-        private val out = java.io.ByteArrayOutputStream()
-        fun varint(value: Long) { var v = value; while ((v and -0x80L) != 0L) { out.write(((v and 0x7f) or 0x80).toInt()); v = v ushr 7 }; out.write(v.toInt()) }
-        fun varint(value: ULong) { varint(value.toLong()) }
-        fun tag(field: Int, wire: Int) { varint(((field shl 3) or wire).toLong()) }
-        fun bytesField(field: Int, payload: ByteArray) { tag(field, 2); varint(payload.size.toLong()); out.write(payload) }
-        fun stringField(field: Int, value: String) { if (value.isEmpty()) return; bytesField(field, value.toByteArray(Charsets.UTF_8)) }
-        fun fixedInt(value: Int) { for (i in 0 until 4) out.write((value shr (8 * i)) and 0xff) }
-        fun fixedUInt(value: UInt) { fixedInt(value.toInt()) }
-        fun fixedLong(value: Long) { for (i in 0 until 8) out.write(((value shr (8 * i)) and 0xff).toInt()) }
-        fun fixedULong(value: ULong) { fixedLong(value.toLong()) }
-        fun fixedFloat(value: Float) { fixedInt(value.toBits()) }
-        fun fixedDouble(value: Double) { fixedLong(value.toBits()) }
-        fun raw(payload: ByteArray) { out.write(payload) }
-        fun toBytes(): ByteArray = out.toByteArray()
-    }
-
-    fun bitsToFloat(u: UInt): Float = Float.fromBits(u.toInt())
-    fun bitsToDouble(u: ULong): Double = Double.fromBits(u.toLong())
-
-    class Field(val number: Int, val wire: Int, val varintValue: Long, val bytesValue: ByteArray, val fixedValue: Long, val rawValue: ByteArray)
-
-    class Reader(private val buf: ByteArray) {
-        private var pos = 0
-        fun done(): Boolean = pos >= buf.size
-        fun varint(): Long { var result = 0L; var shift = 0; while (true) { if (pos >= buf.size) throw IllegalArgumentException("truncated varint"); val b = buf[pos++].toInt() and 0xff; result = result or ((b and 0x7f).toLong() shl shift); if ((b and 0x80) == 0) return result; shift += 7; if (shift >= 64) throw IllegalArgumentException("varint too long") } }
-        fun take(n: Int): ByteArray { if (pos + n > buf.size) throw IllegalArgumentException("truncated field"); val v = buf.copyOfRange(pos, pos + n); pos += n; return v }
-        fun fixed32(): UInt { val b = take(4); return (b[0].toInt() and 0xff).toUInt() or ((b[1].toInt() and 0xff).toUInt() shl 8) or ((b[2].toInt() and 0xff).toUInt() shl 16) or ((b[3].toInt() and 0xff).toUInt() shl 24) }
-        fun fixed64(): ULong { val b = take(8); var v = 0UL; for (i in 0 until 8) v = v or ((b[i].toInt() and 0xff).toULong() shl (8 * i)); return v }
-        fun next(): Field? {
-            if (pos >= buf.size) return null
-            val start = pos
-            val tag = varint(); val number = (tag shr 3).toInt(); val wire = (tag and 7).toInt()
-            return when (wire) {
-                0 -> { val v = varint(); Field(number, wire, v, ByteArray(0), 0, buf.copyOfRange(start, pos)) }
-                2 -> { val n = varint().toInt(); val b = take(n); Field(number, wire, 0, b, 0, buf.copyOfRange(start, pos)) }
-                1 -> { val b = take(8); var v = 0L; for (i in 0 until 8) v = v or ((b[i].toInt() and 0xff).toLong() shl (8 * i)); Field(number, wire, 0, b, v, buf.copyOfRange(start, pos)) }
-                5 -> { val b = take(4); val v = (b[0].toInt() and 0xff) or ((b[1].toInt() and 0xff) shl 8) or ((b[2].toInt() and 0xff) shl 16) or ((b[3].toInt() and 0xff) shl 24); Field(number, wire, 0, b, v.toLong(), buf.copyOfRange(start, pos)) }
-                else -> throw IllegalArgumentException("bad wire type " + wire)
-            }
-        }
-    }
-
+object KafkaPb : grpcdc.GrpcDcProtobuf() {
 }
 
 enum class Compression(val number: Int) {
@@ -134,22 +91,23 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         key = ""
         value = ByteArray(0)
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    key = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    key = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                18L -> {
                     value = pbField.bytesValue
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class Record(
@@ -171,7 +129,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         key = ByteArray(0)
         value = ByteArray(0)
         headers = mutableListOf()
@@ -180,27 +138,28 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     key = pbField.bytesValue
                 }
-                2 -> {
+                18L -> {
                     value = pbField.bytesValue
                 }
-                3 -> {
+                26L -> {
                     val pbItem = Header()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     headers.add(pbItem)
                 }
-                4 -> {
+                32L -> {
                     timestampMs = pbField.varintValue
                 }
-                5 -> {
+                40L -> {
                     nullKey = pbField.varintValue != 0L
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class FetchedRecord(
@@ -224,7 +183,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         offset = 0L
         timestampMs = 0L
         key = ByteArray(0)
@@ -234,30 +193,31 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     offset = pbField.varintValue
                 }
-                2 -> {
+                16L -> {
                     timestampMs = pbField.varintValue
                 }
-                3 -> {
+                26L -> {
                     key = pbField.bytesValue
                 }
-                4 -> {
+                34L -> {
                     value = pbField.bytesValue
                 }
-                5 -> {
+                42L -> {
                     val pbItem = Header()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     headers.add(pbItem)
                 }
-                6 -> {
+                48L -> {
                     keyNull = pbField.varintValue != 0L
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class TopicPartition(
@@ -273,22 +233,23 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         topic = ""
         partition = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topic = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topic = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     partition = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class MetadataRequest(
@@ -298,28 +259,29 @@ enum class ConfigOp(val number: Int) {
     var unknownFields: ByteArray = ByteArray(0)
     override fun marshalDc(): ByteArray {
         val pbW = KafkaPb.Writer()
-        for (pbX in topics) pbW.bytesField(1, pbX.toByteArray(Charsets.UTF_8))
+        for (pbX in topics) pbW.bytesField(1, pbX.encodeToByteArray())
         if (allowAutoTopicCreation) { pbW.tag(2, 0); pbW.varint(if (allowAutoTopicCreation) 1L else 0L) }
         pbW.raw(unknownFields)
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         topics = mutableListOf()
         allowAutoTopicCreation = false
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topics.add(String(pbField.bytesValue, Charsets.UTF_8))
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topics.add(pbField.bytesValue.decodeToString())
                 }
-                2 -> {
+                16L -> {
                     allowAutoTopicCreation = pbField.varintValue != 0L
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class BrokerMetadata(
@@ -339,7 +301,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         nodeId = 0
         host = ""
         port = 0
@@ -347,22 +309,23 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     nodeId = pbField.varintValue.toInt()
                 }
-                2 -> {
-                    host = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    host = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
+                24L -> {
                     port = pbField.varintValue.toInt()
                 }
-                4 -> {
-                    rack = String(pbField.bytesValue, Charsets.UTF_8)
+                34L -> {
+                    rack = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class PartitionMetadata(
@@ -394,7 +357,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         id = 0
         leaderId = 0
         leaderEpoch = 0
@@ -404,42 +367,45 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     id = pbField.varintValue.toInt()
                 }
-                2 -> {
+                16L -> {
                     leaderId = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     leaderEpoch = pbField.varintValue.toInt()
                 }
-                4 -> {
+                32L, 34L -> {
                     if (pbField.wire == 2) {
                         val pbSub = KafkaPb.Reader(pbField.bytesValue)
                         while (!pbSub.done()) {
-                            replicas.add(pbSub.varint().toInt())
+                            val raw = pbSub.varint()
+                            replicas.add(raw.toInt())
                         }
                     } else {
                         replicas.add(pbField.varintValue.toInt())
                     }
                 }
-                5 -> {
+                40L, 42L -> {
                     if (pbField.wire == 2) {
                         val pbSub = KafkaPb.Reader(pbField.bytesValue)
                         while (!pbSub.done()) {
-                            isr.add(pbSub.varint().toInt())
+                            val raw = pbSub.varint()
+                            isr.add(raw.toInt())
                         }
                     } else {
                         isr.add(pbField.varintValue.toInt())
                     }
                 }
-                6 -> {
+                48L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class TopicMetadata(
@@ -459,7 +425,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         name = ""
         isInternal = false
         errorCode = 0
@@ -467,24 +433,25 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    name = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    name = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     isInternal = pbField.varintValue != 0L
                 }
-                3 -> {
+                24L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                4 -> {
+                34L -> {
                     val pbItem = PartitionMetadata()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     partitions.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class MetadataResponse(
@@ -506,7 +473,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         throttleTimeMs = 0
         brokers = mutableListOf()
         clusterId = ""
@@ -515,29 +482,30 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     throttleTimeMs = pbField.varintValue.toInt()
                 }
-                2 -> {
+                18L -> {
                     val pbItem = BrokerMetadata()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     brokers.add(pbItem)
                 }
-                3 -> {
-                    clusterId = String(pbField.bytesValue, Charsets.UTF_8)
+                26L -> {
+                    clusterId = pbField.bytesValue.decodeToString()
                 }
-                4 -> {
+                32L -> {
                     controllerId = pbField.varintValue.toInt()
                 }
-                5 -> {
+                42L -> {
                     val pbItem = TopicMetadata()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     topics.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class OpenProducerRequest(
@@ -553,22 +521,23 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         transactionalId = ""
         transactionTimeoutMs = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    transactionalId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    transactionalId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     transactionTimeoutMs = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class OpenProducerResponse(
@@ -588,7 +557,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         sessionId = ""
         producerId = 0L
         producerEpoch = 0
@@ -596,22 +565,23 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    sessionId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    sessionId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     producerId = pbField.varintValue
                 }
-                3 -> {
+                24L -> {
                     producerEpoch = pbField.varintValue.toInt()
                 }
-                4 -> {
+                32L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class CloseProducerRequest(
@@ -625,18 +595,19 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         sessionId = ""
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    sessionId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    sessionId = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class CloseProducerResponse(
@@ -650,18 +621,19 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class EndTransactionRequest(
@@ -677,22 +649,23 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         sessionId = ""
         commit = false
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    sessionId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    sessionId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     commit = pbField.varintValue != 0L
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class EndTransactionResponse(
@@ -706,18 +679,19 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ProduceRequest(
@@ -745,7 +719,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         topic = ""
         partition = 0
         records = mutableListOf()
@@ -757,36 +731,37 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topic = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topic = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     partition = pbField.varintValue.toInt()
                 }
-                3 -> {
+                26L -> {
                     val pbItem = Record()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     records.add(pbItem)
                 }
-                4 -> {
+                32L -> {
                     acks = Acks.fromNumber(pbField.varintValue.toInt())
                 }
-                5 -> {
+                40L -> {
                     timeoutMs = pbField.varintValue.toInt()
                 }
-                6 -> {
+                48L -> {
                     compression = Compression.fromNumber(pbField.varintValue.toInt())
                 }
-                7 -> {
-                    sessionId = String(pbField.bytesValue, Charsets.UTF_8)
+                58L -> {
+                    sessionId = pbField.bytesValue.decodeToString()
                 }
-                8 -> {
-                    transactionalId = String(pbField.bytesValue, Charsets.UTF_8)
+                66L -> {
+                    transactionalId = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ProduceResponse(
@@ -806,7 +781,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         partition = 0
         baseOffset = 0L
         logAppendTimeMs = 0L
@@ -814,22 +789,23 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     partition = pbField.varintValue.toInt()
                 }
-                2 -> {
+                16L -> {
                     baseOffset = pbField.varintValue
                 }
-                3 -> {
+                24L -> {
                     logAppendTimeMs = pbField.varintValue
                 }
-                4 -> {
+                32L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ConsumeRequest(
@@ -855,7 +831,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         topic = ""
         partition = 0
         offset = 0L
@@ -866,31 +842,32 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topic = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topic = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     partition = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     offset = pbField.varintValue
                 }
-                4 -> {
+                32L -> {
                     maxRecords = pbField.varintValue.toInt()
                 }
-                5 -> {
+                40L -> {
                     maxWaitMs = pbField.varintValue.toInt()
                 }
-                6 -> {
+                48L -> {
                     minBytes = pbField.varintValue.toInt()
                 }
-                7 -> {
+                56L -> {
                     readCommitted = pbField.varintValue != 0L
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ConsumeResponse(
@@ -912,7 +889,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         topic = ""
         partition = 0
         highWatermark = 0L
@@ -921,27 +898,28 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topic = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topic = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     partition = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     highWatermark = pbField.varintValue
                 }
-                4 -> {
+                32L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                5 -> {
+                42L -> {
                     val pbItem = FetchedRecord()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     records.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class GroupSubscribeRequest(
@@ -958,7 +936,7 @@ enum class ConfigOp(val number: Int) {
     override fun marshalDc(): ByteArray {
         val pbW = KafkaPb.Writer()
         pbW.stringField(1, groupId)
-        for (pbX in topics) pbW.bytesField(2, pbX.toByteArray(Charsets.UTF_8))
+        for (pbX in topics) pbW.bytesField(2, pbX.encodeToByteArray())
         pbW.stringField(3, groupInstanceId)
         if (sessionTimeoutMs != 0) { pbW.tag(4, 0); pbW.varint(sessionTimeoutMs.toLong()) }
         if (maxPollRecords != 0) { pbW.tag(5, 0); pbW.varint(maxPollRecords.toLong()) }
@@ -969,7 +947,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groupId = ""
         topics = mutableListOf()
         groupInstanceId = ""
@@ -981,34 +959,35 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    groupId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    groupId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
-                    topics.add(String(pbField.bytesValue, Charsets.UTF_8))
+                18L -> {
+                    topics.add(pbField.bytesValue.decodeToString())
                 }
-                3 -> {
-                    groupInstanceId = String(pbField.bytesValue, Charsets.UTF_8)
+                26L -> {
+                    groupInstanceId = pbField.bytesValue.decodeToString()
                 }
-                4 -> {
+                32L -> {
                     sessionTimeoutMs = pbField.varintValue.toInt()
                 }
-                5 -> {
+                40L -> {
                     maxPollRecords = pbField.varintValue.toInt()
                 }
-                6 -> {
-                    autoOffsetReset = String(pbField.bytesValue, Charsets.UTF_8)
+                50L -> {
+                    autoOffsetReset = pbField.bytesValue.decodeToString()
                 }
-                7 -> {
+                56L -> {
                     readCommitted = pbField.varintValue != 0L
                 }
-                8 -> {
-                    groupProtocol = String(pbField.bytesValue, Charsets.UTF_8)
+                66L -> {
+                    groupProtocol = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class GroupSubscribeResponse(
@@ -1030,35 +1009,36 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         assignment = null
         batch = null
         groupError = null
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     batch = null
                     groupError = null
                     assignment = Assignment()
                     assignment!!.unmarshalDc(pbField.bytesValue)
                 }
-                2 -> {
+                18L -> {
                     assignment = null
                     groupError = null
                     batch = RecordBatch()
                     batch!!.unmarshalDc(pbField.bytesValue)
                 }
-                3 -> {
+                26L -> {
                     assignment = null
                     batch = null
                     groupError = GroupError()
                     groupError!!.unmarshalDc(pbField.bytesValue)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class Assignment(
@@ -1076,28 +1056,29 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         generationId = 0
         memberId = ""
         partitions = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     generationId = pbField.varintValue.toInt()
                 }
-                2 -> {
-                    memberId = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    memberId = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
+                26L -> {
                     val pbItem = TopicPartition()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     partitions.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class RecordBatch(
@@ -1117,7 +1098,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         topic = ""
         partition = 0
         highWatermark = 0L
@@ -1125,24 +1106,25 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topic = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topic = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     partition = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     highWatermark = pbField.varintValue
                 }
-                4 -> {
+                34L -> {
                     val pbItem = FetchedRecord()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     records.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class GroupError(
@@ -1158,22 +1140,23 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCode = 0
         message = ""
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                2 -> {
-                    message = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    message = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ListOffsetsRequest(
@@ -1193,7 +1176,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         topic = ""
         partition = 0
         timestamp = 0L
@@ -1201,22 +1184,23 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topic = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topic = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     partition = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     timestamp = pbField.varintValue
                 }
-                4 -> {
+                32L -> {
                     readCommitted = pbField.varintValue != 0L
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ListOffsetsResponse(
@@ -1234,26 +1218,27 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         offset = 0L
         timestampMs = 0L
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     offset = pbField.varintValue
                 }
-                2 -> {
+                16L -> {
                     timestampMs = pbField.varintValue
                 }
-                3 -> {
+                24L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class CommitOffsetRequest(
@@ -1277,7 +1262,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groupId = ""
         topic = ""
         partition = 0
@@ -1287,28 +1272,29 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    groupId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    groupId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
-                    topic = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    topic = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
+                24L -> {
                     partition = pbField.varintValue.toInt()
                 }
-                4 -> {
+                32L -> {
                     committedOffset = pbField.varintValue
                 }
-                5 -> {
-                    metadata = String(pbField.bytesValue, Charsets.UTF_8)
+                42L -> {
+                    metadata = pbField.bytesValue.decodeToString()
                 }
-                6 -> {
-                    sessionId = String(pbField.bytesValue, Charsets.UTF_8)
+                50L -> {
+                    sessionId = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class CommitOffsetResponse(
@@ -1322,18 +1308,19 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class FetchOffsetRequest(
@@ -1351,26 +1338,27 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groupId = ""
         topic = ""
         partition = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    groupId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    groupId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
-                    topic = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    topic = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
+                24L -> {
                     partition = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class FetchOffsetResponse(
@@ -1388,26 +1376,27 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         committedOffset = 0L
         metadata = ""
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     committedOffset = pbField.varintValue
                 }
-                2 -> {
-                    metadata = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    metadata = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
+                24L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class NewTopic(
@@ -1425,26 +1414,27 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         name = ""
         numPartitions = 0
         replicationFactor = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    name = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    name = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     numPartitions = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     replicationFactor = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class CreateTopicsRequest(
@@ -1462,28 +1452,29 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         topics = mutableListOf()
         timeoutMs = 0
         validateOnly = false
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = NewTopic()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     topics.add(pbItem)
                 }
-                2 -> {
+                16L -> {
                     timeoutMs = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     validateOnly = pbField.varintValue != 0L
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class TopicError(
@@ -1499,22 +1490,23 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         name = ""
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    name = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    name = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class CreateTopicsResponse(
@@ -1528,20 +1520,21 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         results = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = TopicError()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     results.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DeleteTopicsRequest(
@@ -1551,28 +1544,29 @@ enum class ConfigOp(val number: Int) {
     var unknownFields: ByteArray = ByteArray(0)
     override fun marshalDc(): ByteArray {
         val pbW = KafkaPb.Writer()
-        for (pbX in topics) pbW.bytesField(1, pbX.toByteArray(Charsets.UTF_8))
+        for (pbX in topics) pbW.bytesField(1, pbX.encodeToByteArray())
         if (timeoutMs != 0) { pbW.tag(2, 0); pbW.varint(timeoutMs.toLong()) }
         pbW.raw(unknownFields)
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         topics = mutableListOf()
         timeoutMs = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topics.add(String(pbField.bytesValue, Charsets.UTF_8))
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topics.add(pbField.bytesValue.decodeToString())
                 }
-                2 -> {
+                16L -> {
                     timeoutMs = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DeleteTopicsResponse(
@@ -1586,20 +1580,21 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         results = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = TopicError()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     results.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ConfigEntry(
@@ -1615,22 +1610,23 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         name = ""
         value = ""
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    name = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    name = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
-                    value = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    value = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class AlterConfigEntry(
@@ -1648,26 +1644,27 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         name = ""
         value = ""
         op = ConfigOp.CONFIG_OP_SET
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    name = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    name = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
-                    value = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    value = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
+                24L -> {
                     op = ConfigOp.fromNumber(pbField.varintValue.toInt())
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DescribeConfigsRequest(
@@ -1681,13 +1678,13 @@ enum class ConfigOp(val number: Int) {
         val pbW = KafkaPb.Writer()
         if (resourceType.number != 0) { pbW.tag(1, 0); pbW.varint(resourceType.number.toLong()) }
         pbW.stringField(2, resourceName)
-        for (pbX in configKeys) pbW.bytesField(3, pbX.toByteArray(Charsets.UTF_8))
+        for (pbX in configKeys) pbW.bytesField(3, pbX.encodeToByteArray())
         if (includeSynonyms) { pbW.tag(4, 0); pbW.varint(if (includeSynonyms) 1L else 0L) }
         pbW.raw(unknownFields)
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         resourceType = ConfigResourceType.CONFIG_RESOURCE_UNKNOWN
         resourceName = ""
         configKeys = mutableListOf()
@@ -1695,22 +1692,23 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     resourceType = ConfigResourceType.fromNumber(pbField.varintValue.toInt())
                 }
-                2 -> {
-                    resourceName = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    resourceName = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
-                    configKeys.add(String(pbField.bytesValue, Charsets.UTF_8))
+                26L -> {
+                    configKeys.add(pbField.bytesValue.decodeToString())
                 }
-                4 -> {
+                32L -> {
                     includeSynonyms = pbField.varintValue != 0L
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ConfigValue(
@@ -1732,7 +1730,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         name = ""
         value = ""
         readOnly = false
@@ -1741,25 +1739,26 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    name = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    name = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
-                    value = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    value = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
+                24L -> {
                     readOnly = pbField.varintValue != 0L
                 }
-                4 -> {
+                32L -> {
                     source = pbField.varintValue.toInt()
                 }
-                5 -> {
+                40L -> {
                     isSensitive = pbField.varintValue != 0L
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DescribeConfigsResponse(
@@ -1775,24 +1774,25 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCode = 0
         values = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                2 -> {
+                18L -> {
                     val pbItem = ConfigValue()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     values.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class AlterConfigsRequest(
@@ -1812,7 +1812,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         resourceType = ConfigResourceType.CONFIG_RESOURCE_UNKNOWN
         resourceName = ""
         entries = mutableListOf()
@@ -1820,24 +1820,25 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     resourceType = ConfigResourceType.fromNumber(pbField.varintValue.toInt())
                 }
-                2 -> {
-                    resourceName = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    resourceName = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
+                26L -> {
                     val pbItem = AlterConfigEntry()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     entries.add(pbItem)
                 }
-                4 -> {
+                32L -> {
                     validateOnly = pbField.varintValue != 0L
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class AlterConfigsResponse(
@@ -1851,18 +1852,19 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class CreatePartitionsRequest(
@@ -1882,7 +1884,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         topic = ""
         totalCount = 0
         validateOnly = false
@@ -1890,22 +1892,23 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topic = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topic = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     totalCount = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     validateOnly = pbField.varintValue != 0L
                 }
-                4 -> {
+                32L -> {
                     timeoutMs = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class CreatePartitionsResponse(
@@ -1919,18 +1922,19 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DeleteRecordsRequest(
@@ -1948,26 +1952,27 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         topic = ""
         partition = 0
         beforeOffset = 0L
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topic = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topic = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     partition = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     beforeOffset = pbField.varintValue
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DeleteRecordsResponse(
@@ -1983,22 +1988,23 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         lowWatermark = 0L
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     lowWatermark = pbField.varintValue
                 }
-                2 -> {
+                16L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ListGroupsRequest(
@@ -2011,14 +2017,15 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class GroupListing(
@@ -2036,26 +2043,27 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groupId = ""
         protocolType = ""
         groupState = ""
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    groupId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    groupId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
-                    protocolType = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    protocolType = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
-                    groupState = String(pbField.bytesValue, Charsets.UTF_8)
+                26L -> {
+                    groupState = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ListGroupsResponse(
@@ -2071,24 +2079,25 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCode = 0
         groups = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                2 -> {
+                18L -> {
                     val pbItem = GroupListing()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     groups.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DescribeGroupsRequest(
@@ -2097,23 +2106,24 @@ enum class ConfigOp(val number: Int) {
     var unknownFields: ByteArray = ByteArray(0)
     override fun marshalDc(): ByteArray {
         val pbW = KafkaPb.Writer()
-        for (pbX in groupIds) pbW.bytesField(1, pbX.toByteArray(Charsets.UTF_8))
+        for (pbX in groupIds) pbW.bytesField(1, pbX.encodeToByteArray())
         pbW.raw(unknownFields)
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groupIds = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    groupIds.add(String(pbField.bytesValue, Charsets.UTF_8))
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    groupIds.add(pbField.bytesValue.decodeToString())
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class GroupMember(
@@ -2133,7 +2143,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         memberId = ""
         clientId = ""
         clientHost = ""
@@ -2141,24 +2151,25 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    memberId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    memberId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
-                    clientId = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    clientId = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
-                    clientHost = String(pbField.bytesValue, Charsets.UTF_8)
+                26L -> {
+                    clientHost = pbField.bytesValue.decodeToString()
                 }
-                4 -> {
+                34L -> {
                     val pbItem = TopicPartition()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     assignment.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DescribedGroup(
@@ -2182,7 +2193,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groupId = ""
         errorCode = 0
         groupState = ""
@@ -2192,30 +2203,31 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    groupId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    groupId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                3 -> {
-                    groupState = String(pbField.bytesValue, Charsets.UTF_8)
+                26L -> {
+                    groupState = pbField.bytesValue.decodeToString()
                 }
-                4 -> {
-                    protocolType = String(pbField.bytesValue, Charsets.UTF_8)
+                34L -> {
+                    protocolType = pbField.bytesValue.decodeToString()
                 }
-                5 -> {
-                    protocol = String(pbField.bytesValue, Charsets.UTF_8)
+                42L -> {
+                    protocol = pbField.bytesValue.decodeToString()
                 }
-                6 -> {
+                50L -> {
                     val pbItem = GroupMember()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     members.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DescribeGroupsResponse(
@@ -2229,20 +2241,21 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groups = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = DescribedGroup()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     groups.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DeleteGroupsRequest(
@@ -2251,23 +2264,24 @@ enum class ConfigOp(val number: Int) {
     var unknownFields: ByteArray = ByteArray(0)
     override fun marshalDc(): ByteArray {
         val pbW = KafkaPb.Writer()
-        for (pbX in groupIds) pbW.bytesField(1, pbX.toByteArray(Charsets.UTF_8))
+        for (pbX in groupIds) pbW.bytesField(1, pbX.encodeToByteArray())
         pbW.raw(unknownFields)
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groupIds = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    groupIds.add(String(pbField.bytesValue, Charsets.UTF_8))
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    groupIds.add(pbField.bytesValue.decodeToString())
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class GroupErrorResult(
@@ -2283,22 +2297,23 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groupId = ""
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    groupId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    groupId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DeleteGroupsResponse(
@@ -2312,20 +2327,21 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         results = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = GroupErrorResult()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     results.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DeleteGroupOffsetsRequest(
@@ -2347,33 +2363,35 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groupId = ""
         topic = ""
         partitions = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    groupId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    groupId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
-                    topic = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    topic = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
+                24L, 26L -> {
                     if (pbField.wire == 2) {
                         val pbSub = KafkaPb.Reader(pbField.bytesValue)
                         while (!pbSub.done()) {
-                            partitions.add(pbSub.varint().toInt())
+                            val raw = pbSub.varint()
+                            partitions.add(raw.toInt())
                         }
                     } else {
                         partitions.add(pbField.varintValue.toInt())
                     }
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DeleteGroupOffsetsResponse(
@@ -2387,18 +2405,19 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class Acl(
@@ -2424,7 +2443,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         resourceType = 0
         resourceName = ""
         patternType = 0
@@ -2435,31 +2454,32 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     resourceType = pbField.varintValue.toInt()
                 }
-                2 -> {
-                    resourceName = String(pbField.bytesValue, Charsets.UTF_8)
+                18L -> {
+                    resourceName = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
+                24L -> {
                     patternType = pbField.varintValue.toInt()
                 }
-                4 -> {
-                    principal = String(pbField.bytesValue, Charsets.UTF_8)
+                34L -> {
+                    principal = pbField.bytesValue.decodeToString()
                 }
-                5 -> {
-                    host = String(pbField.bytesValue, Charsets.UTF_8)
+                42L -> {
+                    host = pbField.bytesValue.decodeToString()
                 }
-                6 -> {
+                48L -> {
                     operation = pbField.varintValue.toInt()
                 }
-                7 -> {
+                56L -> {
                     permissionType = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DescribeAclsRequest(
@@ -2473,19 +2493,20 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         filter = null
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     filter = Acl()
                     filter!!.unmarshalDc(pbField.bytesValue)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DescribeAclsResponse(
@@ -2501,24 +2522,25 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCode = 0
         acls = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                2 -> {
+                18L -> {
                     val pbItem = Acl()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     acls.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class CreateAclsRequest(
@@ -2532,20 +2554,21 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         acls = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = Acl()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     acls.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class CreateAclsResponse(
@@ -2563,25 +2586,27 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCodes = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L, 10L -> {
                     if (pbField.wire == 2) {
                         val pbSub = KafkaPb.Reader(pbField.bytesValue)
                         while (!pbSub.done()) {
-                            errorCodes.add(pbSub.varint().toInt())
+                            val raw = pbSub.varint()
+                            errorCodes.add(raw.toInt())
                         }
                     } else {
                         errorCodes.add(pbField.varintValue.toInt())
                     }
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DeleteAclsRequest(
@@ -2595,20 +2620,21 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         filters = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = Acl()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     filters.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DeleteAclsResponse(
@@ -2626,25 +2652,27 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCodes = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L, 10L -> {
                     if (pbField.wire == 2) {
                         val pbSub = KafkaPb.Reader(pbField.bytesValue)
                         while (!pbSub.done()) {
-                            errorCodes.add(pbSub.varint().toInt())
+                            val raw = pbSub.varint()
+                            errorCodes.add(raw.toInt())
                         }
                     } else {
                         errorCodes.add(pbField.varintValue.toInt())
                     }
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ListTransactionsRequest(
@@ -2657,14 +2685,15 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class TransactionListing(
@@ -2682,26 +2711,27 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         transactionalId = ""
         producerId = 0L
         transactionState = ""
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    transactionalId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    transactionalId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     producerId = pbField.varintValue
                 }
-                3 -> {
-                    transactionState = String(pbField.bytesValue, Charsets.UTF_8)
+                26L -> {
+                    transactionState = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ListTransactionsResponse(
@@ -2717,24 +2747,25 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCode = 0
         transactions = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                2 -> {
+                18L -> {
                     val pbItem = TransactionListing()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     transactions.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DescribeTransactionsRequest(
@@ -2743,23 +2774,24 @@ enum class ConfigOp(val number: Int) {
     var unknownFields: ByteArray = ByteArray(0)
     override fun marshalDc(): ByteArray {
         val pbW = KafkaPb.Writer()
-        for (pbX in transactionalIds) pbW.bytesField(1, pbX.toByteArray(Charsets.UTF_8))
+        for (pbX in transactionalIds) pbW.bytesField(1, pbX.encodeToByteArray())
         pbW.raw(unknownFields)
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         transactionalIds = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    transactionalIds.add(String(pbField.bytesValue, Charsets.UTF_8))
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    transactionalIds.add(pbField.bytesValue.decodeToString())
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DescribedTransaction(
@@ -2783,7 +2815,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         transactionalId = ""
         errorCode = 0
         producerId = 0L
@@ -2793,28 +2825,29 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    transactionalId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    transactionalId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     producerId = pbField.varintValue
                 }
-                4 -> {
+                32L -> {
                     producerEpoch = pbField.varintValue.toInt()
                 }
-                5 -> {
-                    transactionState = String(pbField.bytesValue, Charsets.UTF_8)
+                42L -> {
+                    transactionState = pbField.bytesValue.decodeToString()
                 }
-                6 -> {
+                48L -> {
                     lastUpdateTimestampMs = pbField.varintValue
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DescribeTransactionsResponse(
@@ -2828,20 +2861,21 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         transactions = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = DescribedTransaction()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     transactions.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class OpenShareGroupRequest(
@@ -2854,14 +2888,14 @@ enum class ConfigOp(val number: Int) {
     override fun marshalDc(): ByteArray {
         val pbW = KafkaPb.Writer()
         pbW.stringField(1, groupId)
-        for (pbX in topics) pbW.bytesField(2, pbX.toByteArray(Charsets.UTF_8))
+        for (pbX in topics) pbW.bytesField(2, pbX.encodeToByteArray())
         pbW.stringField(3, groupInstanceId)
         if (sessionTimeoutMs != 0) { pbW.tag(4, 0); pbW.varint(sessionTimeoutMs.toLong()) }
         pbW.raw(unknownFields)
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groupId = ""
         topics = mutableListOf()
         groupInstanceId = ""
@@ -2869,22 +2903,23 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    groupId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    groupId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
-                    topics.add(String(pbField.bytesValue, Charsets.UTF_8))
+                18L -> {
+                    topics.add(pbField.bytesValue.decodeToString())
                 }
-                3 -> {
-                    groupInstanceId = String(pbField.bytesValue, Charsets.UTF_8)
+                26L -> {
+                    groupInstanceId = pbField.bytesValue.decodeToString()
                 }
-                4 -> {
+                32L -> {
                     sessionTimeoutMs = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class OpenShareGroupResponse(
@@ -2902,27 +2937,28 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         sessionId = ""
         errorCode = 0
         assignment = null
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    sessionId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    sessionId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                3 -> {
+                26L -> {
                     assignment = Assignment()
                     assignment!!.unmarshalDc(pbField.bytesValue)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class SharePollRequest(
@@ -2940,26 +2976,27 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         sessionId = ""
         maxRecords = 0
         maxWaitMs = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    sessionId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    sessionId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     maxRecords = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     maxWaitMs = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class SharePollRecord(
@@ -2989,7 +3026,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         topic = ""
         partition = 0
         offset = 0L
@@ -3002,39 +3039,40 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topic = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topic = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     partition = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     offset = pbField.varintValue
                 }
-                4 -> {
+                34L -> {
                     key = pbField.bytesValue
                 }
-                5 -> {
+                42L -> {
                     value = pbField.bytesValue
                 }
-                6 -> {
+                50L -> {
                     val pbItem = Header()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     headers.add(pbItem)
                 }
-                7 -> {
+                56L -> {
                     timestampMs = pbField.varintValue
                 }
-                8 -> {
+                64L -> {
                     deliveryCount = pbField.varintValue.toInt()
                 }
-                9 -> {
+                72L -> {
                     nullKey = pbField.varintValue != 0L
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class SharePollResponse(
@@ -3050,24 +3088,25 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         records = mutableListOf()
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = SharePollRecord()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     records.add(pbItem)
                 }
-                2 -> {
+                16L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ShareAckEntry(
@@ -3087,7 +3126,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         topic = ""
         partition = 0
         offset = 0L
@@ -3095,22 +3134,23 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    topic = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    topic = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     partition = pbField.varintValue.toInt()
                 }
-                3 -> {
+                24L -> {
                     offset = pbField.varintValue
                 }
-                4 -> {
+                32L -> {
                     ackType = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ShareAckRequest(
@@ -3126,24 +3166,25 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         sessionId = ""
         entries = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    sessionId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    sessionId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                18L -> {
                     val pbItem = ShareAckEntry()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     entries.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ShareAckResponse(
@@ -3157,18 +3198,19 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class CloseShareGroupRequest(
@@ -3182,18 +3224,19 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         sessionId = ""
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    sessionId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    sessionId = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class CloseShareGroupResponse(
@@ -3207,18 +3250,19 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ShareGroupMember(
@@ -3236,13 +3280,13 @@ enum class ConfigOp(val number: Int) {
         if (memberEpoch != 0) { pbW.tag(2, 0); pbW.varint(memberEpoch.toLong()) }
         pbW.stringField(3, clientId)
         pbW.stringField(4, clientHost)
-        for (pbX in subscribedTopics) pbW.bytesField(5, pbX.toByteArray(Charsets.UTF_8))
+        for (pbX in subscribedTopics) pbW.bytesField(5, pbX.encodeToByteArray())
         for (pbX in assignment) pbW.bytesField(6, pbX.marshalDc())
         pbW.raw(unknownFields)
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         memberId = ""
         memberEpoch = 0
         clientId = ""
@@ -3252,30 +3296,31 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    memberId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    memberId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     memberEpoch = pbField.varintValue.toInt()
                 }
-                3 -> {
-                    clientId = String(pbField.bytesValue, Charsets.UTF_8)
+                26L -> {
+                    clientId = pbField.bytesValue.decodeToString()
                 }
-                4 -> {
-                    clientHost = String(pbField.bytesValue, Charsets.UTF_8)
+                34L -> {
+                    clientHost = pbField.bytesValue.decodeToString()
                 }
-                5 -> {
-                    subscribedTopics.add(String(pbField.bytesValue, Charsets.UTF_8))
+                42L -> {
+                    subscribedTopics.add(pbField.bytesValue.decodeToString())
                 }
-                6 -> {
+                50L -> {
                     val pbItem = TopicPartition()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     assignment.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class ShareGroupDescription(
@@ -3299,7 +3344,7 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groupId = ""
         errorCode = 0
         state = ""
@@ -3309,30 +3354,31 @@ enum class ConfigOp(val number: Int) {
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    groupId = String(pbField.bytesValue, Charsets.UTF_8)
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    groupId = pbField.bytesValue.decodeToString()
                 }
-                2 -> {
+                16L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                3 -> {
-                    state = String(pbField.bytesValue, Charsets.UTF_8)
+                26L -> {
+                    state = pbField.bytesValue.decodeToString()
                 }
-                4 -> {
+                32L -> {
                     groupEpoch = pbField.varintValue.toInt()
                 }
-                5 -> {
+                40L -> {
                     assignmentEpoch = pbField.varintValue.toInt()
                 }
-                6 -> {
+                50L -> {
                     val pbItem = ShareGroupMember()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     members.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DescribeShareGroupsRequest(
@@ -3341,23 +3387,24 @@ enum class ConfigOp(val number: Int) {
     var unknownFields: ByteArray = ByteArray(0)
     override fun marshalDc(): ByteArray {
         val pbW = KafkaPb.Writer()
-        for (pbX in groupIds) pbW.bytesField(1, pbX.toByteArray(Charsets.UTF_8))
+        for (pbX in groupIds) pbW.bytesField(1, pbX.encodeToByteArray())
         pbW.raw(unknownFields)
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groupIds = mutableListOf()
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
-                    groupIds.add(String(pbField.bytesValue, Charsets.UTF_8))
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
+                    groupIds.add(pbField.bytesValue.decodeToString())
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class DescribeShareGroupsResponse(
@@ -3373,23 +3420,24 @@ enum class ConfigOp(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = KafkaPb.Writer()
         groups = mutableListOf()
         errorCode = 0
         val pbR = KafkaPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = ShareGroupDescription()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     groups.add(pbItem)
                 }
-                2 -> {
+                16L -> {
                     errorCode = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }

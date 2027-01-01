@@ -5,52 +5,12 @@ import Foundation
 #endif
 
 public enum Kafka_streams_processorPb {
-    public struct BadWireType: Error {}
-    public final class Writer {
-        private var out: [UInt8] = []
-        public func Varint(_ value: UInt64) { var v = value; while v > 0x7f { out.append(UInt8((v & 0x7f) | 0x80)); v >>= 7 }; out.append(UInt8(v)) }
-        public func Varint(_ value: Int64) { Varint(UInt64(bitPattern: value)) }
-        public func Tag(_ field: Int, _ wire: Int) { Varint(UInt64((field << 3) | wire)) }
-        public func BytesField(_ field: Int, _ payload: [UInt8]) { Tag(field, 2); Varint(UInt64(payload.count)); out += payload }
-        public func StringField(_ field: Int, _ value: String) { if value.isEmpty { return }; BytesField(field, [UInt8](value.utf8)) }
-        public func FixedInt32(_ value: Int32) { FixedUInt32(UInt32(bitPattern: value)) }
-        public func FixedUInt32(_ value: UInt32) { for i in 0..<4 { out.append(UInt8((value >> (8 * i)) & 0xff)) } }
-        public func FixedInt64(_ value: Int64) { FixedUInt64(UInt64(bitPattern: value)) }
-        public func FixedUInt64(_ value: UInt64) { for i in 0..<8 { out.append(UInt8((value >> (8 * i)) & 0xff)) } }
-        public func FixedFloat(_ value: Float) { FixedUInt32(value.bitPattern) }
-        public func FixedDouble(_ value: Double) { FixedUInt64(value.bitPattern) }
-        public func Raw(_ payload: [UInt8]) { out += payload }
-        public func ToBytes() -> [UInt8] { out }
-    }
-
-    public static func BitsToFloat(_ u: UInt32) -> Float { Float(bitPattern: u) }
-    public static func BitsToDouble(_ u: UInt64) -> Double { Double(bitPattern: u) }
-
-    public struct Field {
-        public var number: Int; var wire: Int; var varintValue: UInt64; var bytesValue: [UInt8]; var fixedValue: UInt64; var rawValue: [UInt8]
-    }
-
-    public final class Reader {
-        private let buf: [UInt8]; private var pos = 0
-        public init(_ buf: [UInt8]) { self.buf = buf }
-        public func Done() -> Bool { pos >= buf.count }
-        public func Varint() -> UInt64 { var result: UInt64 = 0; var shift: UInt64 = 0; while true { precondition(pos < buf.count, "truncated varint"); let b = buf[pos]; pos += 1; result |= UInt64(b & 0x7f) << shift; if (b & 0x80) == 0 { return result }; shift += 7; precondition(shift < 64, "varint too long") } }
-        public func Take(_ n: Int) -> [UInt8] { precondition(pos + n <= buf.count, "truncated field"); let v = [UInt8](buf[pos..<(pos + n)]); pos += n; return v }
-        public func Fixed32() -> UInt32 { let b = Take(4); return UInt32(b[0]) | (UInt32(b[1]) << 8) | (UInt32(b[2]) << 16) | (UInt32(b[3]) << 24) }
-        public func Fixed64() -> UInt64 { let b = Take(8); var v: UInt64 = 0; for i in 0..<8 { v |= UInt64(b[i]) << (8 * i) }; return v }
-        public func Next() throws -> Field? {
-            if pos >= buf.count { return nil }
-            let start = pos
-            let tag = Varint(); let number = Int(tag >> 3); let wire = Int(tag & 7)
-            switch wire {
-            case 0: let v = Varint(); return Field(number: number, wire: wire, varintValue: v, bytesValue: [], fixedValue: 0, rawValue: [UInt8](buf[start..<pos]))
-            case 2: let n = Int(Varint()); let b = Take(n); return Field(number: number, wire: wire, varintValue: 0, bytesValue: b, fixedValue: 0, rawValue: [UInt8](buf[start..<pos]))
-            case 1: let b = Take(8); var v: UInt64 = 0; for i in 0..<8 { v |= UInt64(b[i]) << (8 * i) }; return Field(number: number, wire: wire, varintValue: 0, bytesValue: b, fixedValue: v, rawValue: [UInt8](buf[start..<pos]))
-            case 5: let b = Take(4); let v = UInt64(UInt32(b[0]) | (UInt32(b[1]) << 8) | (UInt32(b[2]) << 16) | (UInt32(b[3]) << 24)); return Field(number: number, wire: wire, varintValue: 0, bytesValue: b, fixedValue: v, rawValue: [UInt8](buf[start..<pos]))
-            default: throw BadWireType()
-            }
-        }
-    }
+    public typealias Writer = GrpcDcProtobuf.Writer
+    public typealias Reader = GrpcDcProtobuf.Reader
+    public typealias Field = GrpcDcProtobuf.Field
+    public typealias BadWireType = GrpcDcProtobuf.BadWireType
+    public static func BitsToFloat(_ u: UInt32) -> Float { GrpcDcProtobuf.BitsToFloat(u) }
+    public static func BitsToDouble(_ u: UInt64) -> Double { GrpcDcProtobuf.BitsToDouble(u) }
 
 }
 
@@ -76,25 +36,23 @@ public final class ProcessRecord: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         key = []
         value = []
         timestampMs = 0
         topology = ""
         let pbR = Kafka_streams_processorPb.Reader(data)
-        while true {
-            let next: Kafka_streams_processorPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 key = pbField.bytesValue
-            case 2:
+            case 18:
                 value = pbField.bytesValue
-            case 3:
+            case 24:
                 timestampMs = Int64(bitPattern: pbField.varintValue)
-            case 4:
+            case 34:
                 topology = String(decoding: pbField.bytesValue, as: UTF8.self)
             default: unknownFields += pbField.rawValue
             }
@@ -117,19 +75,17 @@ public final class OutRecord: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         key = []
         value = []
         let pbR = Kafka_streams_processorPb.Reader(data)
-        while true {
-            let next: Kafka_streams_processorPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 key = pbField.bytesValue
-            case 2:
+            case 18:
                 value = pbField.bytesValue
             default: unknownFields += pbField.rawValue
             }
@@ -149,18 +105,16 @@ public final class ProcessResult: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         records = []
         let pbR = Kafka_streams_processorPb.Reader(data)
-        while true {
-            let next: Kafka_streams_processorPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 let pbItem = OutRecord()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 records.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -183,19 +137,17 @@ public final class GetStateRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topology = ""
         key = ""
         let pbR = Kafka_streams_processorPb.Reader(data)
-        while true {
-            let next: Kafka_streams_processorPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topology = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 key = String(decoding: pbField.bytesValue, as: UTF8.self)
             default: unknownFields += pbField.rawValue
             }
@@ -218,19 +170,17 @@ public final class GetStateResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         found = false
         value = 0
         let pbR = Kafka_streams_processorPb.Reader(data)
-        while true {
-            let next: Kafka_streams_processorPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 found = pbField.varintValue != 0
-            case 2:
+            case 16:
                 value = Int64(bitPattern: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -256,22 +206,20 @@ public final class PutStateRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topology = ""
         key = ""
         value = 0
         let pbR = Kafka_streams_processorPb.Reader(data)
-        while true {
-            let next: Kafka_streams_processorPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topology = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 key = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 24:
                 value = Int64(bitPattern: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -286,14 +234,12 @@ public final class PutStateResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         let pbR = Kafka_streams_processorPb.Reader(data)
-        while true {
-            let next: Kafka_streams_processorPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
             default: unknownFields += pbField.rawValue
             }
         }

@@ -24,8 +24,7 @@ public sealed class ProcessRecord : IMarshaler, IUnmarshaler {
         if (Value != null && Value.Length > 0) w.BytesField(2, Value);
         if (TimestampMs != 0) { w.Tag(3, 0); w.Varint(TimestampMs); }
         w.StringField(4, Topology);
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -33,28 +32,27 @@ public sealed class ProcessRecord : IMarshaler, IUnmarshaler {
         Value = new byte[0];
         TimestampMs = 0;
         Topology = "";
-        var r = new Kafka_streams_processorPb.Reader(data);
-        Kafka_streams_processorPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = Kafka_streams_processorPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Key = field.BytesValue;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     Value = field.BytesValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 0: {
                     TimestampMs = field.VarintValue;
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 2: {
                     Topology = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                default: UnknownFields = Kafka_streams_processorPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

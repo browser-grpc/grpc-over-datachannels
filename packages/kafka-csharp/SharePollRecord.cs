@@ -39,8 +39,7 @@ public sealed class SharePollRecord : IMarshaler, IUnmarshaler {
         if (TimestampMs != 0) { w.Tag(7, 0); w.Varint(TimestampMs); }
         if (DeliveryCount != 0) { w.Tag(8, 0); w.Varint(DeliveryCount); }
         if (NullKey) { w.Tag(9, 0); w.Varint((NullKey ? 1 : 0)); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -53,50 +52,49 @@ public sealed class SharePollRecord : IMarshaler, IUnmarshaler {
         TimestampMs = 0;
         DeliveryCount = 0;
         NullKey = false;
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Topic = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 0: {
                     Partition = (int) field.VarintValue;
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 0: {
                     Offset = field.VarintValue;
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 2: {
                     Key = field.BytesValue;
                     break;
                 }
-                case 5: {
+                case (5 << 3) | 2: {
                     Value = field.BytesValue;
                     break;
                 }
-                case 6: {
+                case (6 << 3) | 2: {
                     var item = new Header();
                     item.UnmarshalDc(field.BytesValue);
                     Headers.Add(item);
                     break;
                 }
-                case 7: {
+                case (7 << 3) | 0: {
                     TimestampMs = field.VarintValue;
                     break;
                 }
-                case 8: {
+                case (8 << 3) | 0: {
                     DeliveryCount = (int) field.VarintValue;
                     break;
                 }
-                case 9: {
+                case (9 << 3) | 0: {
                     NullKey = field.VarintValue != 0;
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

@@ -8,8 +8,17 @@
  * Return convention for buffer-writing calls:
  *   >= 0  bytes written
  *   -1    null handle/argument
- *   -2    buffer too small (nothing written; call again bigger)
+ *   -2    buffer too small, nothing written (see retry rules below)
+ *   -3    finish the outstanding outbound command first
  *   -100  internal panic (contained at the boundary)
+ *
+ * On -2 from connect, send_data, close_stream or close, retry that same
+ * command with the same input and a larger buffer before another operation.
+ * The association keeps its first result and never runs that command twice.
+ * On -2 from handle_packet or tick, call drain with larger buffers.
+ * In either case output_sizes reports the required capacities.
+ * Use one thread at a time per association. Input and output regions must
+ * not overlap. Zero-capacity output buffers may be NULL.
  *
  * Events buffer (handle_packet/tick out_events): repeated
  *   [u8 kind][u16 BE stream][u32 BE ppid][u32 BE len][payload]
@@ -33,6 +42,13 @@ grpcdc_sctp_t *grpcdc_sctp_new_client(uint16_t local_port, uint16_t peer_port);
 grpcdc_sctp_t *grpcdc_sctp_new_server(uint16_t local_port, uint16_t peer_port);
 void grpcdc_sctp_free(grpcdc_sctp_t *h);
 int32_t grpcdc_sctp_is_established(const grpcdc_sctp_t *h);
+/* Opt in to binary DataChannel framing on ordered links. Default off.
+ * Set on both ends before sending data. A change drops partial assemblies. */
+int64_t grpcdc_sctp_set_chunk_messages(grpcdc_sctp_t *h, int32_t enabled);
+
+/* Query capacities after -2 without consuming the pending result. */
+int64_t grpcdc_sctp_output_sizes(const grpcdc_sctp_t *h,
+                                 size_t *packets, size_t *events);
 
 /* INIT packet into out[0..cap); returns its length. */
 int64_t grpcdc_sctp_connect(grpcdc_sctp_t *h, uint64_t now_ms,

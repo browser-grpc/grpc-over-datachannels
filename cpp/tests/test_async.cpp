@@ -4,6 +4,8 @@
 
 #include <cstdio>
 #include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -33,6 +35,38 @@ std::shared_ptr<EchoGrpcDc::EchoClientCoro> Setup() {
   server->ServeTransport(pair.second);
   auto channel = std::make_shared<grpcdc::Channel>(pair.first);
   return std::make_shared<EchoGrpcDc::EchoClientCoro>(channel);
+}
+
+// Results may be move-constructible without being assignable. The
+// blocking adapter and the background thread must both construct in place.
+struct Result {
+  const int value;
+  Result(int v) : value(v) {}
+  Result(Result&&) = default;
+};
+
+grpcdc::Task<Result> MoveOnly() {
+  co_return co_await grpcdc::Offload([] { return Result(42); });
+}
+
+grpcdc::Task<std::optional<int>> EmptyResult() {
+  co_return std::nullopt;
+}
+
+grpcdc::Task<void> FailVoid() {
+  co_await grpcdc::Offload([] { throw std::runtime_error("task failure"); });
+}
+
+void CheckResults() {
+  tests::Check(grpcdc::SyncWait(MoveOnly()).value == 42, "move-only result");
+  tests::Check(!grpcdc::SyncWait(EmptyResult()), "empty optional result");
+  bool failed = false;
+  try {
+    grpcdc::SyncWait(FailVoid());
+  } catch (const std::runtime_error& e) {
+    failed = std::string(e.what()) == "task failure";
+  }
+  tests::Check(failed, "void task exception");
 }
 
 grpcdc::Task<void> Run() {
@@ -100,6 +134,7 @@ grpcdc::Task<void> RunCancellation() {
 
 int main() {
   try {
+    CheckResults();
     grpcdc::SyncWait(Run());
     grpcdc::SyncWait(RunCancellation());
   } catch (const std::exception& e) {

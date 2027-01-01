@@ -89,34 +89,74 @@ export class KafkaNativeStream {
   #addon;
   #stream;
   #respClass;
-  #done = false;
+  #reading = false;
+  #error;
+  #timer;
+  #release;
 
-  constructor(addon, stream, respClass) {
+  constructor(addon, stream, respClass, { timeout, signal } = {}, release) {
     this.#addon = addon;
     this.#stream = stream;
     this.#respClass = respClass;
-  }
-
-  /** Next chunk, or null at end of stream. */
-  async next() {
-    if (this.#done) return null;
-    const bytes = await this.#addon.streamNext(this.#stream);
-    if (bytes === null) {
-      this.#done = true;
-      return null;
+    const abort = () => this.#finish(signal.reason ?? new Error("Kafka stream cancelled"));
+    this.#release = () => {
+      signal?.removeEventListener("abort", abort);
+      release?.();
+    };
+    if (signal?.aborted) return void abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    if (timeout != null) {
+      const expire = () => this.#finish(new Error("Kafka stream deadline exceeded"));
+      if (timeout <= 0) expire();
+      else this.#timer = setTimeout(expire, timeout);
     }
-    return this.#respClass.decode(new Uint8Array(bytes));
   }
 
-  close() {
-    this.#done = true;
+  /** Next chunk, or null at end of stream. Only one read may be pending. */
+  async next() {
+    if (this.#error !== undefined) throw this.#error;
+    if (!this.#stream) return null;
+    if (this.#reading) throw new Error("kafka-native: read already pending");
+    this.#reading = true;
+    try {
+      const bytes = await this.#addon.streamNext(this.#stream);
+      if (this.#error !== undefined) throw this.#error;
+      if (bytes === null || !this.#stream) {
+        this.close();
+        return null;
+      }
+      return this.#respClass.decode(new Uint8Array(bytes));
+    } catch (err) {
+      this.close();
+      throw this.#error ?? err;
+    } finally {
+      this.#reading = false;
+    }
   }
+
+  #finish(error) {
+    if (!this.#stream) return;
+    const stream = this.#stream;
+    this.#stream = null;
+    this.#error = error;
+    clearTimeout(this.#timer);
+    this.#release();
+    this.#release = null;
+    // Older addons can still finish their current read.
+    this.#addon.streamCancel?.(stream);
+  }
+
+  close() { this.#finish(); }
 
   async *[Symbol.asyncIterator]() {
-    for (;;) {
-      const chunk = await this.next();
-      if (chunk === null) return;
-      yield chunk;
+    try {
+      for (;;) {
+        const chunk = await this.next();
+        if (chunk === null) return;
+        yield chunk;
+      }
+    } finally {
+      this.close();
     }
   }
 }
@@ -124,6 +164,8 @@ export class KafkaNativeStream {
 export class KafkaNativeClient {
   #addon;
   #handle;
+  #streams = new Set();
+  #cleanup = new FinalizationRegistry(ref => this.#streams.delete(ref));
 
   /**
    * broker: "host:port". options: { clientId, addon,
@@ -136,6 +178,8 @@ export class KafkaNativeClient {
   }
 
   close() {
+    for (const ref of this.#streams) ref.deref()?.close();
+    this.#streams.clear();
     this.#handle = null;
   }
 
@@ -146,12 +190,30 @@ export class KafkaNativeClient {
     return pb[UNARY[method]].decode(new Uint8Array(bytes));
   }
 
-  #stream(method, request) {
+  #stream(method, request, options = {}) {
     if (!this.#handle) throw new Error("kafka-native: client closed");
+    const { timeout, signal } = options;
+    if (timeout != null && (!Number.isFinite(timeout) || timeout > 2147483647))
+      throw new RangeError("kafka-native: invalid timeout");
+    if (signal != null && !(signal instanceof AbortSignal))
+      throw new TypeError("kafka-native: expected AbortSignal");
     const stream = this.#addon.streamNew(
       this.#handle, method, request.constructor.encode(request));
-    return new KafkaNativeStream(
-      this.#addon, stream, pb[STREAMS[method]]);
+    // Closing a client interrupts its live readers. Tracking must not
+    // keep abandoned streams (or their Rust producer tasks) alive.
+    let ref;
+    const reader = new KafkaNativeStream(this.#addon, stream, pb[STREAMS[method]], options, () => {
+      if (ref) {
+        this.#streams.delete(ref);
+        this.#cleanup.unregister(ref);
+      }
+    });
+    if (!signal?.aborted && (timeout == null || timeout > 0)) {
+      ref = new WeakRef(reader);
+      this.#streams.add(ref);
+      this.#cleanup.register(reader, ref, ref);
+    }
+    return reader;
   }
 
   async metadata(request) { return this.#call("Metadata", request); }
@@ -159,8 +221,8 @@ export class KafkaNativeClient {
   async closeProducer(request) { return this.#call("CloseProducer", request); }
   async endTransaction(request) { return this.#call("EndTransaction", request); }
   async produce(request) { return this.#call("Produce", request); }
-  consume(request) { return this.#stream("Consume", request); }
-  subscribe(request) { return this.#stream("Subscribe", request); }
+  consume(request, options) { return this.#stream("Consume", request, options); }
+  subscribe(request, options) { return this.#stream("Subscribe", request, options); }
   async listOffsets(request) { return this.#call("ListOffsets", request); }
   async commitOffset(request) { return this.#call("CommitOffset", request); }
   async fetchOffset(request) { return this.#call("FetchOffset", request); }

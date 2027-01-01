@@ -282,7 +282,7 @@ async fn unknown_frames_and_partial_frames_do_not_wedge() {
     assert!(!matches!(nothing, Ok(Some(_))), "partial frame must not deliver a stream");
 }
 
-async fn expect_goaway(client: &mut Client) {
+async fn expect_goaway(client: &mut Client, expected: u32) {
     // Skip any SETTINGS ack / WINDOW_UPDATE frames still in
     // flight from the handshake; the GOAWAY must follow.
     let payload = tokio::time::timeout(Duration::from_secs(5), async {
@@ -299,8 +299,7 @@ async fn expect_goaway(client: &mut Client) {
     assert_eq!(payload.len(), 8);
     assert_eq!(
         u32::from_be_bytes(payload[4..8].try_into().unwrap()),
-        grpc_dc::http2::error_h2::PROTOCOL_ERROR,
-        "GOAWAY must carry PROTOCOL_ERROR"
+        expected,
     );
 }
 
@@ -312,7 +311,7 @@ async fn interleaved_frame_during_header_block_is_connection_error() {
     // middle of it is a connection error (RFC 7540 4.3).
     client.write(&frame(HEADERS, 0x0, 1, &block[..4])).await;
     client.write(&frame(frame_type_h2::PING as u8, 0, 0, &[1, 2, 3, 4, 5, 6, 7, 8])).await;
-    expect_goaway(&mut client).await;
+    expect_goaway(&mut client, grpc_dc::http2::error_h2::PROTOCOL_ERROR).await;
     // Either the incoming channel closes with the connection
     // or it stays open but silent; it must never yield a stream.
     let nothing = tokio::time::timeout(Duration::from_millis(300), server.incoming.next()).await;
@@ -324,7 +323,7 @@ async fn stray_continuation_is_connection_error() {
     let (mut client, mut server) = pair().await;
     // CONTINUATION with no open header block (RFC 7540 6.10).
     client.write(&frame(CONTINUATION, 0x4, 1, &request_block("/x"))).await;
-    expect_goaway(&mut client).await;
+    expect_goaway(&mut client, grpc_dc::http2::error_h2::PROTOCOL_ERROR).await;
     let nothing = tokio::time::timeout(Duration::from_millis(300), server.incoming.next()).await;
     assert!(!matches!(nothing, Ok(Some(_))), "stray CONTINUATION must not deliver a stream");
 }
@@ -370,4 +369,306 @@ async fn send_data_respects_peer_flow_control_window() {
     let third = client.collect_data(40_000 - 32_768, Duration::from_secs(5)).await;
     assert_eq!(third, 7_232, "tail flows after the final WINDOW_UPDATE");
     sender.await.unwrap().unwrap();
+}
+
+async fn raw_server() -> (Client, grpc_dc::http2::H2ClientConn) {
+    let (wire, socket) = tokio::io::duplex(128 * 1024);
+    let conn = grpc_dc::http2::H2ClientConn::from_stream(socket).await.unwrap();
+    let mut peer = Client { side: wire };
+    let mut preface = [0; 24];
+    peer.side.read_exact(&mut preface).await.unwrap();
+    assert_eq!(&preface, H2_PREFACE);
+    (peer, conn)
+}
+
+#[tokio::test]
+async fn client_setup_has_one_settings_and_counts_every_emitted_frame() {
+    let (mut peer, conn) = raw_server().await;
+    let (ty, flags, id, settings) = peer.read_frame().await;
+    assert_eq!((ty, flags, id), (SETTINGS, 0, 0));
+    assert!(!settings.is_empty());
+    let (ty, flags, id, update) = peer.read_frame().await;
+    assert_eq!((ty, flags, id), (WINDOW_UPDATE, 0, 0));
+    assert_eq!(update.len(), 4);
+    peer.write(&frame(SETTINGS, 0, 0, &[])).await;
+    assert_eq!(peer.read_frame().await, (SETTINGS, 1, 0, vec![]));
+    assert_eq!(conn.stats().frames_sent, 3);
+    assert_eq!(conn.stats().frames_received, 1);
+    let stream = conn.open_stream();
+    stream.send_message(b"hello").await.unwrap();
+    let (ty, flags, id, payload) = peer.read_frame().await;
+    assert_eq!((ty, flags, id), (DATA, 0, 1));
+    assert_eq!(payload.len(), 10);
+    assert_eq!(conn.stats().frames_sent, 4);
+    assert_eq!(conn.stats().streams_opened, 1);
+    let wire = conn.wire_stats();
+    assert_eq!(wire.bytes_sent, (4 * 9 + settings.len() + update.len() + payload.len()) as u64);
+    assert_eq!(wire.bytes_received, 9);
+    assert_eq!(wire.active_streams, 1);
+    assert_eq!(conn.link_stats().http2.unwrap(), wire.totals);
+    assert!(conn.link_stats().tcp.is_none());
+    peer.write(&frame(frame_type_h2::RST_STREAM as u8, 0, 1, &8u32.to_be_bytes())).await;
+    assert!(matches!(stream.next_event().await, Some(H2Event::Rst(8))));
+    let wire = conn.wire_stats();
+    assert_eq!(wire.bytes_received, 9 + 9 + 4);
+    assert_eq!(wire.active_streams, 0);
+    assert_eq!(wire.resets_received, 1);
+    assert!(stream.send_message(b"cancelled").await.is_err());
+}
+
+#[tokio::test]
+async fn stream_registration_clears_on_last_handle_or_reset() {
+    let (_peer, conn) = raw_server().await;
+    for _ in 0..10_000 {
+        let stream = conn.open_stream();
+        let other = stream.clone();
+        drop(stream);
+        assert_eq!(conn.wire_stats().active_streams, 1);
+        drop(other);
+        assert_eq!(conn.wire_stats().active_streams, 0);
+    }
+    let stream = conn.open_stream();
+    stream.reset(8);
+    assert_eq!(conn.wire_stats().active_streams, 0);
+    assert_eq!(conn.stats().streams_opened, 10_001);
+    assert!(stream.send_data(bytes::Bytes::new(), true).await.is_err());
+}
+
+#[tokio::test]
+async fn closing_the_connection_releases_the_wire_after_the_last_active_stream() {
+    let (mut peer, conn) = raw_server().await;
+    let stream = conn.open_stream();
+    drop(conn);
+    stream.send_message(b"last").await.unwrap();
+    drop(stream);
+    let mut wire = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), peer.side.read_to_end(&mut wire))
+        .await.expect("reader and writer tasks retained their socket").unwrap();
+    assert!(wire.ends_with(b"last"), "queued writes must drain");
+}
+
+#[tokio::test]
+async fn flow_control_waits_end_on_reset_or_connection_close() {
+    for reset in [true, false] {
+        let (mut peer, mut server) = pair().await;
+        // Give the server a window of exactly one byte.
+        peer.write(&frame(SETTINGS, 0, 0, &[0, 4, 0, 0, 0, 1])).await;
+        peer.write(&frame(HEADERS, 4, 1, &request_block("/svc/slow"))).await;
+        let stream = next_stream(&mut server).await;
+        let _ = expect_headers(&stream).await;
+        let task = tokio::spawn(async move { stream.send_data(bytes::Bytes::from_static(b"hi"), true).await });
+        assert_eq!(peer.collect_data(1, Duration::from_secs(1)).await, 1);
+        if reset {
+            peer.write(&frame(frame_type_h2::RST_STREAM as u8, 0, 1, &8u32.to_be_bytes())).await;
+        } else {
+            drop(peer);
+        }
+        let result = tokio::time::timeout(Duration::from_secs(1), task)
+            .await.expect("window waiter stayed asleep after close").unwrap();
+        assert!(result.is_err());
+    }
+}
+
+#[tokio::test]
+async fn failed_write_does_not_count_or_strand_the_reader() {
+    let (mut tx, input) = tokio::io::duplex(4096);
+    let (output, side) = tokio::io::duplex(4096);
+    let conn = grpc_dc::http2::H2ClientConn::from_stream(tokio::io::join(input, output)).await.unwrap();
+    let mut peer = Client { side };
+    peer.side.read_exact(&mut [0; 24]).await.unwrap();
+    tx.write_all(&frame(SETTINGS, 0, 0, &[])).await.unwrap();
+    loop {
+        let (ty, flags, _, _) = peer.read_frame().await;
+        if ty == SETTINGS && flags == 1 { break; }
+    }
+    let before = conn.stats();
+    drop(peer); // tx stays open, so only the writer can signal failure.
+    let stream = conn.open_stream();
+    stream.send_message(b"write fails").await.unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(1), stream.next_event()).await
+        .expect("reader remained open after failed write");
+    assert!(matches!(event, Some(H2Event::Closed)));
+    assert_eq!(before.frames_sent, conn.stats().frames_sent);
+    assert!(stream.send_message(b"already closed").await.is_err());
+    assert!(matches!(conn.open_stream().next_event().await, Some(H2Event::Closed)));
+}
+
+#[tokio::test]
+async fn a_stalled_stream_is_reset_without_blocking_a_neighbor() {
+    let (mut peer, mut server) = pair().await;
+    peer.write(&frame(HEADERS, 4, 1, &request_block("/svc/slow"))).await;
+    let slow = next_stream(&mut server).await;
+    expect_headers(&slow).await;
+    // Zero-length DATA consumes event capacity, but no stream credit.
+    let empty = frame(DATA, 0, 1, &[]);
+    peer.write(&empty.repeat(grpc_dc::endpoint::MAX_QUEUED_FRAMES + 1)).await;
+    let reset = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let (ty, _, id, code) = peer.read_frame().await;
+            if ty == frame_type_h2::RST_STREAM as u8 {
+                assert_eq!(id, 1);
+                return code;
+            }
+        }
+    }).await.expect("stalled stream retained the entire queue");
+    assert_eq!(reset, grpc_dc::http2::error_h2::ENHANCE_YOUR_CALM.to_be_bytes());
+    peer.write(&frame(HEADERS, 5, 3, &request_block("/svc/healthy"))).await;
+    let healthy = next_stream(&mut server).await;
+    assert_eq!(path_of(&expect_headers(&healthy).await), "/svc/healthy");
+    assert!(matches!(slow.next_event().await, Some(H2Event::Rst(_))));
+    assert_eq!(server.wire_stats().active_streams, 1);
+}
+
+#[tokio::test]
+async fn new_stream_limit_recovers_after_handles_are_released() {
+    let (_peer, conn) = raw_server().await;
+    let slots: Vec<_> = (0..grpc_dc::endpoint::MAX_ACTIVE_STREAMS)
+        .map(|_| conn.open_stream()).collect();
+    let extra = conn.open_stream();
+    assert!(extra.send_message(b"over limit").await.is_err());
+    assert!(matches!(extra.next_event().await,
+        Some(H2Event::Rst(grpc_dc::http2::error_h2::REFUSED_STREAM))));
+    drop(slots);
+    assert_eq!(conn.wire_stats().active_streams, 0);
+    conn.open_stream().send_message(b"recovered").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stalled_writer_has_bounded_admission() {
+    let (_peer, conn) = raw_server().await;
+    let stream = conn.open_stream();
+    let mut refused = false;
+    // No await while filling the queue, so the writer cannot drain it.
+    for _ in 0..=grpc_dc::endpoint::MAX_QUEUED_FRAMES {
+        if let Err(s) = stream.send_headers(vec![("x".into(), "a".into())], false) {
+            assert_eq!(s.code, grpc_dc::Code::ResourceExhausted);
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused, "writer accepted an unbounded number of frames");
+}
+
+#[tokio::test]
+async fn receiving_tracks_pending_payload_and_returns_stream_credit_only_on_consumption() {
+    let (mut peer, mut server) = pair().await;
+    peer.write(&frame(HEADERS, 4, 1, &request_block("/svc/credit"))).await;
+    let stream = next_stream(&mut server).await;
+    expect_headers(&stream).await;
+    // Four flow-controlled bytes. The application sees only the one
+    // unpadded byte. A PING reply marks completion of prior frame handling.
+    peer.write(&frame(DATA, 8, 1, &[2, b'x', 0, 0])).await;
+    let ping = frame_type_h2::PING as u8;
+    peer.write(&frame(ping, 0, 0, b"12345678")).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let mut seen_connection_update = false;
+        loop {
+            let (ty, flags, id, body) = peer.read_frame().await;
+            if ty == ping && flags == 1 { break; }
+            if ty == WINDOW_UPDATE {
+                assert_eq!(id, 0, "peer saw stream credit before application read");
+                assert_eq!(body, 4u32.to_be_bytes());
+                seen_connection_update = true;
+            }
+        }
+        assert!(seen_connection_update);
+        let stats = server.wire_stats();
+        assert_eq!((stats.pending_events, stats.pending_read_bytes), (1, 1));
+        match stream.next_event().await {
+            Some(H2Event::Data {data, ..}) => assert_eq!(data.as_ref(), b"x"),
+            other => panic!("expected DATA, got {other:?}"),
+        }
+        let stats = server.wire_stats();
+        assert_eq!((stats.pending_events, stats.pending_read_bytes), (0, 0));
+        assert_eq!(peer.read_frame().await, (WINDOW_UPDATE, 0, 1, 4u32.to_be_bytes().to_vec()));
+    }).await.expect("window update sequence");
+}
+
+#[tokio::test]
+async fn stream_reset_codes_are_not_grpc_status_numbers() {
+    use grpc_dc::http2::reset_code;
+    use grpc_dc::Code::{Cancelled, Internal, PermissionDenied, ResourceExhausted, Unavailable, Unknown};
+    // Expected results from grpc-go's transport, independent of codegen.
+    for (error, status) in [
+        Internal, Internal, Internal, ResourceExhausted, Internal, Internal, Internal,
+        Unavailable, Cancelled, Internal, Internal, ResourceExhausted, PermissionDenied, Internal,
+    ].into_iter().enumerate() {
+        assert_eq!(reset_code(error as u32), status);
+    }
+    for extension in [14, 0x108, u32::MAX] {
+        assert_eq!(reset_code(extension), Unknown);
+    }
+
+    if let Ok(cases) = std::env::var("GRPC_DC_HTTP2_RESETS") {
+        use grpc_dc::{http2::proxy::serve_dc_to_http2, loopback_pair, Channel};
+        use std::sync::Arc;
+        let (a, b) = loopback_pair();
+        let channel = Channel::new(Arc::new(a));
+        let mut cases = cases.split(',');
+        let addr = cases.next().unwrap().to_owned();
+        let proxy = tokio::spawn(async move { serve_dc_to_http2(Arc::new(b), &addr).await });
+        for (index, expected) in cases.enumerate() {
+            let call = channel.unary::<Vec<u8>, Vec<u8>>("/echo.Echo/Unary", Vec::new());
+            let err = tokio::time::timeout(Duration::from_secs(5), call).await.unwrap().unwrap_err();
+            assert_eq!(err.code as u32, expected.parse::<u32>().unwrap(), "reset {index}");
+        }
+        proxy.abort();
+    }
+}
+
+#[test]
+fn dynamic_table_and_decoded_fields_stay_within_their_budgets() {
+    use grpc_dc::{codec::MAX_DATA_PAYLOAD, Code};
+    let mut decoder = HpackDecoder::default();
+    // A 4096-byte entry, accounting for the :path name and the RFC's
+    // 32 bytes per field. Each subsequent indexed field costs one byte.
+    let mut literal = vec![0x45, 0x7f, 0xdc, 0x1e];
+    literal.resize(4 + 4059, b'x');
+    decoder.decode(&literal).unwrap();
+    let count = MAX_DATA_PAYLOAD / 4096;
+    assert_eq!(decoder.decode(&vec![0xbe; count]).unwrap().len(), count);
+    let over = decoder.decode(&vec![0xbe; count + 1]);
+    assert_eq!(over.err().map(|s| s.code), Some(Code::ResourceExhausted));
+    assert!(decoder.decode(&[0x3f, 0xe1, 0x1f]).is_ok()); // 4096
+    assert!(decoder.decode(&[0x3f, 0xe2, 0x1f]).is_err()); // 4097
+}
+
+#[tokio::test]
+async fn a_continuation_belongs_to_one_stream() {
+    let (mut client, mut server) = pair().await;
+    client.write(&frame(HEADERS, 0, 1, &request_block("/echo.Echo/Unary"))).await;
+    client.write(&frame(CONTINUATION, 4, 3, &[])).await;
+    expect_goaway(&mut client, grpc_dc::http2::error_h2::PROTOCOL_ERROR).await;
+    assert!(server.incoming.next().await.is_none());
+}
+
+#[tokio::test]
+async fn accumulated_header_block_has_a_byte_limit() {
+    let (mut client, mut server) = pair().await;
+    let fragment = vec![b'v'; 16 * 1024];
+    client.write(&frame(HEADERS, 0, 1, &fragment)).await;
+    for _ in 1..grpc_dc::codec::MAX_DATA_PAYLOAD / fragment.len() {
+        client.write(&frame(CONTINUATION, 0, 1, &fragment)).await;
+    }
+    client.write(&frame(CONTINUATION, 4, 1, b"v")).await;
+    expect_goaway(&mut client, grpc_dc::http2::error_h2::ENHANCE_YOUR_CALM).await;
+    assert!(server.incoming.next().await.is_none());
+}
+
+#[test]
+fn a_grpc_message_may_span_more_than_one_http2_frame() {
+    use grpc_dc::{codec::MAX_DATA_PAYLOAD, http2::LpmParser, Code};
+    let mut parser = LpmParser::default();
+    let mut prefix = vec![0];
+    prefix.extend_from_slice(&(MAX_DATA_PAYLOAD as u32).to_be_bytes());
+    assert!(parser.push(&prefix).unwrap().is_empty());
+    let chunk = vec![7; 16384];
+    for _ in 1..MAX_DATA_PAYLOAD / chunk.len() {
+        assert!(parser.push(&chunk).unwrap().is_empty());
+    }
+    let result = parser.push(&chunk).unwrap();
+    assert_eq!(result[0].len(), MAX_DATA_PAYLOAD);
+    parser.finish().unwrap();
+    prefix[4] += 1;
+    assert_eq!(parser.push(&prefix).unwrap_err().code, Code::ResourceExhausted);
 }

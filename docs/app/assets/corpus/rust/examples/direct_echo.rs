@@ -15,9 +15,6 @@
 #[path = "../gen/echo_pb.rs"]
 mod pb;
 
-#[path = "echo_demo/pb_message_impl.rs"]
-mod pb_message_impl;
-
 #[path = "../gen/echo_grpc_dc.rs"]
 mod stub;
 
@@ -26,57 +23,14 @@ use grpc_dc::webrtc_direct::{
     accept_direct_transport, direct_client, direct_client_turn, direct_listener,
     TurnServerConfig,
 };
-use grpc_dc::{CallCtx, Channel, RequestStream, ResponseStream, Server, Status};
+use grpc_dc::{Channel, Server, Status};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use stub::{echo_service, Echo, EchoClient};
+use stub::{echo_service, EchoClient};
 
-struct EchoService;
-
-#[grpc_dc::async_trait]
-impl Echo for EchoService {
-    async fn unary(&self, req: pb::EchoRequest, _ctx: CallCtx) -> Result<pb::EchoResponse, Status> {
-        Ok(pb::EchoResponse { message: format!("echo: {}", req.message), index: 0, ..Default::default() })
-    }
-    async fn server_stream(
-        &self,
-        req: pb::EchoRequest,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        let responses = (0..req.count.max(0))
-            .map(move |i| Ok(pb::EchoResponse { message: req.message.clone(), index: i, ..Default::default() }));
-        Ok(Box::pin(futures_util::stream::iter(responses)))
-    }
-    async fn client_stream(
-        &self,
-        mut reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<pb::EchoResponse, Status> {
-        let mut parts = Vec::new();
-        while let Some(req) = reqs.next().await {
-            parts.push(req?.message);
-        }
-        Ok(pb::EchoResponse { message: parts.join("+"), index: parts.len() as i32, ..Default::default() })
-    }
-    async fn bidi(
-        &self,
-        reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        let stream = futures_util::stream::unfold((reqs, 0i32), |(mut reqs, mut i)| async move {
-            match reqs.next().await {
-                Some(Ok(req)) => {
-                    let r = pb::EchoResponse { message: req.message, index: i, ..Default::default() };
-                    i += 1;
-                    Some((Ok(r), (reqs, i)))
-                }
-                Some(Err(e)) => Some((Err(e), (reqs, i))),
-                None => None,
-            }
-        });
-        Ok(Box::pin(stream))
-    }
-}
+#[path = "echo_demo/service.rs"]
+pub mod service;
+use service::EchoService;
 
 fn req(message: &str, count: i32) -> pb::EchoRequest {
     pb::EchoRequest { message: message.into(), count, delay_ms: 0, ..Default::default() }
@@ -117,7 +71,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         let transport = accept_direct_transport(listener.clone()).await?;
         tokio::spawn(async move {
-            Server::serve(transport, vec![echo_service(Arc::new(EchoService))]).await;
+            Server::serve(transport, vec![echo_service(Arc::new(EchoService::Plain))]).await;
         });
     }
 }
@@ -191,7 +145,7 @@ async fn serve_endpoint(endpoint: dc_webrtc::endpoint::DcEndpoint) {
     .expect("channel");
     let transport: Arc<dyn grpc_dc::transport::DcTransport> =
         Arc::new(grpc_dc::webrtc_transport::WebRtcDc::new(endpoint, channel));
-    Server::serve(transport, vec![echo_service(Arc::new(EchoService))]).await;
+    Server::serve(transport, vec![echo_service(Arc::new(EchoService::Plain))]).await;
 }
 
 async fn peer_serve() -> Result<(), Box<dyn std::error::Error>> {

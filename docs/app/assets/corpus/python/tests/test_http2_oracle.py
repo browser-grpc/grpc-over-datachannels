@@ -96,6 +96,15 @@ class TestHttp2Oracle(unittest.TestCase):
         return port
 
     def test_python_http2_client_calls_official_server(self):
+        if resets := os.environ.get("GRPC_DC_HTTP2_RESETS"):
+            authority, *codes = resets.split(",")
+            probe = Http2Transport(authority)
+            self.addCleanup(probe.close)
+            client = echo_grpc_dc.EchoClient(grpcdc.Channel(probe))
+            for index, expected in enumerate(codes):
+                with self.assertRaises(grpcdc.StatusError) as raised:
+                    client.Unary(EchoRequest(message="reset"))
+                self.assertEqual(raised.exception.code, int(expected), f"reset {index}")
         port = self.start_java_server()
         transport = Http2Transport(f"127.0.0.1:{port}")
         self.addCleanup(transport.close)

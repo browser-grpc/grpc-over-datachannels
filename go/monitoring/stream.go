@@ -9,6 +9,41 @@ import (
 	"strings"
 )
 
+// A link event replaces all legs together. Missing legs never inherit a
+// previous connection's counters. The schema bounds both names and sizes.
+func parseLink(event []string) (map[string]map[string]uint64, bool) {
+	if len(event) != len(linkFields)+2 || event[1] != "1" {
+		return nil, false
+	}
+	sample := make(map[string]map[string]uint64)
+	for i, leg := range linkFields {
+		group := event[2+i]
+		if group == "-" {
+			continue
+		}
+		values := strings.Split(group, ",")
+		if len(values) != leg.base && len(values) != len(leg.fields) {
+			return nil, false
+		}
+		fields := make(map[string]uint64, len(values))
+		for j, value := range values {
+			n, err := strconv.ParseUint(value, 10, 64)
+			if err != nil {
+				return nil, false
+			}
+			fields[leg.fields[j]] = n
+		}
+		if leg.name == "tcp" && fields["rtt_samples"] == 0 {
+			delete(fields, "handshake_rtt_ms")
+		}
+		sample[leg.name] = fields
+	}
+	if len(sample) == 0 {
+		return nil, true
+	}
+	return sample, true
+}
+
 // Consume reads a dedicated, line-oriented event stream. IDs need only be
 // unique among in-flight calls. No raw line is included in errors or metrics.
 func (m *Monitor) Consume(in io.Reader) error {
@@ -28,6 +63,14 @@ func (m *Monitor) Consume(in io.Reader) error {
 		}
 		bad := fmt.Errorf("invalid monitor event on line %d", line)
 		switch f[0] {
+		case "link":
+			sample, ok := parseLink(f)
+			if !ok {
+				return bad
+			}
+			m.mu.Lock()
+			m.stats.Link = sample
+			m.mu.Unlock()
 		case "begin":
 			if len(f) != 3 || len(f[1]) > 64 || pending[f[1]] != nil || len(pending) >= 16384 || !methodPath.MatchString(f[2]) {
 				return bad

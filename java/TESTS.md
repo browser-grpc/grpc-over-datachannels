@@ -17,6 +17,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`Fixtures.java`](tests/Fixtures.java) — Generated suite/example
 - [`InteropCases.java`](tests/InteropCases.java) — Cross-language interop
 - [`KafkaStreamsScenarios.java`](tests/KafkaStreamsScenarios.java) — Kafka end-to-end (broker legs env-gated)
+- [`OracleProcess.java`](tests/OracleProcess.java) — Shared startup, timeouts and cleanup for Java oracle tests
 - [`OracleScenarios.java`](tests/OracleScenarios.java) — Official-implementation oracle, via the proxy
 - [`TestBdd.java`](tests/TestBdd.java) — BDD scenario suite (generated)
 - [`TestBddSchemas.java`](tests/TestBddSchemas.java) — BDD scenario suite (generated)
@@ -58,7 +59,6 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`EchoServiceImpl.java`](examples/EchoServiceImpl.java) — Echo: all four call shapes
 - [`EventBusDemo.java`](examples/EventBusDemo.java) — Event bus end-to-end
 - [`InteropServerStdio.java`](examples/InteropServerStdio.java) — Cross-language interop
-- [`Pb.java`](examples/Pb.java) — Generated suite/example
 - [`StdioTransport.java`](examples/StdioTransport.java) — Generated suite/example
 - [`BoolValue.java`](examples/interop/BoolValue.java) — Generated suite/example
 - [`ClientConfigureRequest.java`](examples/interop/ClientConfigureRequest.java) — Generated suite/example
@@ -100,7 +100,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

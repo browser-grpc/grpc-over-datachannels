@@ -5,55 +5,29 @@
 //! deliberately unreachable, so a working connection proves the
 //! relayed pair carried ICE + DTLS + data).
 
-use dc_webrtc::crypto::md5;
 use dc_webrtc::dcep::ChannelParams;
 use dc_webrtc::endpoint::EndpointEvent;
 use dc_webrtc::peer::{Peer, PeerConfig};
-use dc_webrtc::proto_gen::{stun_attr, stun_msg};
-use dc_webrtc::stun::Message;
 use dc_webrtc::turn::TurnServerConfig;
-use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::{Arc, Mutex};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 mod turn_fixture;
 use turn_fixture::*;
-
-// ---------------------------------------------------------------------------
-// Fake TURN server (fixture): Allocate with long-term credential
-// auth, CreatePermission, Send/Data-indication relaying between
-// allocations, plus direct delivery to relayed ports.
-// ---------------------------------------------------------------------------
 
 fn turn_peer6(server: &str) -> Peer {
     let mut cfg = TurnServerConfig::new(server, USER, PASS);
     cfg.request_ipv6_relay = true;
     Peer::new(PeerConfig {
         local_ips: vec![IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)],
-        require_peer_certificate: true,
-        certificate: None,
-        session_resumption: false,
-        session_ticket_key: None,
-        resume_session: None,
-        stun_servers: Vec::new(),
         turn_servers: vec![cfg],
+        ..Default::default()
     })
     .unwrap()
 }
 
 fn turn_peer(server: &str) -> Peer {
-    Peer::new(PeerConfig {
-        local_ips: vec![IpAddr::V4(Ipv4Addr::new(10, 11, 12, 13))],
-        require_peer_certificate: true,
-        certificate: None,
-        session_resumption: false,
-        session_ticket_key: None,
-        resume_session: None,
-        stun_servers: Vec::new(),
-        turn_servers: vec![TurnServerConfig::new(server, USER, PASS)],
-    })
-    .unwrap()
+    Peer::new(turn_config(server)).unwrap()
 }
 
 // ---------------------------------------------------------------------------
@@ -65,13 +39,7 @@ fn allocate_gathers_relay_candidate() {
     let server = fake_turn_server();
     let mut peer = Peer::new(PeerConfig {
         local_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
-        require_peer_certificate: true,
-        certificate: None,
-        session_resumption: false,
-        session_ticket_key: None,
-        resume_session: None,
-        stun_servers: Vec::new(),
-        turn_servers: Vec::new(),
+        ..Default::default()
     })
     .unwrap();
     let cfg = TurnServerConfig::new(&server, USER, PASS);
@@ -143,13 +111,8 @@ fn allocate_bad_password_adds_no_candidate() {
     let server = fake_turn_server();
     let mut peer = Peer::new(PeerConfig {
         local_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
-        require_peer_certificate: true,
-        certificate: None,
-        session_resumption: false,
-        session_ticket_key: None,
-        resume_session: None,
-        stun_servers: Vec::new(),
         turn_servers: vec![TurnServerConfig::new(&server, USER, "wrong")],
+        ..Default::default()
     })
     .unwrap();
     let offer = peer.create_offer();
@@ -350,99 +313,23 @@ fn relay_with_trickled_relay_candidates() {
 // TURN traffic never touches the shared socket.
 // ---------------------------------------------------------------------------
 
-fn mux_turn_config(server: &str) -> PeerConfig {
+fn turn_config(server: &str) -> PeerConfig {
     PeerConfig {
         local_ips: vec![IpAddr::V4(Ipv4Addr::new(10, 11, 12, 13))],
-        require_peer_certificate: true,
-        certificate: None,
-        session_resumption: false,
-        session_ticket_key: None,
-        resume_session: None,
-        stun_servers: Vec::new(),
         turn_servers: vec![TurnServerConfig::new(server, USER, PASS)],
+        ..Default::default()
     }
 }
 
-/// Drive one endpoint: answerers echo ("re:" prefix on the
-/// opened channel), offerers return the first message seen.
-fn mux_turn_echo(endpoint: &dc_webrtc::endpoint::DcEndpoint, echo: bool) -> String {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut channel = None;
-    while Instant::now() < deadline {
-        match endpoint.recv_event_timeout(Duration::from_millis(250)) {
-            Some(EndpointEvent::ChannelOpened { channel: ch }) => {
-                channel = Some(ch);
-            }
-            Some(EndpointEvent::Message { data, .. }) => {
-                let text = String::from_utf8_lossy(&data).into_owned();
-                if echo {
-                    if let Some(ch) = &channel {
-                        ch.send_text(&format!("re:{text}")).unwrap();
-                    }
-                }
-                return text;
-            }
-            Some(_) | None => {}
-        }
-    }
-    panic!("timed out waiting for channel/message");
-}
+#[path = "support/mux_pairs.rs"]
+mod mux_pairs;
 
 #[test]
 fn turn_mux_to_mux_two_pairs() {
     use dc_webrtc::mux::PeerMux;
-    use std::sync::mpsc::channel;
     let server = fake_turn_server();
-    let mux_a = PeerMux::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
-    let mux_b = PeerMux::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).unwrap();
-
-    let (result_tx, result_rx) = channel::<(usize, String)>();
-    let mut joins = Vec::new();
-    for pair in 0..2usize {
-        let mut offerer = mux_a.new_peer(mux_turn_config(&server)).unwrap();
-        let mut answerer = mux_b.new_peer(mux_turn_config(&server)).unwrap();
-        let offer = offerer.create_offer();
-        assert!(offer.contains("typ relay"), "muxed offerer offer:\n{offer}");
-        let answer = answerer.handle_offer(&offer).unwrap();
-        offerer.handle_answer(&answer).unwrap();
-
-        let tx = result_tx.clone();
-        joins.push(std::thread::spawn(move || {
-            let endpoint = answerer.connect().expect("answerer connect");
-            let got = mux_turn_echo(&endpoint, true);
-            tx.send((pair, format!("answerer saw: {got}"))).unwrap();
-            endpoint.shutdown();
-        }));
-        let tx = result_tx.clone();
-        joins.push(std::thread::spawn(move || {
-            let endpoint = offerer.connect().expect("offerer connect");
-            let channel = endpoint
-                .open_channel(ChannelParams { label: "echo".into(), ..Default::default() })
-                .unwrap();
-            channel.send_text(&format!("hello-from-pair-{pair}")).unwrap();
-            let reply = mux_turn_echo(&endpoint, false);
-            tx.send((pair, format!("offerer reply: {reply}"))).unwrap();
-            endpoint.shutdown();
-        }));
-    }
-
-    let mut results: Vec<(usize, String)> = Vec::new();
-    for _ in 0..4 {
-        results.push(result_rx.recv_timeout(Duration::from_secs(30)).expect("pair result"));
-    }
-    for j in joins {
-        j.join().unwrap();
-    }
-    for pair in 0..2usize {
-        let want_heard = format!("answerer saw: hello-from-pair-{pair}");
-        let want_reply = format!("offerer reply: re:hello-from-pair-{pair}");
-        assert!(
-            results.iter().any(|(p, s)| *p == pair && *s == want_heard),
-            "pair {pair}: answerer must hear its own payload; got {results:?}"
-        );
-        assert!(
-            results.iter().any(|(p, s)| *p == pair && *s == want_reply),
-            "pair {pair}: offerer must get its own reply; got {results:?}"
-        );
-    }
+    let bind = || PeerMux::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+    let (mux_a, mux_b) = (bind(), bind());
+    let peer = |mux: &PeerMux| mux.new_peer(turn_config(&server)).unwrap();
+    mux_pairs::check(|| (peer(&mux_a), peer(&mux_b)), true);
 }

@@ -17,70 +17,17 @@ fn main() {
 mod pb;
 
 #[cfg(feature = "webrtc")]
-#[path = "echo_demo/pb_message_impl.rs"]
-mod pb_message_impl;
-
 #[cfg(feature = "webrtc")]
 #[path = "../gen/echo_grpc_dc.rs"]
 mod stub;
 
 #[cfg(feature = "webrtc")]
-use futures_util::StreamExt;
-#[cfg(feature = "webrtc")]
-use grpc_dc::{CallCtx, RequestStream, ResponseStream, Status};
+#[path = "echo_demo/service.rs"]
+pub mod service;
 #[cfg(feature = "webrtc")]
 use std::sync::Arc;
 #[cfg(feature = "webrtc")]
-use stub::{echo_service, Echo};
-
-#[cfg(feature = "webrtc")]
-struct EchoService;
-
-#[cfg(feature = "webrtc")]
-#[grpc_dc::async_trait]
-impl Echo for EchoService {
-    async fn unary(&self, req: pb::EchoRequest, _ctx: CallCtx) -> Result<pb::EchoResponse, Status> {
-        Ok(pb::EchoResponse { message: format!("echo: {}", req.message), index: 0, ..Default::default() })
-    }
-    async fn server_stream(
-        &self,
-        req: pb::EchoRequest,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        let responses = (0..req.count.max(0))
-            .map(move |i| Ok(pb::EchoResponse { message: req.message.clone(), index: i, ..Default::default() }));
-        Ok(Box::pin(futures_util::stream::iter(responses)))
-    }
-    async fn client_stream(
-        &self,
-        mut reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<pb::EchoResponse, Status> {
-        let mut parts = Vec::new();
-        while let Some(req) = reqs.next().await {
-            parts.push(req?.message);
-        }
-        Ok(pb::EchoResponse { message: parts.join("+"), index: parts.len() as i32, ..Default::default() })
-    }
-    async fn bidi(
-        &self,
-        reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        let stream = futures_util::stream::unfold((reqs, 0i32), |(mut reqs, mut i)| async move {
-            match reqs.next().await {
-                Some(Ok(req)) => {
-                    let r = pb::EchoResponse { message: req.message, index: i, ..Default::default() };
-                    i += 1;
-                    Some((Ok(r), (reqs, i)))
-                }
-                Some(Err(e)) => Some((Err(e), (reqs, i))),
-                None => None,
-            }
-        });
-        Ok(Box::pin(stream))
-    }
-}
+use stub::echo_service;
 
 /// This host's default-route IPv4, as a real deployment would
 /// publish its public address.
@@ -100,7 +47,7 @@ fn outward_ip() -> String {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // RENDEZVOUS_SECRET turns on rendezvous bearer auth
     // (Unary requires the "read" scope) for browser auth tests.
-    let services = vec![echo_service(Arc::new(EchoService))];
+    let services = vec![echo_service(Arc::new(service::EchoService::Plain))];
     let listener = match std::env::var("RENDEZVOUS_SECRET") {
         Ok(secret) if !secret.is_empty() => {
             let mut auth = grpc_dc::RendezvousAuth::new(secret.into_bytes());

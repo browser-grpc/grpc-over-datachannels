@@ -5,148 +5,33 @@
 package v1
 
 import (
-	"encoding/binary"
-	"errors"
-	"math"
+	pbwire "github.com/browser-grpc/grpc-over-datachannels/go/protobuf"
 )
 
-func KafkaPbBoolToUint64(b bool) uint64 {
-	if b {
-		return 1
-	}
-	return 0
-}
+type KafkaPbReader = pbwire.Reader
+type KafkaPbValue = pbwire.Value
 
-func KafkaPbFixed32Bytes(v uint32) []byte {
-	var b [4]byte
-	binary.LittleEndian.PutUint32(b[:], v)
-	return b[:]
-}
-
-func KafkaPbFixed64Bytes(v uint64) []byte {
-	var b [8]byte
-	binary.LittleEndian.PutUint64(b[:], v)
-	return b[:]
-}
-
-func KafkaPbFloat32Bits(f float32) uint32 { return math.Float32bits(f) }
-
-func KafkaPbFloat32FromBits(u uint32) float32 { return math.Float32frombits(u) }
-
-func KafkaPbFloat64Bits(f float64) uint64 { return math.Float64bits(f) }
-
-func KafkaPbFloat64FromBits(u uint64) float64 { return math.Float64frombits(u) }
-
-func KafkaPbAppendVarint(out []byte, v uint64) []byte {
-	for v > 0x7f {
-		out = append(out, byte(v&0x7f)|0x80)
-		v >>= 7
-	}
-	return append(out, byte(v))
-}
-
+func KafkaPbBoolToUint64(b bool) uint64               { return pbwire.BoolToUint64(b) }
+func KafkaPbFixed32Bytes(v uint32) []byte             { return pbwire.Fixed32Bytes(v) }
+func KafkaPbFixed64Bytes(v uint64) []byte             { return pbwire.Fixed64Bytes(v) }
+func KafkaPbFloat32Bits(f float32) uint32             { return pbwire.Float32Bits(f) }
+func KafkaPbFloat32FromBits(u uint32) float32         { return pbwire.Float32FromBits(u) }
+func KafkaPbFloat64Bits(f float64) uint64             { return pbwire.Float64Bits(f) }
+func KafkaPbFloat64FromBits(u uint64) float64         { return pbwire.Float64FromBits(u) }
+func KafkaPbAppendVarint(out []byte, v uint64) []byte { return pbwire.AppendVarint(out, v) }
 func KafkaPbAppendTag(out []byte, field int, wire int) []byte {
-	return KafkaPbAppendVarint(out, uint64(field<<3|wire))
+	return pbwire.AppendTag(out, field, wire)
 }
-
 func KafkaPbAppendBytesField(out []byte, field int, payload []byte) []byte {
-	out = KafkaPbAppendTag(out, field, 2)
-	out = KafkaPbAppendVarint(out, uint64(len(payload)))
-	return append(out, payload...)
+	return pbwire.AppendBytesField(out, field, payload)
 }
-
 func KafkaPbAppendStringField(out []byte, field int, value string) []byte {
-	if value == "" {
-		return out
-	}
-	return KafkaPbAppendBytesField(out, field, []byte(value))
+	return pbwire.AppendStringField(out, field, value)
 }
-
-func KafkaPbZz32(v int32) uint64 { return uint64(uint32((v << 1) ^ (v >> 31))) }
-
-func KafkaPbZz64(v int64) uint64 { return uint64((v << 1) ^ (v >> 63)) }
-
-func KafkaPbUnzz32(v uint64) int32 { return int32(uint32(v>>1) ^ uint32(-int32(v&1))) }
-
-func KafkaPbUnzz64(v uint64) int64 { return int64(v>>1) ^ -int64(v&1) }
-
-type KafkaPbReader struct {
-	buf []byte
-	pos int
-}
-
-func (r *KafkaPbReader) varint() (uint64, error) {
-	var result uint64
-	var shift uint
-	for {
-		if r.pos >= len(r.buf) {
-			return 0, errors.New("truncated varint")
-		}
-		b := r.buf[r.pos]
-		r.pos++
-		if shift == 63 && b > 1 {
-			return 0, errors.New("varint overflow")
-		}
-		result |= uint64(b&0x7f) << shift
-		if b&0x80 == 0 {
-			return result, nil
-		}
-		shift += 7
-		if shift >= 64 {
-			return 0, errors.New("varint too long")
-		}
-	}
-}
-
-func (r *KafkaPbReader) take(n int) ([]byte, error) {
-	if n < 0 || n > len(r.buf)-r.pos {
-		return nil, errors.New("truncated field")
-	}
-	v := r.buf[r.pos : r.pos+n]
-	r.pos += n
-	return v, nil
-}
-
-// field returns (number, value, done, error); value is uint64 for
-// varints and []byte for length-delimited/fixed fields.
-type KafkaPbValue struct {
-	integer uint64
-	data    []byte
-}
-
-func (r *KafkaPbReader) field() (int, int, KafkaPbValue, []byte, bool, error) {
-	var value KafkaPbValue
-	if r.pos >= len(r.buf) {
-		return 0, 0, value, nil, true, nil
-	}
-	start := r.pos
-	tag, err := r.varint()
-	if err != nil {
-		return 0, 0, value, nil, false, err
-	}
-	num := int(tag >> 3)
-	wire := int(tag & 7)
-	switch wire {
-	case 0:
-		value.integer, err = r.varint()
-	case 2:
-		var n uint64
-		n, err = r.varint()
-		if err == nil {
-			if n > uint64(len(r.buf)-r.pos) {
-				return 0, 0, value, nil, false, errors.New("truncated field")
-			}
-			value.data, err = r.take(int(n))
-		}
-	case 1:
-		value.data, err = r.take(8)
-	case 5:
-		value.data, err = r.take(4)
-	default:
-		err = errors.New("bad wire type")
-	}
-	return num, wire, value, r.buf[start:r.pos], false, err
-}
+func KafkaPbZz32(v int32) uint64   { return pbwire.Zz32(v) }
+func KafkaPbZz64(v int64) uint64   { return pbwire.Zz64(v) }
+func KafkaPbUnzz32(v uint64) int32 { return pbwire.Unzz32(v) }
+func KafkaPbUnzz64(v uint64) int64 { return pbwire.Unzz64(v) }
 
 type Compression int32
 
@@ -209,24 +94,20 @@ func (m *Header) MarshalDC() []byte {
 
 func (m *Header) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Key = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Value = b
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Key = string(value.Data)
+		case 18:
+			m.Value = value.Data
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -273,42 +154,32 @@ func (m *Record) MarshalDC() []byte {
 
 func (m *Record) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Key = b
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Key = value.Data
+		case 18:
+			m.Value = value.Data
+		case 26:
+			var tmpv *Header
+			tmp3 := new(Header)
+			if err := tmp3.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Value = b
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				var tmpv *Header
-				tmp3 := new(Header)
-				if err := tmp3.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp3
-				m.Headers = append(m.Headers, tmpv)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.TimestampMs = int64(v)
-			}
-		case 5:
-			if v := value.integer; wire == 0 {
-				m.NullKey = v != 0
-			}
+			tmpv = tmp3
+			m.Headers = append(m.Headers, tmpv)
+		case 32:
+			m.TimestampMs = int64(value.Integer)
+		case 40:
+			m.NullKey = value.Integer != 0
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -360,46 +231,34 @@ func (m *FetchedRecord) MarshalDC() []byte {
 
 func (m *FetchedRecord) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.Offset = int64(v)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.Offset = int64(value.Integer)
+		case 16:
+			m.TimestampMs = int64(value.Integer)
+		case 26:
+			m.Key = value.Data
+		case 34:
+			m.Value = value.Data
+		case 42:
+			var tmpv *Header
+			tmp5 := new(Header)
+			if err := tmp5.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.TimestampMs = int64(v)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.Key = b
-			}
-		case 4:
-			if b := value.data; wire != 0 {
-				m.Value = b
-			}
-		case 5:
-			if b := value.data; wire != 0 {
-				var tmpv *Header
-				tmp5 := new(Header)
-				if err := tmp5.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp5
-				m.Headers = append(m.Headers, tmpv)
-			}
-		case 6:
-			if v := value.integer; wire == 0 {
-				m.KeyNull = v != 0
-			}
+			tmpv = tmp5
+			m.Headers = append(m.Headers, tmpv)
+		case 48:
+			m.KeyNull = value.Integer != 0
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -431,24 +290,20 @@ func (m *TopicPartition) MarshalDC() []byte {
 
 func (m *TopicPartition) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topic = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.Partition = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topic = string(value.Data)
+		case 16:
+			m.Partition = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -482,24 +337,20 @@ func (m *MetadataRequest) MarshalDC() []byte {
 
 func (m *MetadataRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topics = append(m.Topics, string(b))
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.AllowAutoTopicCreation = v != 0
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topics = append(m.Topics, string(value.Data))
+		case 16:
+			m.AllowAutoTopicCreation = value.Integer != 0
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -538,32 +389,24 @@ func (m *BrokerMetadata) MarshalDC() []byte {
 
 func (m *BrokerMetadata) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.NodeId = int32(v)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Host = string(b)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.Port = int32(v)
-			}
-		case 4:
-			if b := value.data; wire != 0 {
-				m.Rack = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.NodeId = int32(value.Integer)
+		case 18:
+			m.Host = string(value.Data)
+		case 24:
+			m.Port = int32(value.Integer)
+		case 34:
+			m.Rack = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -624,62 +467,50 @@ func (m *PartitionMetadata) MarshalDC() []byte {
 
 func (m *PartitionMetadata) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.Id = int32(v)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.LeaderId = int32(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.LeaderEpoch = int32(v)
-			}
-		case 4:
-			switch wire {
-			case 0:
-				value := value.integer
-				m.Replicas = append(m.Replicas, int32(value))
-			case 2:
-				sub := &KafkaPbReader{buf: value.data}
-				for sub.pos < len(sub.buf) {
-					v, err := sub.varint()
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.Id = int32(value.Integer)
+		case 16:
+			m.LeaderId = int32(value.Integer)
+		case 24:
+			m.LeaderEpoch = int32(value.Integer)
+		case 32, 34:
+			if wire == 0 {
+				m.Replicas = append(m.Replicas, int32(value.Integer))
+			} else {
+				sub := &KafkaPbReader{Buf: value.Data}
+				for sub.Pos < len(sub.Buf) {
+					v, err := sub.Varint()
 					if err != nil {
 						return err
 					}
 					m.Replicas = append(m.Replicas, int32(v))
 				}
 			}
-		case 5:
-			switch wire {
-			case 0:
-				value := value.integer
-				m.Isr = append(m.Isr, int32(value))
-			case 2:
-				sub := &KafkaPbReader{buf: value.data}
-				for sub.pos < len(sub.buf) {
-					v, err := sub.varint()
+		case 40, 42:
+			if wire == 0 {
+				m.Isr = append(m.Isr, int32(value.Integer))
+			} else {
+				sub := &KafkaPbReader{Buf: value.Data}
+				for sub.Pos < len(sub.Buf) {
+					v, err := sub.Varint()
 					if err != nil {
 						return err
 					}
 					m.Isr = append(m.Isr, int32(v))
 				}
 			}
-		case 6:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		case 48:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -720,38 +551,30 @@ func (m *TopicMetadata) MarshalDC() []byte {
 
 func (m *TopicMetadata) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Name = string(b)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Name = string(value.Data)
+		case 16:
+			m.IsInternal = value.Integer != 0
+		case 24:
+			m.ErrorCode = int32(value.Integer)
+		case 34:
+			var tmpv *PartitionMetadata
+			tmp4 := new(PartitionMetadata)
+			if err := tmp4.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.IsInternal = v != 0
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
-		case 4:
-			if b := value.data; wire != 0 {
-				var tmpv *PartitionMetadata
-				tmp4 := new(PartitionMetadata)
-				if err := tmp4.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp4
-				m.Partitions = append(m.Partitions, tmpv)
-			}
+			tmpv = tmp4
+			m.Partitions = append(m.Partitions, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -796,48 +619,38 @@ func (m *MetadataResponse) MarshalDC() []byte {
 
 func (m *MetadataResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ThrottleTimeMs = int32(v)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ThrottleTimeMs = int32(value.Integer)
+		case 18:
+			var tmpv *BrokerMetadata
+			tmp2 := new(BrokerMetadata)
+			if err := tmp2.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if b := value.data; wire != 0 {
-				var tmpv *BrokerMetadata
-				tmp2 := new(BrokerMetadata)
-				if err := tmp2.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp2
-				m.Brokers = append(m.Brokers, tmpv)
+			tmpv = tmp2
+			m.Brokers = append(m.Brokers, tmpv)
+		case 26:
+			m.ClusterId = string(value.Data)
+		case 32:
+			m.ControllerId = int32(value.Integer)
+		case 42:
+			var tmpv *TopicMetadata
+			tmp5 := new(TopicMetadata)
+			if err := tmp5.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.ClusterId = string(b)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.ControllerId = int32(v)
-			}
-		case 5:
-			if b := value.data; wire != 0 {
-				var tmpv *TopicMetadata
-				tmp5 := new(TopicMetadata)
-				if err := tmp5.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp5
-				m.Topics = append(m.Topics, tmpv)
-			}
+			tmpv = tmp5
+			m.Topics = append(m.Topics, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -869,24 +682,20 @@ func (m *OpenProducerRequest) MarshalDC() []byte {
 
 func (m *OpenProducerRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.TransactionalId = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.TransactionTimeoutMs = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.TransactionalId = string(value.Data)
+		case 16:
+			m.TransactionTimeoutMs = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -928,32 +737,24 @@ func (m *OpenProducerResponse) MarshalDC() []byte {
 
 func (m *OpenProducerResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.SessionId = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.ProducerId = int64(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.ProducerEpoch = int32(v)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.SessionId = string(value.Data)
+		case 16:
+			m.ProducerId = int64(value.Integer)
+		case 24:
+			m.ProducerEpoch = int32(value.Integer)
+		case 32:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -980,20 +781,18 @@ func (m *CloseProducerRequest) MarshalDC() []byte {
 
 func (m *CloseProducerRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.SessionId = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.SessionId = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1023,20 +822,18 @@ func (m *CloseProducerResponse) MarshalDC() []byte {
 
 func (m *CloseProducerResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1068,24 +865,20 @@ func (m *EndTransactionRequest) MarshalDC() []byte {
 
 func (m *EndTransactionRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.SessionId = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.Commit = v != 0
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.SessionId = string(value.Data)
+		case 16:
+			m.Commit = value.Integer != 0
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1115,20 +908,18 @@ func (m *EndTransactionResponse) MarshalDC() []byte {
 
 func (m *EndTransactionResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1183,54 +974,38 @@ func (m *ProduceRequest) MarshalDC() []byte {
 
 func (m *ProduceRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topic = string(b)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topic = string(value.Data)
+		case 16:
+			m.Partition = int32(value.Integer)
+		case 26:
+			var tmpv *Record
+			tmp3 := new(Record)
+			if err := tmp3.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.Partition = int32(v)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				var tmpv *Record
-				tmp3 := new(Record)
-				if err := tmp3.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp3
-				m.Records = append(m.Records, tmpv)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.Acks = Acks(int32(v))
-			}
-		case 5:
-			if v := value.integer; wire == 0 {
-				m.TimeoutMs = int32(v)
-			}
-		case 6:
-			if v := value.integer; wire == 0 {
-				m.Compression = Compression(int32(v))
-			}
-		case 7:
-			if b := value.data; wire != 0 {
-				m.SessionId = string(b)
-			}
-		case 8:
-			if b := value.data; wire != 0 {
-				m.TransactionalId = string(b)
-			}
+			tmpv = tmp3
+			m.Records = append(m.Records, tmpv)
+		case 32:
+			m.Acks = Acks(int32(value.Integer))
+		case 40:
+			m.TimeoutMs = int32(value.Integer)
+		case 48:
+			m.Compression = Compression(int32(value.Integer))
+		case 58:
+			m.SessionId = string(value.Data)
+		case 66:
+			m.TransactionalId = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1275,32 +1050,24 @@ func (m *ProduceResponse) MarshalDC() []byte {
 
 func (m *ProduceResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.Partition = int32(v)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.BaseOffset = int64(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.LogAppendTimeMs = int64(v)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.Partition = int32(value.Integer)
+		case 16:
+			m.BaseOffset = int64(value.Integer)
+		case 24:
+			m.LogAppendTimeMs = int64(value.Integer)
+		case 32:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1357,44 +1124,30 @@ func (m *ConsumeRequest) MarshalDC() []byte {
 
 func (m *ConsumeRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topic = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.Partition = int32(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.Offset = int64(v)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.MaxRecords = int32(v)
-			}
-		case 5:
-			if v := value.integer; wire == 0 {
-				m.MaxWaitMs = int32(v)
-			}
-		case 6:
-			if v := value.integer; wire == 0 {
-				m.MinBytes = int32(v)
-			}
-		case 7:
-			if v := value.integer; wire == 0 {
-				m.ReadCommitted = v != 0
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topic = string(value.Data)
+		case 16:
+			m.Partition = int32(value.Integer)
+		case 24:
+			m.Offset = int64(value.Integer)
+		case 32:
+			m.MaxRecords = int32(value.Integer)
+		case 40:
+			m.MaxWaitMs = int32(value.Integer)
+		case 48:
+			m.MinBytes = int32(value.Integer)
+		case 56:
+			m.ReadCommitted = value.Integer != 0
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1440,42 +1193,32 @@ func (m *ConsumeResponse) MarshalDC() []byte {
 
 func (m *ConsumeResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topic = string(b)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topic = string(value.Data)
+		case 16:
+			m.Partition = int32(value.Integer)
+		case 24:
+			m.HighWatermark = int64(value.Integer)
+		case 32:
+			m.ErrorCode = int32(value.Integer)
+		case 42:
+			var tmpv *FetchedRecord
+			tmp5 := new(FetchedRecord)
+			if err := tmp5.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.Partition = int32(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.HighWatermark = int64(v)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
-		case 5:
-			if b := value.data; wire != 0 {
-				var tmpv *FetchedRecord
-				tmp5 := new(FetchedRecord)
-				if err := tmp5.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp5
-				m.Records = append(m.Records, tmpv)
-			}
+			tmpv = tmp5
+			m.Records = append(m.Records, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1527,48 +1270,32 @@ func (m *GroupSubscribeRequest) MarshalDC() []byte {
 
 func (m *GroupSubscribeRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.GroupId = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Topics = append(m.Topics, string(b))
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.GroupInstanceId = string(b)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.SessionTimeoutMs = int32(v)
-			}
-		case 5:
-			if v := value.integer; wire == 0 {
-				m.MaxPollRecords = int32(v)
-			}
-		case 6:
-			if b := value.data; wire != 0 {
-				m.AutoOffsetReset = string(b)
-			}
-		case 7:
-			if v := value.integer; wire == 0 {
-				m.ReadCommitted = v != 0
-			}
-		case 8:
-			if b := value.data; wire != 0 {
-				m.GroupProtocol = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.GroupId = string(value.Data)
+		case 18:
+			m.Topics = append(m.Topics, string(value.Data))
+		case 26:
+			m.GroupInstanceId = string(value.Data)
+		case 32:
+			m.SessionTimeoutMs = int32(value.Integer)
+		case 40:
+			m.MaxPollRecords = int32(value.Integer)
+		case 50:
+			m.AutoOffsetReset = string(value.Data)
+		case 56:
+			m.ReadCommitted = value.Integer != 0
+		case 66:
+			m.GroupProtocol = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1609,46 +1336,40 @@ func (m *GroupSubscribeResponse) MarshalDC() []byte {
 
 func (m *GroupSubscribeResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
 			m.Batch = nil
 			m.GroupError = nil
-			if b := value.data; wire != 0 {
-				tmp1 := new(Assignment)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				m.Assignment = tmp1
+			tmp1 := new(Assignment)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
+			m.Assignment = tmp1
+		case 18:
 			m.Assignment = nil
 			m.GroupError = nil
-			if b := value.data; wire != 0 {
-				tmp2 := new(RecordBatch)
-				if err := tmp2.UnmarshalDC(b); err != nil {
-					return err
-				}
-				m.Batch = tmp2
+			tmp2 := new(RecordBatch)
+			if err := tmp2.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 3:
+			m.Batch = tmp2
+		case 26:
 			m.Assignment = nil
 			m.Batch = nil
-			if b := value.data; wire != 0 {
-				tmp3 := new(GroupError)
-				if err := tmp3.UnmarshalDC(b); err != nil {
-					return err
-				}
-				m.GroupError = tmp3
+			tmp3 := new(GroupError)
+			if err := tmp3.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			m.GroupError = tmp3
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1684,34 +1405,28 @@ func (m *Assignment) MarshalDC() []byte {
 
 func (m *Assignment) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.GenerationId = int32(v)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.GenerationId = int32(value.Integer)
+		case 18:
+			m.MemberId = string(value.Data)
+		case 26:
+			var tmpv *TopicPartition
+			tmp3 := new(TopicPartition)
+			if err := tmp3.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.MemberId = string(b)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				var tmpv *TopicPartition
-				tmp3 := new(TopicPartition)
-				if err := tmp3.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp3
-				m.Partitions = append(m.Partitions, tmpv)
-			}
+			tmpv = tmp3
+			m.Partitions = append(m.Partitions, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1752,38 +1467,30 @@ func (m *RecordBatch) MarshalDC() []byte {
 
 func (m *RecordBatch) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topic = string(b)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topic = string(value.Data)
+		case 16:
+			m.Partition = int32(value.Integer)
+		case 24:
+			m.HighWatermark = int64(value.Integer)
+		case 34:
+			var tmpv *FetchedRecord
+			tmp4 := new(FetchedRecord)
+			if err := tmp4.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.Partition = int32(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.HighWatermark = int64(v)
-			}
-		case 4:
-			if b := value.data; wire != 0 {
-				var tmpv *FetchedRecord
-				tmp4 := new(FetchedRecord)
-				if err := tmp4.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp4
-				m.Records = append(m.Records, tmpv)
-			}
+			tmpv = tmp4
+			m.Records = append(m.Records, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1815,24 +1522,20 @@ func (m *GroupError) MarshalDC() []byte {
 
 func (m *GroupError) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Message = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ErrorCode = int32(value.Integer)
+		case 18:
+			m.Message = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1874,32 +1577,24 @@ func (m *ListOffsetsRequest) MarshalDC() []byte {
 
 func (m *ListOffsetsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topic = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.Partition = int32(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.Timestamp = int64(v)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.ReadCommitted = v != 0
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topic = string(value.Data)
+		case 16:
+			m.Partition = int32(value.Integer)
+		case 24:
+			m.Timestamp = int64(value.Integer)
+		case 32:
+			m.ReadCommitted = value.Integer != 0
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -1939,28 +1634,22 @@ func (m *ListOffsetsResponse) MarshalDC() []byte {
 
 func (m *ListOffsetsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.Offset = int64(v)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.TimestampMs = int64(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.Offset = int64(value.Integer)
+		case 16:
+			m.TimestampMs = int64(value.Integer)
+		case 24:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2003,40 +1692,28 @@ func (m *CommitOffsetRequest) MarshalDC() []byte {
 
 func (m *CommitOffsetRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.GroupId = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Topic = string(b)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.Partition = int32(v)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.CommittedOffset = int64(v)
-			}
-		case 5:
-			if b := value.data; wire != 0 {
-				m.Metadata = string(b)
-			}
-		case 6:
-			if b := value.data; wire != 0 {
-				m.SessionId = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.GroupId = string(value.Data)
+		case 18:
+			m.Topic = string(value.Data)
+		case 24:
+			m.Partition = int32(value.Integer)
+		case 32:
+			m.CommittedOffset = int64(value.Integer)
+		case 42:
+			m.Metadata = string(value.Data)
+		case 50:
+			m.SessionId = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2066,20 +1743,18 @@ func (m *CommitOffsetResponse) MarshalDC() []byte {
 
 func (m *CommitOffsetResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2113,28 +1788,22 @@ func (m *FetchOffsetRequest) MarshalDC() []byte {
 
 func (m *FetchOffsetRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.GroupId = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Topic = string(b)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.Partition = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.GroupId = string(value.Data)
+		case 18:
+			m.Topic = string(value.Data)
+		case 24:
+			m.Partition = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2171,28 +1840,22 @@ func (m *FetchOffsetResponse) MarshalDC() []byte {
 
 func (m *FetchOffsetResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.CommittedOffset = int64(v)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Metadata = string(b)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.CommittedOffset = int64(value.Integer)
+		case 18:
+			m.Metadata = string(value.Data)
+		case 24:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2229,28 +1892,22 @@ func (m *NewTopic) MarshalDC() []byte {
 
 func (m *NewTopic) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Name = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.NumPartitions = int32(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.ReplicationFactor = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Name = string(value.Data)
+		case 16:
+			m.NumPartitions = int32(value.Integer)
+		case 24:
+			m.ReplicationFactor = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2289,34 +1946,28 @@ func (m *CreateTopicsRequest) MarshalDC() []byte {
 
 func (m *CreateTopicsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *NewTopic
-				tmp1 := new(NewTopic)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Topics = append(m.Topics, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *NewTopic
+			tmp1 := new(NewTopic)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.TimeoutMs = int32(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.ValidateOnly = v != 0
-			}
+			tmpv = tmp1
+			m.Topics = append(m.Topics, tmpv)
+		case 16:
+			m.TimeoutMs = int32(value.Integer)
+		case 24:
+			m.ValidateOnly = value.Integer != 0
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2348,24 +1999,20 @@ func (m *TopicError) MarshalDC() []byte {
 
 func (m *TopicError) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Name = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Name = string(value.Data)
+		case 16:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2394,26 +2041,24 @@ func (m *CreateTopicsResponse) MarshalDC() []byte {
 
 func (m *CreateTopicsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *TopicError
-				tmp1 := new(TopicError)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Results = append(m.Results, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *TopicError
+			tmp1 := new(TopicError)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			tmpv = tmp1
+			m.Results = append(m.Results, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2447,24 +2092,20 @@ func (m *DeleteTopicsRequest) MarshalDC() []byte {
 
 func (m *DeleteTopicsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topics = append(m.Topics, string(b))
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.TimeoutMs = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topics = append(m.Topics, string(value.Data))
+		case 16:
+			m.TimeoutMs = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2493,26 +2134,24 @@ func (m *DeleteTopicsResponse) MarshalDC() []byte {
 
 func (m *DeleteTopicsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *TopicError
-				tmp1 := new(TopicError)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Results = append(m.Results, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *TopicError
+			tmp1 := new(TopicError)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			tmpv = tmp1
+			m.Results = append(m.Results, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2541,24 +2180,20 @@ func (m *ConfigEntry) MarshalDC() []byte {
 
 func (m *ConfigEntry) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Name = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Value = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Name = string(value.Data)
+		case 18:
+			m.Value = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2592,28 +2227,22 @@ func (m *AlterConfigEntry) MarshalDC() []byte {
 
 func (m *AlterConfigEntry) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Name = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Value = string(b)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.Op = ConfigOp(int32(v))
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Name = string(value.Data)
+		case 18:
+			m.Value = string(value.Data)
+		case 24:
+			m.Op = ConfigOp(int32(value.Integer))
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2654,32 +2283,24 @@ func (m *DescribeConfigsRequest) MarshalDC() []byte {
 
 func (m *DescribeConfigsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ResourceType = ConfigResourceType(int32(v))
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.ResourceName = string(b)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.ConfigKeys = append(m.ConfigKeys, string(b))
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.IncludeSynonyms = v != 0
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ResourceType = ConfigResourceType(int32(value.Integer))
+		case 18:
+			m.ResourceName = string(value.Data)
+		case 26:
+			m.ConfigKeys = append(m.ConfigKeys, string(value.Data))
+		case 32:
+			m.IncludeSynonyms = value.Integer != 0
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2723,36 +2344,26 @@ func (m *ConfigValue) MarshalDC() []byte {
 
 func (m *ConfigValue) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Name = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Value = string(b)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.ReadOnly = v != 0
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.Source = int32(v)
-			}
-		case 5:
-			if v := value.integer; wire == 0 {
-				m.IsSensitive = v != 0
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Name = string(value.Data)
+		case 18:
+			m.Value = string(value.Data)
+		case 24:
+			m.ReadOnly = value.Integer != 0
+		case 32:
+			m.Source = int32(value.Integer)
+		case 40:
+			m.IsSensitive = value.Integer != 0
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2786,30 +2397,26 @@ func (m *DescribeConfigsResponse) MarshalDC() []byte {
 
 func (m *DescribeConfigsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ErrorCode = int32(value.Integer)
+		case 18:
+			var tmpv *ConfigValue
+			tmp2 := new(ConfigValue)
+			if err := tmp2.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if b := value.data; wire != 0 {
-				var tmpv *ConfigValue
-				tmp2 := new(ConfigValue)
-				if err := tmp2.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp2
-				m.Values = append(m.Values, tmpv)
-			}
+			tmpv = tmp2
+			m.Values = append(m.Values, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2850,38 +2457,30 @@ func (m *AlterConfigsRequest) MarshalDC() []byte {
 
 func (m *AlterConfigsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ResourceType = ConfigResourceType(int32(v))
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ResourceType = ConfigResourceType(int32(value.Integer))
+		case 18:
+			m.ResourceName = string(value.Data)
+		case 26:
+			var tmpv *AlterConfigEntry
+			tmp3 := new(AlterConfigEntry)
+			if err := tmp3.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.ResourceName = string(b)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				var tmpv *AlterConfigEntry
-				tmp3 := new(AlterConfigEntry)
-				if err := tmp3.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp3
-				m.Entries = append(m.Entries, tmpv)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.ValidateOnly = v != 0
-			}
+			tmpv = tmp3
+			m.Entries = append(m.Entries, tmpv)
+		case 32:
+			m.ValidateOnly = value.Integer != 0
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2911,20 +2510,18 @@ func (m *AlterConfigsResponse) MarshalDC() []byte {
 
 func (m *AlterConfigsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -2966,32 +2563,24 @@ func (m *CreatePartitionsRequest) MarshalDC() []byte {
 
 func (m *CreatePartitionsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topic = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.TotalCount = int32(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.ValidateOnly = v != 0
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.TimeoutMs = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topic = string(value.Data)
+		case 16:
+			m.TotalCount = int32(value.Integer)
+		case 24:
+			m.ValidateOnly = value.Integer != 0
+		case 32:
+			m.TimeoutMs = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3021,20 +2610,18 @@ func (m *CreatePartitionsResponse) MarshalDC() []byte {
 
 func (m *CreatePartitionsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3071,28 +2658,22 @@ func (m *DeleteRecordsRequest) MarshalDC() []byte {
 
 func (m *DeleteRecordsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topic = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.Partition = int32(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.BeforeOffset = int64(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topic = string(value.Data)
+		case 16:
+			m.Partition = int32(value.Integer)
+		case 24:
+			m.BeforeOffset = int64(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3127,24 +2708,20 @@ func (m *DeleteRecordsResponse) MarshalDC() []byte {
 
 func (m *DeleteRecordsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.LowWatermark = int64(v)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.LowWatermark = int64(value.Integer)
+		case 16:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3169,16 +2746,16 @@ func (m *ListGroupsRequest) MarshalDC() []byte {
 
 func (m *ListGroupsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, _, _, raw, done, err := r.field()
+		num, wire, _, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
+		switch uint32(num)<<3 | uint32(wire) {
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3209,28 +2786,22 @@ func (m *GroupListing) MarshalDC() []byte {
 
 func (m *GroupListing) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.GroupId = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.ProtocolType = string(b)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.GroupState = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.GroupId = string(value.Data)
+		case 18:
+			m.ProtocolType = string(value.Data)
+		case 26:
+			m.GroupState = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3264,30 +2835,26 @@ func (m *ListGroupsResponse) MarshalDC() []byte {
 
 func (m *ListGroupsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ErrorCode = int32(value.Integer)
+		case 18:
+			var tmpv *GroupListing
+			tmp2 := new(GroupListing)
+			if err := tmp2.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if b := value.data; wire != 0 {
-				var tmpv *GroupListing
-				tmp2 := new(GroupListing)
-				if err := tmp2.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp2
-				m.Groups = append(m.Groups, tmpv)
-			}
+			tmpv = tmp2
+			m.Groups = append(m.Groups, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3316,20 +2883,18 @@ func (m *DescribeGroupsRequest) MarshalDC() []byte {
 
 func (m *DescribeGroupsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.GroupIds = append(m.GroupIds, string(b))
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.GroupIds = append(m.GroupIds, string(value.Data))
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3364,38 +2929,30 @@ func (m *GroupMember) MarshalDC() []byte {
 
 func (m *GroupMember) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.MemberId = string(b)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.MemberId = string(value.Data)
+		case 18:
+			m.ClientId = string(value.Data)
+		case 26:
+			m.ClientHost = string(value.Data)
+		case 34:
+			var tmpv *TopicPartition
+			tmp4 := new(TopicPartition)
+			if err := tmp4.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.ClientId = string(b)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.ClientHost = string(b)
-			}
-		case 4:
-			if b := value.data; wire != 0 {
-				var tmpv *TopicPartition
-				tmp4 := new(TopicPartition)
-				if err := tmp4.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp4
-				m.Assignment = append(m.Assignment, tmpv)
-			}
+			tmpv = tmp4
+			m.Assignment = append(m.Assignment, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3437,46 +2994,34 @@ func (m *DescribedGroup) MarshalDC() []byte {
 
 func (m *DescribedGroup) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.GroupId = string(b)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.GroupId = string(value.Data)
+		case 16:
+			m.ErrorCode = int32(value.Integer)
+		case 26:
+			m.GroupState = string(value.Data)
+		case 34:
+			m.ProtocolType = string(value.Data)
+		case 42:
+			m.Protocol = string(value.Data)
+		case 50:
+			var tmpv *GroupMember
+			tmp6 := new(GroupMember)
+			if err := tmp6.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.GroupState = string(b)
-			}
-		case 4:
-			if b := value.data; wire != 0 {
-				m.ProtocolType = string(b)
-			}
-		case 5:
-			if b := value.data; wire != 0 {
-				m.Protocol = string(b)
-			}
-		case 6:
-			if b := value.data; wire != 0 {
-				var tmpv *GroupMember
-				tmp6 := new(GroupMember)
-				if err := tmp6.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp6
-				m.Members = append(m.Members, tmpv)
-			}
+			tmpv = tmp6
+			m.Members = append(m.Members, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3505,26 +3050,24 @@ func (m *DescribeGroupsResponse) MarshalDC() []byte {
 
 func (m *DescribeGroupsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *DescribedGroup
-				tmp1 := new(DescribedGroup)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Groups = append(m.Groups, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *DescribedGroup
+			tmp1 := new(DescribedGroup)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			tmpv = tmp1
+			m.Groups = append(m.Groups, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3553,20 +3096,18 @@ func (m *DeleteGroupsRequest) MarshalDC() []byte {
 
 func (m *DeleteGroupsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.GroupIds = append(m.GroupIds, string(b))
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.GroupIds = append(m.GroupIds, string(value.Data))
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3598,24 +3139,20 @@ func (m *GroupErrorResult) MarshalDC() []byte {
 
 func (m *GroupErrorResult) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.GroupId = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.GroupId = string(value.Data)
+		case 16:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3644,26 +3181,24 @@ func (m *DeleteGroupsResponse) MarshalDC() []byte {
 
 func (m *DeleteGroupsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *GroupErrorResult
-				tmp1 := new(GroupErrorResult)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Results = append(m.Results, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *GroupErrorResult
+			tmp1 := new(GroupErrorResult)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			tmpv = tmp1
+			m.Results = append(m.Results, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3700,33 +3235,27 @@ func (m *DeleteGroupOffsetsRequest) MarshalDC() []byte {
 
 func (m *DeleteGroupOffsetsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.GroupId = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Topic = string(b)
-			}
-		case 3:
-			switch wire {
-			case 0:
-				value := value.integer
-				m.Partitions = append(m.Partitions, int32(value))
-			case 2:
-				sub := &KafkaPbReader{buf: value.data}
-				for sub.pos < len(sub.buf) {
-					v, err := sub.varint()
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.GroupId = string(value.Data)
+		case 18:
+			m.Topic = string(value.Data)
+		case 24, 26:
+			if wire == 0 {
+				m.Partitions = append(m.Partitions, int32(value.Integer))
+			} else {
+				sub := &KafkaPbReader{Buf: value.Data}
+				for sub.Pos < len(sub.Buf) {
+					v, err := sub.Varint()
 					if err != nil {
 						return err
 					}
@@ -3762,20 +3291,18 @@ func (m *DeleteGroupOffsetsResponse) MarshalDC() []byte {
 
 func (m *DeleteGroupOffsetsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3826,44 +3353,30 @@ func (m *Acl) MarshalDC() []byte {
 
 func (m *Acl) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ResourceType = int32(v)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.ResourceName = string(b)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.PatternType = int32(v)
-			}
-		case 4:
-			if b := value.data; wire != 0 {
-				m.Principal = string(b)
-			}
-		case 5:
-			if b := value.data; wire != 0 {
-				m.Host = string(b)
-			}
-		case 6:
-			if v := value.integer; wire == 0 {
-				m.Operation = int32(v)
-			}
-		case 7:
-			if v := value.integer; wire == 0 {
-				m.PermissionType = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ResourceType = int32(value.Integer)
+		case 18:
+			m.ResourceName = string(value.Data)
+		case 24:
+			m.PatternType = int32(value.Integer)
+		case 34:
+			m.Principal = string(value.Data)
+		case 42:
+			m.Host = string(value.Data)
+		case 48:
+			m.Operation = int32(value.Integer)
+		case 56:
+			m.PermissionType = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3892,24 +3405,22 @@ func (m *DescribeAclsRequest) MarshalDC() []byte {
 
 func (m *DescribeAclsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				tmp1 := new(Acl)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				m.Filter = tmp1
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			tmp1 := new(Acl)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			m.Filter = tmp1
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3943,30 +3454,26 @@ func (m *DescribeAclsResponse) MarshalDC() []byte {
 
 func (m *DescribeAclsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ErrorCode = int32(value.Integer)
+		case 18:
+			var tmpv *Acl
+			tmp2 := new(Acl)
+			if err := tmp2.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if b := value.data; wire != 0 {
-				var tmpv *Acl
-				tmp2 := new(Acl)
-				if err := tmp2.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp2
-				m.Acls = append(m.Acls, tmpv)
-			}
+			tmpv = tmp2
+			m.Acls = append(m.Acls, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -3995,26 +3502,24 @@ func (m *CreateAclsRequest) MarshalDC() []byte {
 
 func (m *CreateAclsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *Acl
-				tmp1 := new(Acl)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Acls = append(m.Acls, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *Acl
+			tmp1 := new(Acl)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			tmpv = tmp1
+			m.Acls = append(m.Acls, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4047,25 +3552,23 @@ func (m *CreateAclsResponse) MarshalDC() []byte {
 
 func (m *CreateAclsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			switch wire {
-			case 0:
-				value := value.integer
-				m.ErrorCodes = append(m.ErrorCodes, int32(value))
-			case 2:
-				sub := &KafkaPbReader{buf: value.data}
-				for sub.pos < len(sub.buf) {
-					v, err := sub.varint()
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8, 10:
+			if wire == 0 {
+				m.ErrorCodes = append(m.ErrorCodes, int32(value.Integer))
+			} else {
+				sub := &KafkaPbReader{Buf: value.Data}
+				for sub.Pos < len(sub.Buf) {
+					v, err := sub.Varint()
 					if err != nil {
 						return err
 					}
@@ -4100,26 +3603,24 @@ func (m *DeleteAclsRequest) MarshalDC() []byte {
 
 func (m *DeleteAclsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *Acl
-				tmp1 := new(Acl)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Filters = append(m.Filters, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *Acl
+			tmp1 := new(Acl)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			tmpv = tmp1
+			m.Filters = append(m.Filters, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4152,25 +3653,23 @@ func (m *DeleteAclsResponse) MarshalDC() []byte {
 
 func (m *DeleteAclsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			switch wire {
-			case 0:
-				value := value.integer
-				m.ErrorCodes = append(m.ErrorCodes, int32(value))
-			case 2:
-				sub := &KafkaPbReader{buf: value.data}
-				for sub.pos < len(sub.buf) {
-					v, err := sub.varint()
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8, 10:
+			if wire == 0 {
+				m.ErrorCodes = append(m.ErrorCodes, int32(value.Integer))
+			} else {
+				sub := &KafkaPbReader{Buf: value.Data}
+				for sub.Pos < len(sub.Buf) {
+					v, err := sub.Varint()
 					if err != nil {
 						return err
 					}
@@ -4201,16 +3700,16 @@ func (m *ListTransactionsRequest) MarshalDC() []byte {
 
 func (m *ListTransactionsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, _, _, raw, done, err := r.field()
+		num, wire, _, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
+		switch uint32(num)<<3 | uint32(wire) {
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4244,28 +3743,22 @@ func (m *TransactionListing) MarshalDC() []byte {
 
 func (m *TransactionListing) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.TransactionalId = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.ProducerId = int64(v)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.TransactionState = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.TransactionalId = string(value.Data)
+		case 16:
+			m.ProducerId = int64(value.Integer)
+		case 26:
+			m.TransactionState = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4299,30 +3792,26 @@ func (m *ListTransactionsResponse) MarshalDC() []byte {
 
 func (m *ListTransactionsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ErrorCode = int32(value.Integer)
+		case 18:
+			var tmpv *TransactionListing
+			tmp2 := new(TransactionListing)
+			if err := tmp2.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if b := value.data; wire != 0 {
-				var tmpv *TransactionListing
-				tmp2 := new(TransactionListing)
-				if err := tmp2.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp2
-				m.Transactions = append(m.Transactions, tmpv)
-			}
+			tmpv = tmp2
+			m.Transactions = append(m.Transactions, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4351,20 +3840,18 @@ func (m *DescribeTransactionsRequest) MarshalDC() []byte {
 
 func (m *DescribeTransactionsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.TransactionalIds = append(m.TransactionalIds, string(b))
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.TransactionalIds = append(m.TransactionalIds, string(value.Data))
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4413,40 +3900,28 @@ func (m *DescribedTransaction) MarshalDC() []byte {
 
 func (m *DescribedTransaction) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.TransactionalId = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.ProducerId = int64(v)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.ProducerEpoch = int32(v)
-			}
-		case 5:
-			if b := value.data; wire != 0 {
-				m.TransactionState = string(b)
-			}
-		case 6:
-			if v := value.integer; wire == 0 {
-				m.LastUpdateTimestampMs = int64(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.TransactionalId = string(value.Data)
+		case 16:
+			m.ErrorCode = int32(value.Integer)
+		case 24:
+			m.ProducerId = int64(value.Integer)
+		case 32:
+			m.ProducerEpoch = int32(value.Integer)
+		case 42:
+			m.TransactionState = string(value.Data)
+		case 48:
+			m.LastUpdateTimestampMs = int64(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4475,26 +3950,24 @@ func (m *DescribeTransactionsResponse) MarshalDC() []byte {
 
 func (m *DescribeTransactionsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *DescribedTransaction
-				tmp1 := new(DescribedTransaction)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Transactions = append(m.Transactions, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *DescribedTransaction
+			tmp1 := new(DescribedTransaction)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			tmpv = tmp1
+			m.Transactions = append(m.Transactions, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4532,32 +4005,24 @@ func (m *OpenShareGroupRequest) MarshalDC() []byte {
 
 func (m *OpenShareGroupRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.GroupId = string(b)
-			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Topics = append(m.Topics, string(b))
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.GroupInstanceId = string(b)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.SessionTimeoutMs = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.GroupId = string(value.Data)
+		case 18:
+			m.Topics = append(m.Topics, string(value.Data))
+		case 26:
+			m.GroupInstanceId = string(value.Data)
+		case 32:
+			m.SessionTimeoutMs = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4593,32 +4058,26 @@ func (m *OpenShareGroupResponse) MarshalDC() []byte {
 
 func (m *OpenShareGroupResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.SessionId = string(b)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.SessionId = string(value.Data)
+		case 16:
+			m.ErrorCode = int32(value.Integer)
+		case 26:
+			tmp3 := new(Assignment)
+			if err := tmp3.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				tmp3 := new(Assignment)
-				if err := tmp3.UnmarshalDC(b); err != nil {
-					return err
-				}
-				m.Assignment = tmp3
-			}
+			m.Assignment = tmp3
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4655,28 +4114,22 @@ func (m *SharePollRequest) MarshalDC() []byte {
 
 func (m *SharePollRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.SessionId = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.MaxRecords = int32(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.MaxWaitMs = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.SessionId = string(value.Data)
+		case 16:
+			m.MaxRecords = int32(value.Integer)
+		case 24:
+			m.MaxWaitMs = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4740,58 +4193,40 @@ func (m *SharePollRecord) MarshalDC() []byte {
 
 func (m *SharePollRecord) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topic = string(b)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topic = string(value.Data)
+		case 16:
+			m.Partition = int32(value.Integer)
+		case 24:
+			m.Offset = int64(value.Integer)
+		case 34:
+			m.Key = value.Data
+		case 42:
+			m.Value = value.Data
+		case 50:
+			var tmpv *Header
+			tmp6 := new(Header)
+			if err := tmp6.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.Partition = int32(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.Offset = int64(v)
-			}
-		case 4:
-			if b := value.data; wire != 0 {
-				m.Key = b
-			}
-		case 5:
-			if b := value.data; wire != 0 {
-				m.Value = b
-			}
-		case 6:
-			if b := value.data; wire != 0 {
-				var tmpv *Header
-				tmp6 := new(Header)
-				if err := tmp6.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp6
-				m.Headers = append(m.Headers, tmpv)
-			}
-		case 7:
-			if v := value.integer; wire == 0 {
-				m.TimestampMs = int64(v)
-			}
-		case 8:
-			if v := value.integer; wire == 0 {
-				m.DeliveryCount = int32(v)
-			}
-		case 9:
-			if v := value.integer; wire == 0 {
-				m.NullKey = v != 0
-			}
+			tmpv = tmp6
+			m.Headers = append(m.Headers, tmpv)
+		case 56:
+			m.TimestampMs = int64(value.Integer)
+		case 64:
+			m.DeliveryCount = int32(value.Integer)
+		case 72:
+			m.NullKey = value.Integer != 0
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4825,30 +4260,26 @@ func (m *SharePollResponse) MarshalDC() []byte {
 
 func (m *SharePollResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *SharePollRecord
-				tmp1 := new(SharePollRecord)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Records = append(m.Records, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *SharePollRecord
+			tmp1 := new(SharePollRecord)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+			tmpv = tmp1
+			m.Records = append(m.Records, tmpv)
+		case 16:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4890,32 +4321,24 @@ func (m *ShareAckEntry) MarshalDC() []byte {
 
 func (m *ShareAckEntry) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.Topic = string(b)
-			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.Partition = int32(v)
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.Offset = int64(v)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.AckType = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.Topic = string(value.Data)
+		case 16:
+			m.Partition = int32(value.Integer)
+		case 24:
+			m.Offset = int64(value.Integer)
+		case 32:
+			m.AckType = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4946,30 +4369,26 @@ func (m *ShareAckRequest) MarshalDC() []byte {
 
 func (m *ShareAckRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.SessionId = string(b)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.SessionId = string(value.Data)
+		case 18:
+			var tmpv *ShareAckEntry
+			tmp2 := new(ShareAckEntry)
+			if err := tmp2.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if b := value.data; wire != 0 {
-				var tmpv *ShareAckEntry
-				tmp2 := new(ShareAckEntry)
-				if err := tmp2.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp2
-				m.Entries = append(m.Entries, tmpv)
-			}
+			tmpv = tmp2
+			m.Entries = append(m.Entries, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -4999,20 +4418,18 @@ func (m *ShareAckResponse) MarshalDC() []byte {
 
 func (m *ShareAckResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -5039,20 +4456,18 @@ func (m *CloseShareGroupRequest) MarshalDC() []byte {
 
 func (m *CloseShareGroupRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.SessionId = string(b)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.SessionId = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -5082,20 +4497,18 @@ func (m *CloseShareGroupResponse) MarshalDC() []byte {
 
 func (m *CloseShareGroupResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -5139,46 +4552,34 @@ func (m *ShareGroupMember) MarshalDC() []byte {
 
 func (m *ShareGroupMember) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.MemberId = string(b)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.MemberId = string(value.Data)
+		case 16:
+			m.MemberEpoch = int32(value.Integer)
+		case 26:
+			m.ClientId = string(value.Data)
+		case 34:
+			m.ClientHost = string(value.Data)
+		case 42:
+			m.SubscribedTopics = append(m.SubscribedTopics, string(value.Data))
+		case 50:
+			var tmpv *TopicPartition
+			tmp6 := new(TopicPartition)
+			if err := tmp6.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.MemberEpoch = int32(v)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.ClientId = string(b)
-			}
-		case 4:
-			if b := value.data; wire != 0 {
-				m.ClientHost = string(b)
-			}
-		case 5:
-			if b := value.data; wire != 0 {
-				m.SubscribedTopics = append(m.SubscribedTopics, string(b))
-			}
-		case 6:
-			if b := value.data; wire != 0 {
-				var tmpv *TopicPartition
-				tmp6 := new(TopicPartition)
-				if err := tmp6.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp6
-				m.Assignment = append(m.Assignment, tmpv)
-			}
+			tmpv = tmp6
+			m.Assignment = append(m.Assignment, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -5226,46 +4627,34 @@ func (m *ShareGroupDescription) MarshalDC() []byte {
 
 func (m *ShareGroupDescription) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.GroupId = string(b)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.GroupId = string(value.Data)
+		case 16:
+			m.ErrorCode = int32(value.Integer)
+		case 26:
+			m.State = string(value.Data)
+		case 32:
+			m.GroupEpoch = int32(value.Integer)
+		case 40:
+			m.AssignmentEpoch = int32(value.Integer)
+		case 50:
+			var tmpv *ShareGroupMember
+			tmp6 := new(ShareGroupMember)
+			if err := tmp6.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.State = string(b)
-			}
-		case 4:
-			if v := value.integer; wire == 0 {
-				m.GroupEpoch = int32(v)
-			}
-		case 5:
-			if v := value.integer; wire == 0 {
-				m.AssignmentEpoch = int32(v)
-			}
-		case 6:
-			if b := value.data; wire != 0 {
-				var tmpv *ShareGroupMember
-				tmp6 := new(ShareGroupMember)
-				if err := tmp6.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp6
-				m.Members = append(m.Members, tmpv)
-			}
+			tmpv = tmp6
+			m.Members = append(m.Members, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -5294,20 +4683,18 @@ func (m *DescribeShareGroupsRequest) MarshalDC() []byte {
 
 func (m *DescribeShareGroupsRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				m.GroupIds = append(m.GroupIds, string(b))
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			m.GroupIds = append(m.GroupIds, string(value.Data))
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -5341,30 +4728,26 @@ func (m *DescribeShareGroupsResponse) MarshalDC() []byte {
 
 func (m *DescribeShareGroupsResponse) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &KafkaPbReader{buf: data}
+	r := &KafkaPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *ShareGroupDescription
-				tmp1 := new(ShareGroupDescription)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Groups = append(m.Groups, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *ShareGroupDescription
+			tmp1 := new(ShareGroupDescription)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if v := value.integer; wire == 0 {
-				m.ErrorCode = int32(v)
-			}
+			tmpv = tmp1
+			m.Groups = append(m.Groups, tmpv)
+		case 16:
+			m.ErrorCode = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}

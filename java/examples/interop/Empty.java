@@ -9,19 +9,14 @@ public final class Empty implements grpcdc.Marshaler, grpcdc.Unmarshaler {
     @Override
     public byte[] marshalDc() {
         EmptyPb.Writer pbW = new EmptyPb.Writer();
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
-        EmptyPb.Reader pbR = new EmptyPb.Reader(data);
-        EmptyPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                default -> { unknownFields = EmptyPb.concatBytes(unknownFields, pbField.rawValue); }
-            }
-        }
+        unknownFields = EmptyPb.readFields(data, pbField -> {
+            return false;
+        });
     }
 }

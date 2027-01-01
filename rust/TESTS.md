@@ -18,18 +18,21 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`mod.rs`](tests/bdd_schemas/mod.rs) — Generated suite/example
 - [`client_interceptors.rs`](tests/client_interceptors.rs) — Generated suite/example
 - [`connect_server_generated.rs`](tests/connect_server_generated.rs) — Generated suite/example
+- [`dcs1.rs`](tests/dcs1.rs) — Generated suite/example
+- [`dcs1_evolution.rs`](tests/dcs1_evolution.rs) — Generated suite/example
 - [`deadline.rs`](tests/deadline.rs) — Deadline propagation and enforcement
 - [`dynamic.rs`](tests/dynamic.rs) — Generated suite/example
 - [`echo_e2e.rs`](tests/echo_e2e.rs) — Echo: all four call shapes
 - [`eth_framing.rs`](tests/eth_framing.rs) — Generated suite/example
 - [`eventbus.rs`](tests/eventbus.rs) — Event bus end-to-end
 - [`http2_robustness.rs`](tests/http2_robustness.rs) — HTTP/2 transport
+- [`http2_tls.rs`](tests/http2_tls.rs) — HTTP/2 transport
 - [`http_signaling.rs`](tests/http_signaling.rs) — Generated suite/example
 - [`interceptors.rs`](tests/interceptors.rs) — Generated suite/example
 - [`interop_oracle.rs`](tests/interop_oracle.rs) — Official-implementation oracle, via the proxy
 - [`interop_wrapper.rs`](tests/interop_wrapper.rs) — Cross-language interop
 - [`interop_wrapper_server.rs`](tests/interop_wrapper_server.rs) — Cross-language interop
-- [`ipc.rs`](tests/ipc.rs) — Generated suite/example
+- [`ipc.rs`](tests/ipc.rs) — IPC framing, cancellation and recovery over byte streams
 - [`kafka_admin_e2e.rs`](tests/kafka_admin_e2e.rs) — Kafka end-to-end (broker legs env-gated)
 - [`kafka_direct_e2e.rs`](tests/kafka_direct_e2e.rs) — Kafka end-to-end (broker legs env-gated)
 - [`kafka_kip848_e2e.rs`](tests/kafka_kip848_e2e.rs) — Kafka end-to-end (broker legs env-gated)
@@ -39,15 +42,25 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`link_stats.rs`](tests/link_stats.rs) — Generated suite/example
 - [`oracle.rs`](tests/oracle.rs) — Official-implementation oracle, via the proxy
 - [`mod.rs`](tests/oracle_scenarios/mod.rs) — Generated suite/example
+- [`interop.rs`](tests/oracle_support/interop.rs) — Shared unary and ORCA checks for the Node bridge and Rust HTTP/2 wrapper
+- [`mod.rs`](tests/oracle_support/mod.rs) — Shared setup and teardown for independent gRPC implementations
+- [`server.rs`](tests/oracle_support/server.rs) — Shared setup and teardown for independent gRPC implementations
+- [`tls.rs`](tests/oracle_support/tls.rs) — Shared setup and teardown for independent gRPC implementations
+- [`trace.rs`](tests/oracle_support/trace.rs) — Shared trace assertions for the HTTP/2 and WebRTC proxy tests
 - [`pb_messages.rs`](tests/pb_messages.rs) — Generated suite/example
+- [`receive_limits.rs`](tests/receive_limits.rs) — Generated suite/example
 - [`registration.rs`](tests/registration.rs) — Generated suite/example
 - [`registry.rs`](tests/registry.rs) — Generated suite/example
 - [`rendezvous.rs`](tests/rendezvous.rs) — Generated suite/example
 - [`rendezvous_auth.rs`](tests/rendezvous_auth.rs) — Generated suite/example
 - [`routing.rs`](tests/routing.rs) — Generated suite/example
+- [`session_transport.rs`](tests/session_transport.rs) — Generated suite/example
 - [`struct_codec.rs`](tests/struct_codec.rs) — Wire codec vectors
+- [`struct_ffi.rs`](tests/struct_ffi.rs) — Shared struct codec C ABI and buffer ownership
+- [`mod.rs`](tests/structdc_cases/mod.rs) — Generated suite/example
 - [`structdc_corpus.rs`](tests/structdc_corpus.rs) — Generated suite/example
 - [`structdc_negotiation.rs`](tests/structdc_negotiation.rs) — Generated suite/example
+- [`echo_service.rs`](tests/support/echo_service.rs) — Echo: all four call shapes
 - [`tracing.rs`](tests/tracing.rs) — Tracing: traceparent propagation, span observers, nested calls
 - [`tracing_proxy.rs`](tests/tracing_proxy.rs) — Tracing: traceparent propagation, span observers, nested calls
 - [`webrtc_direct_grpc.rs`](tests/webrtc_direct_grpc.rs) — WebRTC-Direct example/test
@@ -55,27 +68,33 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 
 ## Examples
 
+- [`codec_bench.rs`](examples/codec_bench.rs) — Wire codec vectors
+- [`scatter.rs`](examples/codec_bench/scatter.rs) — Loopback RPC benchmarks for serial calls, join_all and scatter
 - [`direct_echo.rs`](examples/direct_echo.rs) — WebRTC-Direct example/test
 - [`main.rs`](examples/dynamic_echo_server_stdio/main.rs) — Generated suite/example
 - [`service.rs`](examples/dynamic_echo_server_stdio/service.rs) — Generated suite/example
 - [`echo_client_stdio.rs`](examples/echo_client_stdio.rs) — Echo: all four call shapes
+- [`calls.rs`](examples/echo_demo/calls.rs) — Generated suite/example
 - [`main.rs`](examples/echo_demo/main.rs) — Generated suite/example
-- [`pb_message_impl.rs`](examples/echo_demo/pb_message_impl.rs) — Generated suite/example
+- [`service.rs`](examples/echo_demo/service.rs) — Generated suite/example
 - [`echo_server_stdio.rs`](examples/echo_server_stdio.rs) — Echo: all four call shapes
 - [`eth_echo.rs`](examples/eth_echo.rs) — Echo: all four call shapes
 - [`eventbus_demo.rs`](examples/eventbus_demo.rs) — Event bus end-to-end
 - [`grpc_dc_proxy.rs`](examples/grpc_dc_proxy.rs) — Generated suite/example
+- [`driver.rs`](examples/grpc_dc_proxy/driver.rs) — Generated suite/example
+- [`monitor.rs`](examples/grpc_dc_proxy/monitor.rs) — Generated suite/example
 - [`main.rs`](examples/interop_server_stdio/main.rs) — Generated suite/example
 - [`pb_glue.rs`](examples/interop_server_stdio/pb_glue.rs) — Generated suite/example
 - [`plugin_host.rs`](examples/plugin_host.rs) — Generated suite/example
 - [`rendezvous_echo.rs`](examples/rendezvous_echo.rs) — Echo: all four call shapes
+- [`scatter.rs`](examples/scatter.rs) — Scatter and gather over typed RPCs, cancellation and deadlines
 
 ## Shared matrix coverage
 
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

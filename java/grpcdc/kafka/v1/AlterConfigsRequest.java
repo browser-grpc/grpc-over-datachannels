@@ -23,8 +23,7 @@ public final class AlterConfigsRequest implements grpcdc.Marshaler, grpcdc.Unmar
         pbW.stringField(2, resourceName);
         if (entries != null) for (AlterConfigEntry pbX : entries) pbW.bytesField(3, pbX.marshalDc());
         if (validateOnly) { pbW.tag(4, 0); pbW.varint((validateOnly ? 1 : 0)); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -34,26 +33,25 @@ public final class AlterConfigsRequest implements grpcdc.Marshaler, grpcdc.Unmar
         resourceName = "";
         entries = new java.util.ArrayList<>();
         validateOnly = false;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     resourceType = ConfigResourceType.fromNumber((int) pbField.varintValue);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     resourceName = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     AlterConfigEntry pbItem = new AlterConfigEntry();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     entries.add(pbItem);
                 }
-                case 4 -> {
+                case (4 << 3) | 0 -> {
                     validateOnly = pbField.varintValue != 0;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

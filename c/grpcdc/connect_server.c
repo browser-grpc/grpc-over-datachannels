@@ -369,8 +369,10 @@ static void handle_event(grpcdc_connect_server *cs, uint8_t kind,
 static bool pump_one(grpcdc_connect_server *cs) {
     uint8_t *raw = NULL;
     size_t raw_len = 0;
-    if (cs->transport->recv(cs->transport->ctx, &raw, &raw_len) != 0)
+    if (cs->transport->recv(cs->transport->ctx, &raw, &raw_len) != 0) {
+        free(raw);
         return false;
+    }
     uint32_t stream = 0;
     uint8_t kind = 0;
     size_t cap = 64 * 1024;

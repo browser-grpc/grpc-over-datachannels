@@ -25,6 +25,67 @@ inline std::string ToString(const Bytes& b) {
 
 namespace json_detail {
 
+#ifdef GRPCDC_RUST_CORE
+struct Fields {
+  int tag;
+  std::string text;
+  Metadata metadata;
+};
+
+inline Bytes Transform(int op, const Bytes& input) {
+  Bytes out(input.size() < 4096 ? input.size() + 64 : 4096);
+  auto call = [&] {
+    return dc_control_json(op, input.data(), input.size(), out.data(), out.size());
+  };
+  auto size = call();
+  if (size <= 0) throw StatusException(wire::kCodeInvalidArgument, "invalid control payload");
+  bool retry = static_cast<std::size_t>(size) > out.size();
+  out.resize(static_cast<std::size_t>(size));
+  if (retry && call() != size)
+    throw StatusException(wire::kCodeInternal, "inconsistent control payload size");
+  return out;
+}
+
+inline Bytes Write(int kind, int tag, const std::string& text, const Metadata* md) {
+  if (tag < 0 || tag > 255)
+    throw StatusException(wire::kCodeInvalidArgument, "invalid control tag");
+  Bytes raw{static_cast<std::uint8_t>(tag)};
+  auto put = [&](const std::string& s) {
+    auto pos = raw.size();
+    auto next = dc_json_append(nullptr, 0, pos, nullptr, s.size());
+    if (!next) throw StatusException(wire::kCodeResourceExhausted, "control payload too large");
+    raw.resize(next);
+    dc_json_append(raw.data(), next, pos, reinterpret_cast<const std::uint8_t*>(s.data()), s.size());
+  };
+  put(text);
+  if (md) {
+    for (const auto& entry : *md) {
+      put(entry.first);
+      put(entry.second);
+    }
+  }
+  return Transform(-kind, raw);
+}
+
+inline Fields Read(int kind, const Bytes& payload) {
+  Bytes raw = Transform(kind, payload);
+  std::size_t pos = 1;
+  auto next = [&]() {
+    const auto end = dc_json_next(raw.data(), raw.size(), pos);
+    if (!end) throw StatusException(wire::kCodeInternal, "invalid control field");
+    std::string field(raw.begin() + pos + 4, raw.begin() + end);
+    pos = end;
+    return field;
+  };
+  Fields fields{raw[0], next(), {}};
+  while (pos < raw.size()) {
+    auto key = next();
+    fields.metadata.emplace(std::move(key), next());
+  }
+  return fields;
+}
+#endif
+
 inline std::string Escape(const std::string& s) {
   std::string out;
   for (char c : s) {
@@ -202,19 +263,36 @@ struct Codec {
   /// Build one DataChannel message: header + payload.
   static Bytes EncodeFrame(int frame_type, std::uint32_t stream_id,
                            const Bytes& payload) {
-    if (!wire::IsFrameType(frame_type)) {
+#ifdef GRPCDC_RUST_CORE
+    std::uint8_t head[kHeaderLen];
+    auto result = dc_control_frame_write(frame_type, stream_id, payload.size(), head, sizeof(head));
+    bool invalid = result == -4;
+    bool oversized = result == -3;
+    bool range = result != kHeaderLen;
+#else
+    bool invalid = !wire::IsFrameType(frame_type);
+    bool oversized = frame_type == wire::kFrameData && payload.size() > kMaxDataPayload;
+    bool range = payload.size() > UINT32_MAX;
+#endif
+    if (invalid) {
       throw StatusException(wire::kCodeInvalidArgument,
                             "unknown frame type " + std::to_string(frame_type));
     }
-    if (frame_type == wire::kFrameData && payload.size() > kMaxDataPayload) {
+    if (oversized) {
       throw StatusException(wire::kCodeResourceExhausted,
                             "DATA payload exceeds 16 MiB");
     }
+    if (range || payload.size() > SIZE_MAX - kHeaderLen)
+      throw StatusException(wire::kCodeInvalidArgument, "payload length exceeds wire range");
     Bytes out(kHeaderLen + payload.size());
+#ifdef GRPCDC_RUST_CORE
+    std::memcpy(out.data(), head, kHeaderLen);
+#else
     out[0] = static_cast<std::uint8_t>(frame_type);
     PutU32(out, 1, stream_id);
     PutU32(out, 5, static_cast<std::uint32_t>(payload.size()));
-    std::memcpy(out.data() + kHeaderLen, payload.data(), payload.size());
+#endif
+    if (!payload.empty()) std::memcpy(out.data() + kHeaderLen, payload.data(), payload.size());
     return out;
   }
 
@@ -225,19 +303,27 @@ struct Codec {
                             "frame shorter than 9-byte header: " +
                                 std::to_string(data.size()) + " bytes");
     }
-    std::uint32_t length = GetU32(data, 5);
-    if (length != data.size() - kHeaderLen) {
+#ifdef GRPCDC_RUST_CORE
+    auto tag = dc_control_frame_read(data.data(), kHeaderLen, data.size());
+    bool oversized = tag == -3;
+    bool invalid = tag < 0 && !oversized;
+#else
+    auto tag = (static_cast<std::uint64_t>(data[0]) << 32) | GetU32(data, 1);
+    bool oversized = data[0] == wire::kFrameData && data.size() - kHeaderLen > kMaxDataPayload;
+    bool invalid = GetU32(data, 5) != data.size() - kHeaderLen;
+#endif
+    if (invalid) {
       throw StatusException(wire::kCodeInvalidArgument,
-                            "payload length " + std::to_string(length) +
+                            "payload length " + std::to_string(GetU32(data, 5)) +
                                 " does not match message size " +
                                 std::to_string(data.size()));
     }
-    if (data[0] == wire::kFrameData && length > kMaxDataPayload) {
+    if (oversized) {
       throw StatusException(wire::kCodeResourceExhausted, "DATA payload exceeds 16 MiB");
     }
     Frame f;
-    f.type = data[0];
-    f.stream_id = GetU32(data, 1);
+    f.type = static_cast<int>(tag >> 32);
+    f.stream_id = static_cast<std::uint32_t>(tag);
     f.payload.assign(data.begin() + kHeaderLen, data.end());
     return f;
   }
@@ -251,6 +337,10 @@ struct Codec {
 
   static Bytes HeadersFrame(std::uint32_t stream_id, const char* path,
                             const Metadata* metadata) {
+#ifdef GRPCDC_RUST_CORE
+    return EncodeFrame(wire::kFrameHeaders, stream_id,
+        json_detail::Write(wire::kFrameHeaders, path != nullptr, path ? path : "", metadata));
+#else
     std::string body = "{";
     bool first = true;
     if (path) {
@@ -271,9 +361,14 @@ struct Codec {
     }
     body += "}";
     return EncodeFrame(wire::kFrameHeaders, stream_id, ToBytes(body));
+#endif
   }
 
   static Headers ParseHeaders(const Bytes& payload) {
+#ifdef GRPCDC_RUST_CORE
+    auto h = json_detail::Read(wire::kFrameHeaders, payload);
+    return Headers{h.tag != 0, std::move(h.text), std::move(h.metadata)};
+#else
     std::string text = ToString(payload);
     json_detail::Parser parser{text.data(), text.data() + text.size()};
     auto obj = parser.ParseObject();
@@ -290,6 +385,7 @@ struct Codec {
       h.metadata = mp.ParseObject();
     }
     return h;
+#endif
   }
 
   /// gRPC timeout grammar (grpc-timeout metadata): <digits><unit>,
@@ -298,15 +394,26 @@ struct Codec {
   static std::string EncodeTimeout(std::chrono::milliseconds timeout) {
     long long ms = timeout.count();
     if (ms <= 0) return "0m";
+#ifdef GRPCDC_RUST_CORE
+    uint8_t buf[10];
+    size_t n = dc_control_timeout_encode(static_cast<uint64_t>(ms), buf, sizeof(buf));
+    return std::string(reinterpret_cast<const char*>(buf), n);
+#else
     for (char unit : std::string("mSMH")) {
       if (ms <= 99999999) return std::to_string(ms) + unit;
       ms = (ms - 1) / (unit == 'm' ? 1000 : 60) + 1;
     }
     return "99999999H";
+#endif
   }
 
   /// Decoded grpc-timeout, or nullopt when malformed.
   static std::optional<std::chrono::milliseconds> ParseTimeout(const std::string& text) {
+#ifdef GRPCDC_RUST_CORE
+    int64_t ms = dc_control_timeout_ms(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    if (ms < 0) return std::nullopt;
+    return std::chrono::milliseconds(ms);
+#else
     if (text.size() < 2 || text.size() > 9) return std::nullopt;
     long long n = 0;
     for (size_t i = 0; i + 1 < text.size(); ++i) {
@@ -322,10 +429,27 @@ struct Codec {
       case 'n': return std::chrono::milliseconds((n + 999999) / 1000000);
       default: return std::nullopt;
     }
+#endif
+  }
+
+  // Some valid hour values exceed a clock with nanosecond resolution.
+  static std::chrono::steady_clock::time_point Deadline(std::chrono::milliseconds timeout) {
+    using Clock = std::chrono::steady_clock;
+    auto now = Clock::now();
+    if (timeout.count() <= 0) return now;
+    auto latest = Clock::time_point::max();
+    auto room = latest.time_since_epoch();
+    if (now.time_since_epoch().count() > 0) room -= now.time_since_epoch();
+    if (timeout > std::chrono::duration_cast<std::chrono::milliseconds>(room)) return latest;
+    return now + timeout;
   }
 
   static Bytes StatusFrame(int frame_type, std::uint32_t stream_id,
                            const StatusException& status) {
+#ifdef GRPCDC_RUST_CORE
+    return EncodeFrame(frame_type, stream_id,
+        json_detail::Write(wire::kFrameTrailers, status.code(), status.message(), &status.trailers));
+#else
     std::string body = "{\"code\":" + std::to_string(status.code()) +
                        ",\"message\":\"" +
                        json_detail::Escape(status.message()) + "\"";
@@ -342,10 +466,16 @@ struct Codec {
     }
     body += "}";
     return EncodeFrame(frame_type, stream_id, ToBytes(body));
+#endif
   }
 
   static StatusException ParseStatus(const Bytes& payload) {
     try {
+#ifdef GRPCDC_RUST_CORE
+      auto fields = json_detail::Read(wire::kFrameTrailers, payload);
+      StatusException status(fields.tag, std::move(fields.text));
+      status.trailers = std::move(fields.metadata);
+#else
       std::string text = ToString(payload);
       json_detail::Parser parser{text.data(), text.data() + text.size()};
       auto obj = parser.ParseObject();
@@ -358,6 +488,7 @@ struct Codec {
                                mit->second.data() + mit->second.size()};
         status.trailers = mp.ParseObject();
       }
+#endif
       return status;
     } catch (...) {
       return StatusException(wire::kCodeUnknown, "malformed trailers");

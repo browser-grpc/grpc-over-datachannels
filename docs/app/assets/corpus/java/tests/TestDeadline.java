@@ -14,7 +14,8 @@ import grpcdc.Transport;
 import grpcdc.Wire;
 import java.time.Duration;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /** Deadlines: grpc-timeout propagation + DEADLINE_EXCEEDED enforcement. */
 public final class TestDeadline {
@@ -22,11 +23,11 @@ public final class TestDeadline {
 
     static final class SlowEcho implements EchoGrpcDc.EchoServer {
         final EchoServiceImpl inner = new EchoServiceImpl();
-        final AtomicReference<Endpoint.CallContext> seenCtx = new AtomicReference<>();
+        final CompletableFuture<Endpoint.CallContext> seenCtx = new CompletableFuture<>();
 
         @Override
         public EchoResponse Unary(Endpoint.CallContext ctx, EchoRequest req) throws Exception {
-            seenCtx.set(ctx);
+            seenCtx.complete(ctx);
             Thread.sleep(400);
             return inner.Unary(ctx, req);
         }
@@ -98,7 +99,8 @@ public final class TestDeadline {
         }
         check(System.nanoTime() - start < Duration.ofMillis(350).toNanos(), "deadline fast");
 
-        Endpoint.CallContext ctx = slow.seenCtx.get();
+        // The client timer and server dispatch run on independent threads.
+        Endpoint.CallContext ctx = slow.seenCtx.get(2, TimeUnit.SECONDS);
         check(ctx != null, "handler ran");
         check(ctx.metadata.containsKey("grpc-timeout"), "grpc-timeout metadata");
         check(ctx.deadlineNanos >= 0, "ctx deadline");

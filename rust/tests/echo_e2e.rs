@@ -4,93 +4,20 @@
 #[path = "../gen/echo_pb.rs"]
 mod pb;
 
-#[path = "../examples/echo_demo/pb_message_impl.rs"]
-mod pb_message_impl;
-
 #[path = "../gen/echo_grpc_dc.rs"]
 mod stub;
 
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::StreamExt;
 use grpc_dc::{
-    loopback_pair, CallCtx, Channel, Code, DcTransport, Message, Metadata, RequestStream,
+    loopback_pair, CallCtx, Channel, Code, DcTransport, Metadata, RequestStream,
     ResponseStream, Server, Status,
 };
 use std::sync::Arc;
 use stub::{echo_service, Echo, EchoClient};
 
-struct EchoService;
-
-#[grpc_dc::async_trait]
-impl Echo for EchoService {
-    async fn unary(&self, req: pb::EchoRequest, ctx: CallCtx) -> Result<pb::EchoResponse, Status> {
-        if req.message == "fail" {
-            return Err(Status::invalid_argument("asked to fail"));
-        }
-        let suffix = ctx.metadata.get("x-echo").map(|v| format!(" [{v}]")).unwrap_or_default();
-        if let Some(v) = ctx.metadata.get("x-echo") {
-            let mut h = Metadata::new();
-            h.insert("x-echo-header".into(), v.clone());
-            ctx.set_headers(h);
-            let mut t = Metadata::new();
-            t.insert("x-echo-trailer".into(), v.clone());
-            ctx.set_trailers(t);
-        }
-        Ok(pb::EchoResponse { message: format!("echo: {}{}", req.message, suffix), index: 0 , ..Default::default() })
-    }
-
-    async fn server_stream(
-        &self,
-        req: pb::EchoRequest,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        if req.message == "fail" {
-            return Err(Status::invalid_argument("asked to fail"));
-        }
-        let responses =
-            (0..req.count.max(0)).map(move |i| Ok(pb::EchoResponse { message: req.message.clone(), index: i , ..Default::default() }));
-        Ok(Box::pin(futures_util::stream::iter(responses)))
-    }
-
-    async fn client_stream(
-        &self,
-        reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<pb::EchoResponse, Status> {
-        let parts: Vec<String> = reqs.map_ok(|r| r.message).try_collect().await?;
-        Ok(pb::EchoResponse { message: parts.join("+"), index: parts.len() as i32 , ..Default::default() })
-    }
-
-    async fn bidi(
-        &self,
-        reqs: RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
-        let stream = futures_util::stream::unfold((reqs, 0i32), |(mut reqs, mut index)| async move {
-            match reqs.next().await {
-                Some(Ok(req)) => {
-                    let resp = pb::EchoResponse { message: req.message, index , ..Default::default() };
-                    index += 1;
-                    Some((Ok(resp), (reqs, index)))
-                }
-                Some(Err(e)) => Some((Err(e), (reqs, index))),
-                None => None,
-            }
-        });
-        Ok(Box::pin(stream))
-    }
-}
-
-fn req(message: &str, count: i32) -> pb::EchoRequest {
-    pb::EchoRequest { message: message.into(), count, delay_ms: 0, ..Default::default() }
-}
-
-async fn setup() -> EchoClient {
-    let (a, b) = loopback_pair();
-    let server_transport: Arc<dyn DcTransport> = Arc::new(b);
-    tokio::spawn(Server::serve(server_transport, vec![echo_service(Arc::new(EchoService))]));
-    let client_transport: Arc<dyn DcTransport> = Arc::new(a);
-    EchoClient::new(Channel::new(client_transport))
-}
+#[path = "support/echo_service.rs"]
+pub mod fixture;
+use fixture::{req, TestEcho};
 
 #[test]
 fn protobuf_golden_bytes() {
@@ -102,7 +29,7 @@ fn protobuf_golden_bytes() {
 
 #[tokio::test]
 async fn unary_trailers_round_trip() {
-    let client = setup().await;
+    let client = TestEcho::ReflectMetadata.client();
     let headers = Arc::new(std::sync::Mutex::new(Metadata::new()));
     let trailers = Arc::new(std::sync::Mutex::new(Metadata::new()));
     let mut md = Metadata::new();
@@ -123,50 +50,75 @@ async fn unary_trailers_round_trip() {
     );
 }
 
+// Exercise both generated Message implementations through the real stubs.
+fn echo_clients() -> impl Iterator<Item = EchoClient> {
+    [false, true].into_iter().map(|packed| {
+        let (a, b) = loopback_pair();
+        let service = echo_service(Arc::new(TestEcho::ReflectMetadata));
+        let endpoint = Server::serve_handle(Arc::new(b), vec![service]);
+        endpoint.set_struct_codec(packed);
+        let channel = Channel::new(Arc::new(a));
+        channel.set_struct_codec(packed);
+        EchoClient::new(channel)
+    })
+}
+
+#[test]
+fn generated_message_rejects_malformed_data() {
+    use grpc_dc::Message;
+    type Msg = pb::EchoRequest;
+    assert_eq!(<Msg as Message>::decode(&[0]).unwrap_err().code, Code::InvalidArgument);
+    assert_eq!(Msg::decode_struct(&[]).unwrap_err().code, Code::InvalidArgument);
+}
+
 #[tokio::test]
 async fn unary_round_trip() {
-    let client = setup().await;
-    let resp = client.unary(req("hello", 0)).await.unwrap();
-    assert_eq!(resp.message, "echo: hello");
+    for client in echo_clients() {
+        let resp = client.unary(req("hello", 0)).await.unwrap();
+        assert_eq!(resp.message, "echo: hello");
+    }
 }
 
 #[tokio::test]
 async fn server_streaming() {
-    let client = setup().await;
-    let mut stream = client.server_stream(req("tick", 3)).await.unwrap();
-    let mut got = Vec::new();
-    while let Some(item) = stream.next().await {
-        got.push(item.unwrap());
+    for client in echo_clients() {
+        let mut stream = client.server_stream(req("tick", 3)).await.unwrap();
+        let mut got = Vec::new();
+        while let Some(item) = stream.next().await {
+            got.push(item.unwrap());
+        }
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[2].index, 2);
+        assert!(got.iter().all(|r| r.message == "tick"));
     }
-    assert_eq!(got.len(), 3);
-    assert_eq!(got[2].index, 2);
-    assert!(got.iter().all(|r| r.message == "tick"));
 }
 
 #[tokio::test]
 async fn client_streaming() {
-    let client = setup().await;
-    let reqs = futures_util::stream::iter(["a", "b", "c"].into_iter().map(|m| req(m, 0)));
-    let resp = client.client_stream(reqs).await.unwrap();
-    assert_eq!(resp.message, "a+b+c");
-    assert_eq!(resp.index, 3);
+    for client in echo_clients() {
+        let reqs = futures_util::stream::iter(["a", "b", "c"].into_iter().map(|m| req(m, 0)));
+        let resp = client.client_stream(reqs).await.unwrap();
+        assert_eq!(resp.message, "a+b+c");
+        assert_eq!(resp.index, 3);
+    }
 }
 
 #[tokio::test]
 async fn bidi_streaming() {
-    let client = setup().await;
-    let reqs = futures_util::stream::iter(["x", "y", "z"].into_iter().map(|m| req(m, 0)));
-    let mut stream = client.bidi(reqs).await.unwrap();
-    let mut got = Vec::new();
-    while let Some(item) = stream.next().await {
-        got.push(item.unwrap().message);
+    for client in echo_clients() {
+        let reqs = futures_util::stream::iter(["x", "y", "z"].into_iter().map(|m| req(m, 0)));
+        let mut stream = client.bidi(reqs).await.unwrap();
+        let mut got = Vec::new();
+        while let Some(item) = stream.next().await {
+            got.push(item.unwrap().message);
+        }
+        assert_eq!(got, vec!["x", "y", "z"]);
     }
-    assert_eq!(got, vec!["x", "y", "z"]);
 }
 
 #[tokio::test]
 async fn handler_error_propagates_as_status() {
-    let client = setup().await;
+    let client = TestEcho::ReflectMetadata.client();
     let err = client.unary(req("fail", 0)).await.unwrap_err();
     assert_eq!(err.code, Code::InvalidArgument);
     assert!(err.message.contains("asked to fail"), "got: {err}");
@@ -174,7 +126,7 @@ async fn handler_error_propagates_as_status() {
     let mut stream = client.bidi(futures_util::stream::iter([req("a", 0)])).await.unwrap();
     assert!(stream.next().await.unwrap().is_ok()); // sanity: stream itself works
 
-    let client2 = setup().await;
+    let client2 = TestEcho::ReflectMetadata.client();
     let err = client2.server_stream(req("fail", 1)).await.unwrap().next().await.unwrap().unwrap_err();
     assert_eq!(err.code, Code::InvalidArgument);
 }
@@ -183,7 +135,7 @@ async fn handler_error_propagates_as_status() {
 async fn unknown_method_is_unimplemented() {
     let (a, b) = loopback_pair();
     let server_transport: Arc<dyn DcTransport> = Arc::new(b);
-    tokio::spawn(Server::serve(server_transport, vec![echo_service(Arc::new(EchoService))]));
+    tokio::spawn(Server::serve(server_transport, vec![echo_service(Arc::new(TestEcho::ReflectMetadata))]));
     let client_transport: Arc<dyn DcTransport> = Arc::new(a);
     let channel = Channel::new(client_transport);
     let err: Status = channel
@@ -205,7 +157,7 @@ impl Echo for CountingService {
 
     async fn server_stream(
         &self,
-        req: pb::EchoRequest,
+        _req: pb::EchoRequest,
         _ctx: CallCtx,
     ) -> Result<ResponseStream<pb::EchoResponse>, Status> {
         let produced = self.produced.clone();
@@ -336,7 +288,7 @@ async fn dropping_response_stream_drops_idle_server_stream() {
 
 #[tokio::test]
 async fn concurrent_unary_calls() {
-    let client = Arc::new(setup().await);
+    let client = Arc::new(TestEcho::ReflectMetadata.client());
     let mut handles = Vec::new();
     for i in 0..16 {
         let client = client.clone();

@@ -78,6 +78,8 @@ fn legacy_turn(args: &[String]) -> io::Result<Option<TurnServerConfig>> {
     )))
 }
 
+use dc_webrtc::proto_gen::MAX_SIDECAR_FRAME;
+
 fn bridge(endpoint: Arc<DcEndpoint>, channel: ChannelHandle, tcp: TcpStream) -> io::Result<()> {
     let stream_id = channel.stream;
     let mut reader = tcp.try_clone()?;
@@ -88,6 +90,9 @@ fn bridge(endpoint: Arc<DcEndpoint>, channel: ChannelHandle, tcp: TcpStream) -> 
         let mut len_buf = [0u8; 4];
         while reader.read_exact(&mut len_buf).is_ok() {
             let len = u32::from_be_bytes(len_buf) as usize;
+            if len > MAX_SIDECAR_FRAME {
+                break;
+            }
             let mut payload = vec![0u8; len];
             if reader.read_exact(&mut payload).is_err() || chan.send_binary(&payload).is_err() {
                 break;
@@ -99,6 +104,9 @@ fn bridge(endpoint: Arc<DcEndpoint>, channel: ChannelHandle, tcp: TcpStream) -> 
         while let Some(event) = endpoint.recv_event() {
             match event {
                 EndpointEvent::Message { stream, data, .. } if stream == stream_id => {
+                    if data.len() > MAX_SIDECAR_FRAME {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "sidecar frame too large"));
+                    }
                     writer.write_all(&(data.len() as u32).to_be_bytes())?;
                     writer.write_all(&data)?;
                     writer.flush()?;
@@ -140,78 +148,12 @@ struct SignalSession {
 
 type SignalSessions = Arc<Mutex<HashMap<String, Arc<SignalSession>>>>;
 
-fn json_escape(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\r' => out.push_str("\\r"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn json_string_field(body: &str, field: &str) -> Option<String> {
-    let needle = format!("\"{field}\"");
-    let after_key = &body[body.find(&needle)? + needle.len()..];
-    let after_colon = after_key.trim_start().strip_prefix(':')?.trim_start();
-    let mut chars = after_colon.chars();
-    if chars.next()? != '"' {
-        return None;
-    }
-    let mut out = String::new();
-    let mut rest = chars.as_str();
-    loop {
-        let mut it = rest.chars();
-        match it.next()? {
-            '"' => return Some(out),
-            '\\' => {
-                let esc = it.next()?;
-                rest = it.as_str();
-                match esc {
-                    '"' => out.push('"'),
-                    '\\' => out.push('\\'),
-                    '/' => out.push('/'),
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    'b' => out.push('\u{0008}'),
-                    'f' => out.push('\u{000C}'),
-                    'u' => {
-                        let hex = rest.get(..4)?;
-                        out.push(char::from_u32(u32::from_str_radix(hex, 16).ok()?)?);
-                        rest = &rest[4..];
-                        continue;
-                    }
-                    _ => return None,
-                }
-            }
-            c => {
-                out.push(c);
-                rest = it.as_str();
-            }
-        }
-    }
-}
+use dc_webrtc::http_signal::{
+    json_escape, json_string_field, read_request, write_response, Action, SIGNAL_PATH,
+};
 
 fn signal_write(stream: &mut TcpStream, status: u16, body: &str) {
-    let reason = match status {
-        200 => "OK",
-        400 => "Bad Request",
-        404 => "Not Found",
-        _ => "Method Not Allowed",
-    };
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(body.as_bytes());
+    let _ = write_response(stream, status, body);
 }
 
 fn signal_handle(
@@ -221,55 +163,8 @@ fn signal_handle(
     stun: Option<String>,
     lang_addr: SocketAddr,
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let mut buf: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let header_end = loop {
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-        if buf.len() > (1 << 20) {
-            return;
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) => return,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(_) => return,
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let mut lines = head.lines();
-    let request_line = lines.next().unwrap_or("");
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let request_path = parts.next().unwrap_or("").to_string();
-    if method != "POST" {
-        signal_write(&mut stream, 405, "{\"error\":\"method not allowed\"}");
-        return;
-    }
-    let content_length = lines
-        .filter_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                value.trim().parse::<usize>().ok()
-            } else {
-                None
-            }
-        })
-        .next()
-        .unwrap_or(0);
-    let mut body = buf.split_off(header_end);
-    while body.len() < content_length {
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => body.extend_from_slice(&chunk[..n]),
-            Err(_) => return,
-        }
-    }
-    body.truncate(content_length);
-    let body_text = String::from_utf8_lossy(&body).to_string();
-
-    if request_path == "/grpc-dc/signal/candidate" || request_path == "/grpc-dc/signal/restart" {
+    let Some((action, body_text)) = read_request(&mut stream, SIGNAL_PATH) else { return; };
+    if action != Action::Offer {
         let session_id = json_string_field(&body_text, "session").unwrap_or_default();
         let session = sessions.lock().unwrap().get(&session_id).cloned();
         let session = match session {
@@ -279,7 +174,7 @@ fn signal_handle(
                 return;
             }
         };
-        if request_path.ends_with("/candidate") {
+        if action == Action::Candidate {
             let candidate = json_string_field(&body_text, "candidate").unwrap_or_default();
             if let Some(tx) = session.trickle_tx.lock().unwrap().as_ref() {
                 let _ = tx.send(candidate);
@@ -304,10 +199,6 @@ fn signal_handle(
             ),
             None => signal_write(&mut stream, 400, "{\"error\":\"invalid restart offer SDP\"}"),
         }
-        return;
-    }
-    if request_path != "/grpc-dc/signal" {
-        signal_write(&mut stream, 404, "{\"error\":\"not found\"}");
         return;
     }
     let offer_sdp = match json_string_field(&body_text, "sdp") {

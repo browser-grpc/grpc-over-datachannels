@@ -6,40 +6,13 @@
 //! the shared fixtures/sctp_vectors.json scenarios, run
 //! through this module by webrtc/js tests.
 
-use dc_webrtc::platform::Rng;
-use dc_webrtc::sctp::{Association, Event, SendOptions};
-use std::sync::Arc;
+use dc_webrtc::chunking::DcAssociation as Association;
+use dc_webrtc::sctp::{Event, SendOptions};
 use wasm_bindgen::prelude::*;
 
-/// Entropy from JS crypto.getRandomValues: dc-webrtc's
-/// default RNG reads /dev/urandom, which does not exist on
-/// wasm32, so the core installs this source on first use.
-struct JsRng;
-
-impl Rng for JsRng {
-    fn fill(&self, dest: &mut [u8]) {
-        let global = js_sys::global();
-        let crypto = js_sys::Reflect::get(&global, &JsValue::from_str("crypto"))
-            .expect("crypto global");
-        let get_random = js_sys::Reflect::get(&crypto, &JsValue::from_str("getRandomValues"))
-            .expect("crypto.getRandomValues");
-        let get_random: &js_sys::Function = get_random.unchecked_ref();
-        for chunk in dest.chunks_mut(65536) {
-            let arr = js_sys::Uint8Array::new_with_length(chunk.len() as u32);
-            get_random
-                .call1(&crypto, &JsValue::from(arr.clone()))
-                .expect("getRandomValues call");
-            arr.copy_to(chunk);
-        }
-    }
-}
-
-fn ensure_entropy() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        dc_webrtc::platform::install_rng(Arc::new(JsRng));
-    });
-}
+#[path = "../../wasm-support/entropy.rs"]
+mod entropy;
+use entropy::ensure_entropy;
 
 #[wasm_bindgen]
 pub struct SctpAssoc {
@@ -117,6 +90,11 @@ impl SctpAssoc {
         }
     }
 
+    #[wasm_bindgen(js_name = setChunkMessages)]
+    pub fn set_chunk_messages(&mut self, enabled: bool) {
+        self.inner.set_chunk_messages(enabled);
+    }
+
     #[wasm_bindgen(getter, js_name = isEstablished)]
     pub fn is_established(&self) -> bool {
         self.inner.is_established()
@@ -165,16 +143,7 @@ impl SctpAssoc {
     }
 
     pub fn stats(&self) -> Vec<f64> {
-        let s = self.inner.stats();
-        vec![
-            s.packets_sent as f64,
-            s.packets_received as f64,
-            s.chunks_sent as f64,
-            s.chunks_received as f64,
-            s.retransmits as f64,
-            s.fast_retransmits as f64,
-            s.dup_chunks as f64,
-        ]
+        self.inner.stats().counters().into_iter().map(|n| n as f64).collect()
     }
 
     #[wasm_bindgen(js_name = closeStream)]

@@ -27,316 +27,7 @@ pub fn decompress(codec: u8, data: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-// --- CRC-32 (IEEE, gzip trailer) -------------------------------
-
-fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for i in 0..256u32 {
-        let mut c = i;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { 0xedb88320 ^ (c >> 1) } else { c >> 1 };
-        }
-        table[i as usize] = c;
-    }
-    let mut crc = 0xffff_ffffu32;
-    for &b in data {
-        crc = table[((crc ^ b as u32) & 0xff) as usize] ^ (crc >> 8);
-    }
-    crc ^ 0xffff_ffff
-}
-
-// --- DEFLATE -----------------------------------------------------
-
-struct BitReader<'a> {
-    data: &'a [u8],
-    pos: usize,
-    bits: u32,
-    nbits: usize,
-}
-
-impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        BitReader { data, pos: 0, bits: 0, nbits: 0 }
-    }
-    fn bit(&mut self) -> Result<u32, String> {
-        if self.nbits == 0 {
-            if self.pos >= self.data.len() {
-                return Err("deflate: out of input".into());
-            }
-            self.bits = self.data[self.pos] as u32;
-            self.pos += 1;
-            self.nbits = 8;
-        }
-        let b = self.bits & 1;
-        self.bits >>= 1;
-        self.nbits -= 1;
-        Ok(b)
-    }
-    fn take(&mut self, n: usize) -> Result<u32, String> {
-        let mut v = 0u32;
-        for i in 0..n {
-            v |= self.bit()? << i;
-        }
-        Ok(v)
-    }
-    fn align_byte(&mut self) {
-        self.nbits = 0;
-        self.bits = 0;
-    }
-    fn byte(&mut self) -> Result<u8, String> {
-        self.align_byte();
-        if self.pos >= self.data.len() {
-            return Err("deflate: out of input".into());
-        }
-        let b = self.data[self.pos];
-        self.pos += 1;
-        Ok(b)
-    }
-    fn bytes(&mut self, n: usize) -> Result<Vec<u8>, String> {
-        let mut out = Vec::with_capacity(n);
-        for _ in 0..n {
-            out.push(self.byte()?);
-        }
-        Ok(out)
-    }
-}
-
-struct Huffman {
-    // canonical decode: counts per code length + sorted symbols
-    counts: [u16; 16],
-    symbols: Vec<u16>,
-}
-
-impl Huffman {
-    fn new(lengths: &[u8]) -> Huffman {
-        let mut counts = [0u16; 16];
-        for &l in lengths {
-            counts[l as usize] += 1;
-        }
-        counts[0] = 0;
-        let mut offsets = [0u16; 16];
-        for i in 1..16 {
-            offsets[i] = offsets[i - 1] + counts[i - 1];
-        }
-        let mut symbols = vec![0u16; lengths.iter().filter(|&&l| l > 0).count()];
-        for (sym, &l) in lengths.iter().enumerate() {
-            if l > 0 {
-                symbols[offsets[l as usize] as usize] = sym as u16;
-                offsets[l as usize] += 1;
-            }
-        }
-        Huffman { counts, symbols }
-    }
-    fn decode(&self, br: &mut BitReader) -> Result<u16, String> {
-        let mut code: i32 = 0;
-        let mut first: i32 = 0;
-        let mut index: i32 = 0;
-        for len in 1..16 {
-            code |= br.bit()? as i32;
-            let count = self.counts[len] as i32;
-            if code - count < first {
-                return Ok(self.symbols[(index + (code - first)) as usize]);
-            }
-            index += count;
-            first = (first + count) << 1;
-            code <<= 1;
-        }
-        Err("deflate: bad huffman code".into())
-    }
-}
-
-const LENGTH_BASE: [usize; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
-    163, 195, 227, 258,
-];
-const LENGTH_EXTRA: [usize; 29] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-];
-const DIST_BASE: [usize; 30] = [
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-];
-const DIST_EXTRA: [usize; 30] = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
-    13,
-];
-
-fn inflate(data: &[u8]) -> Result<Vec<u8>, String> {
-    let mut br = BitReader::new(data);
-    let mut out: Vec<u8> = Vec::new();
-    loop {
-        let bfinal = br.bit()?;
-        let btype = br.take(2)?;
-        match btype {
-            0 => {
-                let raw = br.bytes(4)?;
-                let len = u16::from_le_bytes([raw[0], raw[1]]) as usize;
-                out.extend_from_slice(&br.bytes(len)?);
-            }
-            1 | 2 => {
-                let (lit, dist) = if btype == 1 {
-                    let mut lit_lengths = [0u8; 288];
-                    for i in 0..144 {
-                        lit_lengths[i] = 8;
-                    }
-                    for i in 144..256 {
-                        lit_lengths[i] = 9;
-                    }
-                    for i in 256..280 {
-                        lit_lengths[i] = 7;
-                    }
-                    for i in 280..288 {
-                        lit_lengths[i] = 8;
-                    }
-                    (Huffman::new(&lit_lengths), Huffman::new(&[5u8; 30]))
-                } else {
-                    let hlit = br.take(5)? as usize + 257;
-                    let hdist = br.take(5)? as usize + 1;
-                    let hclen = br.take(4)? as usize + 4;
-                    const ORDER: [usize; 19] = [
-                        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-                    ];
-                    let mut code_lengths = [0u8; 19];
-                    for i in 0..hclen {
-                        code_lengths[ORDER[i]] = br.take(3)? as u8;
-                    }
-                    let code_huff = Huffman::new(&code_lengths);
-                    let mut lengths = vec![0u8; hlit + hdist];
-                    let mut i = 0;
-                    while i < lengths.len() {
-                        let sym = code_huff.decode(&mut br)?;
-                        match sym {
-                            0..=15 => {
-                                lengths[i] = sym as u8;
-                                i += 1;
-                            }
-                            16 => {
-                                if i == 0 {
-                                    return Err("deflate: repeat with no previous".into());
-                                }
-                                let prev = lengths[i - 1];
-                                let rep = 3 + br.take(2)? as usize;
-                                for _ in 0..rep {
-                                    lengths[i] = prev;
-                                    i += 1;
-                                }
-                            }
-                            17 => {
-                                let rep = 3 + br.take(3)? as usize;
-                                i += rep;
-                            }
-                            18 => {
-                                let rep = 11 + br.take(7)? as usize;
-                                i += rep;
-                            }
-                            _ => return Err("deflate: bad length symbol".into()),
-                        }
-                    }
-                    if lengths.len() < hlit + hdist {
-                        return Err("deflate: short lengths".into());
-                    }
-                    (
-                        Huffman::new(&lengths[..hlit]),
-                        Huffman::new(&lengths[hlit..hlit + hdist]),
-                    )
-                };
-                loop {
-                    let sym = lit.decode(&mut br)?;
-                    match sym {
-                        0..=255 => out.push(sym as u8),
-                        256 => break,
-                        257..=285 => {
-                            let li = (sym - 257) as usize;
-                            let len = LENGTH_BASE[li] + br.take(LENGTH_EXTRA[li])? as usize;
-                            let dsym = dist.decode(&mut br)? as usize;
-                            if dsym >= 30 {
-                                return Err("deflate: bad distance symbol".into());
-                            }
-                            let d = DIST_BASE[dsym] + br.take(DIST_EXTRA[dsym])? as usize;
-                            if d > out.len() {
-                                return Err("deflate: distance too far".into());
-                            }
-                            let start = out.len() - d;
-                            for k in 0..len {
-                                let b = out[start + k];
-                                out.push(b);
-                            }
-                        }
-                        _ => return Err("deflate: bad literal symbol".into()),
-                    }
-                }
-            }
-            _ => return Err("deflate: reserved block type".into()),
-        }
-        if bfinal == 1 {
-            break;
-        }
-    }
-    Ok(out)
-}
-
-fn deflate_stored(data: &[u8]) -> Vec<u8> {
-    // Stored blocks only (valid DEFLATE; no ratio, no table risk).
-    let mut out = Vec::new();
-    if data.is_empty() {
-        out.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
-        return out;
-    }
-    let mut chunks = data.chunks(65535).peekable();
-    while let Some(chunk) = chunks.next() {
-        let last = chunks.peek().is_none();
-        out.push(if last { 1 } else { 0 });
-        let len = chunk.len() as u16;
-        out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(&(!len).to_le_bytes());
-        out.extend_from_slice(chunk);
-    }
-    out
-}
-
-// --- gzip ----------------------------------------------------------
-
-pub fn gzip_compress(data: &[u8]) -> Vec<u8> {
-    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
-    out.extend_from_slice(&deflate_stored(data));
-    out.extend_from_slice(&crc32_ieee(data).to_le_bytes());
-    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    out
-}
-
-pub fn gzip_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
-    if data.len() < 18 || data[0] != 0x1f || data[1] != 0x8b || data[2] != 8 {
-        return Err("gzip: bad header".into());
-    }
-    let flg = data[3];
-    let mut pos = 10;
-    if flg & 0x04 != 0 {
-        if pos + 2 > data.len() {
-            return Err("gzip: short".into());
-        }
-        let xlen = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
-        pos += 2 + xlen;
-    }
-    if flg & 0x08 != 0 {
-        while pos < data.len() && data[pos] != 0 {
-            pos += 1;
-        }
-        pos += 1;
-    }
-    if flg & 0x10 != 0 {
-        while pos < data.len() && data[pos] != 0 {
-            pos += 1;
-        }
-        pos += 1;
-    }
-    if flg & 0x02 != 0 {
-        pos += 2;
-    }
-    if pos > data.len() {
-        return Err("gzip: short".into());
-    }
-    inflate(&data[pos..])
-}
+pub use grpc_dc::compression::{gzip_compress, gzip_decompress};
 
 // --- snappy (raw block format) -------------------------------------
 
@@ -706,14 +397,6 @@ impl<'a> ZstdFwd<'a> {
         let mut clone = ZstdFwd { data: self.data, pos: self.pos };
         clone.read(n)
     }
-    fn byte(&mut self) -> Result<u8, String> {
-        if self.pos % 8 != 0 || self.pos / 8 >= self.data.len() {
-            return Err("kafka: zstd: truncated table description".into());
-        }
-        let b = self.data[self.pos / 8];
-        self.pos += 8;
-        Ok(b)
-    }
     fn align(&mut self) {
         self.pos = (self.pos + 7) & !7;
     }
@@ -791,7 +474,6 @@ fn read_ncount(
                     break;
                 }
             }
-            prev0 = false;
         }
         let max = (2 * threshold - 1) - remaining;
         let stream = f.peek((nb_bits + 1) as usize) as i64;
@@ -906,7 +588,6 @@ impl FseTable {
 /// (the zstd assignment, not the JPEG one).
 struct ZstdHuff {
     max_bits: u32,
-    nbits: Vec<u8>, // per symbol, 0 = absent
     map: std::collections::HashMap<(u8, u32), u16>,
 }
 
@@ -951,7 +632,7 @@ impl ZstdHuff {
             code += 1;
             prev_len = Some(b);
         }
-        Ok(ZstdHuff { max_bits, nbits, map })
+        Ok(ZstdHuff { max_bits, map })
     }
 
     fn decode_stream(&self, data: &[u8], expected: usize) -> Result<Vec<u8>, String> {

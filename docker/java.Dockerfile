@@ -5,9 +5,26 @@
 # docker/interop.Dockerfile for cross-language runs.
 #   docker build -f docker/java.Dockerfile -t grpc-dc-java .
 #   docker run --rm grpc-dc-java
+FROM rust:1-bookworm AS runtime
+WORKDIR /src
+COPY rust ./rust
+COPY crates/dc-connect ./crates/dc-connect
+COPY webrtc/rust ./webrtc/rust
+COPY crates/kafka-native ./crates/kafka-native
+COPY crates/kafka-service ./crates/kafka-service
+RUN cd rust && cargo build --release --locked --lib
+FROM eclipse-temurin:21-jdk AS jdk
+FROM runtime AS jni
+COPY --from=jdk /opt/java/openjdk/include /opt/java/include
+COPY java/jni/structdc_jni.c ./java/jni/structdc_jni.c
+RUN cc -shared -fPIC -I/opt/java/include -I/opt/java/include/linux java/jni/structdc_jni.c -ldl -o /libgrpcdc_structdc_jni.so
 FROM eclipse-temurin:21-jdk
 WORKDIR /src
-RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs git && rm -rf /var/lib/apt/lists/*
+COPY --from=runtime /src/rust/target/release/libgrpc_dc.so ./rust/target/release/libgrpc_dc.so
+ENV GRPCDC_STRUCTDC_LIB=/src/rust/target/release/libgrpc_dc.so
+COPY --from=jni /libgrpcdc_structdc_jni.so /usr/local/lib/libgrpcdc_structdc_jni.so
+ENV GRPC_DC_STRUCTDC_JNI=/usr/local/lib/libgrpcdc_structdc_jni.so
 COPY java ./java
 COPY fixtures ./fixtures
 COPY bin ./bin
@@ -16,4 +33,4 @@ COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
 RUN cd java && mkdir -p build && javac -encoding UTF-8 -d build $(find grpcdc examples tests -name '*.java')
-CMD ["sh", "-c", "cd java && java -cp build tests.TestCodec && java -cp build tests.TestClientInterceptors && java -cp build tests.TestEcho && java -cp build tests.TestBdd && java -cp build tests.TestBddSchemas && java -cp build tests.TestPbMessages"]
+CMD ["sh", "-c", "cd java && java -cp build tests.TestCodec && java -cp build tests.TestClientInterceptors && java -cp build tests.TestStructCodec && java -cp build tests.TestEcho && java -cp build tests.TestBdd && java -cp build tests.TestDeadline && java -cp build tests.TestTracing && java -cp build tests.TestEventBus && java -cp build tests.TestBddSchemas && java -cp build tests.TestPbMessages"]

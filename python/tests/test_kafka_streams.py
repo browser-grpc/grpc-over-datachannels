@@ -101,23 +101,22 @@ class TestKafkaStreamsScenarios(unittest.TestCase):
                     time.sleep(0.25)
                 self.assertTrue(got.found, f"store key {key} never appeared")
                 self.assertEqual(got.value, want)
-            # Final sink records per key.
+            # Wait for all updates, including later records for existing keys.
             final = {}
-            stream = kafka.Consume(
-                ConsumeRequest(topic=sink, partition=0, offset=0, max_records=200)
-            )
-            deadline = time.time() + 20
-            try:
+            seen = 0
+            with kafka.Consume(
+                ConsumeRequest(topic=sink, partition=0, offset=0, max_records=1),
+                timeout=20,
+            ) as stream:
                 for chunk in stream:
                     self.assertEqual(chunk.error_code, 0)
+                    self.assertLessEqual(len(chunk.records), 1)
                     for r in chunk.records:
                         final[r.key.decode()] = r.value.decode()
-                    if len(final) >= len(scenario["sink"]):
+                        seen += 1
+                    if seen >= scenario["sink_records"]:
                         break
-                    if time.time() > deadline:
-                        break
-            finally:
-                stream.close()
+            self.assertEqual(seen, scenario["sink_records"])
             self.assertEqual(final, scenario["sink"])
         finally:
             try:

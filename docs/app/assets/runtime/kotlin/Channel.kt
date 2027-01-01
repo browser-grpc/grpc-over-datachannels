@@ -115,7 +115,7 @@ class Channel {
         }
 
         private fun nextEvent(): Endpoint.StreamEvent {
-            if (deadlineNanos < 0) {
+            if (deadlineNanos == -1L) {
                 return input.get() ?: run {
                     terminated = true
                     endTrace("UNAVAILABLE")
@@ -201,7 +201,7 @@ class Channel {
                 merged = merged + (Codec.STRUCT_CODEC_HEADER to Codec.STRUCT_CODEC_V1)
             }
             if (timeout != null) {
-                deadlineNanos = System.nanoTime() + timeout.toNanos()
+                deadlineNanos = Codec.deadlineNanos(timeout)
                 merged = merged + ("grpc-timeout" to Codec.encodeTimeout(timeout))
             }
             if (Tracing.enabled()) {

@@ -18,9 +18,10 @@
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use crate::crypto::{aes128_gcm_decrypt, aes128_gcm_encrypt, sha256, sha384, sha512};
+#[cfg(any(feature = "std", test))]
+use crate::crypto::{sha256, sha384, sha512};
 #[cfg(feature = "std")]
-use crate::crypto::{prf, random_bytes};
+use crate::crypto::{aes128_gcm_decrypt, aes128_gcm_encrypt, prf, random_bytes};
 use crate::io;
 #[cfg(feature = "std")]
 use crate::io::{Read, Write};
@@ -31,14 +32,18 @@ use core::net::IpAddr;
 #[cfg(feature = "std")]
 use std::net::TcpStream;
 
+#[cfg(any(feature = "std", test))]
 const SUITE_ECDHE_ECDSA_AES128_GCM_SHA256: u16 = 0xC02B;
+#[cfg(any(feature = "std", test))]
 const SUITE_ECDHE_RSA_AES128_GCM_SHA256: u16 = 0xC02F;
+#[cfg(any(feature = "std", test))]
 const VERSION: [u8; 2] = [3, 3];
 
 fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
 }
 
+#[cfg(feature = "std")]
 #[derive(Clone)]
 struct Cipher {
     key: [u8; 16],
@@ -46,6 +51,7 @@ struct Cipher {
     seq: u64,
 }
 
+#[cfg(feature = "std")]
 impl Cipher {
     fn encrypt(&mut self, content_type: u8, plaintext: &[u8]) -> Vec<u8> {
         let explicit = self.seq.to_be_bytes();
@@ -184,6 +190,7 @@ impl HandshakeReader {
     }
 }
 
+#[cfg(any(feature = "std", test))]
 fn ext(ext_type: u16, body: &[u8]) -> Vec<u8> {
     let mut out = ext_type.to_be_bytes().to_vec();
     out.extend_from_slice(&(body.len() as u16).to_be_bytes());
@@ -191,6 +198,7 @@ fn ext(ext_type: u16, body: &[u8]) -> Vec<u8> {
     out
 }
 
+#[cfg(any(feature = "std", test))]
 fn client_hello(server_name: Option<&str>, random: &[u8; 32]) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(&VERSION);
@@ -224,11 +232,13 @@ fn client_hello(server_name: Option<&str>, random: &[u8; 32]) -> Vec<u8> {
     body
 }
 
+#[cfg(feature = "std")]
 struct Cursor<'a> {
     data: &'a [u8],
     pos: usize,
 }
 
+#[cfg(feature = "std")]
 impl<'a> Cursor<'a> {
     fn new(data: &'a [u8]) -> Self {
         Self { data, pos: 0 }
@@ -298,6 +308,9 @@ impl<'a> Der<'a> {
     }
 }
 
+// RootStore accepts and validates the same DER structure on every target.
+// Only the TCP driver and its tests consume these parsed fields.
+#[cfg_attr(not(any(feature = "std", test)), allow(dead_code))]
 enum CertKey {
     EcdsaP256(PublicKey),
     EcdsaP384(crate::p384::PublicKey),
@@ -311,6 +324,7 @@ enum HashAlg {
     Sha512,
 }
 
+#[cfg(any(feature = "std", test))]
 fn digest_for(hash: HashAlg, data: &[u8]) -> Vec<u8> {
     match hash {
         HashAlg::Sha256 => sha256(data).to_vec(),
@@ -319,12 +333,14 @@ fn digest_for(hash: HashAlg, data: &[u8]) -> Vec<u8> {
     }
 }
 
+#[cfg_attr(not(any(feature = "std", test)), allow(dead_code))]
 enum CertSignature {
     Ecdsa(Vec<u8>, Vec<u8>), // (r, s), big-endian
     Rsa(Vec<u8>),
     Unsupported,
 }
 
+#[cfg_attr(not(any(feature = "std", test)), allow(dead_code))]
 struct ParsedCert {
     tbs: Vec<u8>,
     key: CertKey,
@@ -609,6 +625,7 @@ fn parse_cert(der_bytes: &[u8]) -> io::Result<ParsedCert> {
     })
 }
 
+#[cfg(any(feature = "std", test))]
 fn pad<const N: usize>(bytes: &[u8]) -> Option<[u8; N]> {
     if bytes.len() > N {
         return None;
@@ -618,6 +635,7 @@ fn pad<const N: usize>(bytes: &[u8]) -> Option<[u8; N]> {
     Some(out)
 }
 
+#[cfg(any(feature = "std", test))]
 fn ecdsa_verify_p256(key: &PublicKey, digest: &[u8; 32], r_bytes: &[u8], s_bytes: &[u8]) -> bool {
     match (pad::<32>(r_bytes), pad::<32>(s_bytes)) {
         (Some(r), Some(s)) => key.verify(digest, &r, &s),
@@ -628,8 +646,10 @@ fn ecdsa_verify_p256(key: &PublicKey, digest: &[u8; 32], r_bytes: &[u8], s_bytes
 // --- RSA PKCS#1 v1.5 verify (public values only; no secret data,
 // so straightforward bignum arithmetic is fine) ---
 
+#[cfg(any(feature = "std", test))]
 type BigUint = Vec<u32>; // little-endian limbs
 
+#[cfg(any(feature = "std", test))]
 fn big_from_be(bytes: &[u8]) -> BigUint {
     let mut limbs = vec![0u32; bytes.len().div_ceil(4)];
     for (i, byte) in bytes.iter().rev().enumerate() {
@@ -641,6 +661,7 @@ fn big_from_be(bytes: &[u8]) -> BigUint {
     limbs
 }
 
+#[cfg(any(feature = "std", test))]
 fn big_to_be(value: &BigUint, width: usize) -> Vec<u8> {
     let mut out = vec![0u8; width];
     for i in 0..width {
@@ -650,6 +671,7 @@ fn big_to_be(value: &BigUint, width: usize) -> Vec<u8> {
     out
 }
 
+#[cfg(any(feature = "std", test))]
 fn big_cmp(a: &BigUint, b: &BigUint) -> core::cmp::Ordering {
     let top = |v: &BigUint| v.iter().rposition(|limb| *limb != 0).map_or(0, |i| i + 1);
     match top(a).cmp(&top(b)) {
@@ -667,6 +689,7 @@ fn big_cmp(a: &BigUint, b: &BigUint) -> core::cmp::Ordering {
 }
 
 // a -= b, requiring a >= b.
+#[cfg(any(feature = "std", test))]
 fn big_sub_assign(a: &mut BigUint, b: &BigUint) {
     let mut borrow = 0i64;
     for i in 0..a.len() {
@@ -682,6 +705,7 @@ fn big_sub_assign(a: &mut BigUint, b: &BigUint) {
     }
 }
 
+#[cfg(any(feature = "std", test))]
 fn big_addmod(a: &BigUint, b: &BigUint, modulus: &BigUint) -> BigUint {
     let len = modulus.len() + 1;
     let mut out = vec![0u32; len];
@@ -700,6 +724,7 @@ fn big_addmod(a: &BigUint, b: &BigUint, modulus: &BigUint) -> BigUint {
     out
 }
 
+#[cfg(any(feature = "std", test))]
 fn big_mulmod(a: &BigUint, b: &BigUint, modulus: &BigUint) -> BigUint {
     // Double-and-add over the bits of b (MSB first).
     let mut acc = vec![0u32; modulus.len()];
@@ -714,6 +739,7 @@ fn big_mulmod(a: &BigUint, b: &BigUint, modulus: &BigUint) -> BigUint {
     acc
 }
 
+#[cfg(any(feature = "std", test))]
 fn rsa_pkcs1_verify(hash: HashAlg, digest: &[u8], sig: &[u8], modulus: &[u8], exponent: u64) -> bool {
     let n = big_from_be(modulus);
     let s = big_from_be(sig);
@@ -760,6 +786,7 @@ fn rsa_pkcs1_verify(hash: HashAlg, digest: &[u8], sig: &[u8], modulus: &[u8], ex
     em[sep..sep + digest_info.len()] == *digest_info && &em[sep + digest_info.len()..] == digest
 }
 
+#[cfg(any(feature = "std", test))]
 fn verify_signature(issuer: &ParsedCert, child: &ParsedCert) -> bool {
     let digest = digest_for(child.hash, &child.tbs);
     match (&child.signature, &issuer.key) {
@@ -876,6 +903,7 @@ impl RootStore {
         Err(bad("tls: no system root certificates found"))
     }
 
+    #[cfg(any(feature = "std", test))]
     fn find_by_subject(&self, subject: &[u8]) -> Option<&ParsedCert> {
         self.roots.iter().find(|root| root.subject == subject)
     }
@@ -890,6 +918,7 @@ fn system_roots() -> io::Result<&'static RootStore> {
     }
 }
 
+#[cfg(any(feature = "std", test))]
 fn verify_chain(certs: &[ParsedCert], roots: &RootStore, server_name: &str) -> io::Result<()> {
     if certs.is_empty() {
         return Err(bad("tls: empty certificate chain"));
@@ -935,6 +964,7 @@ fn verify_chain(certs: &[ParsedCert], roots: &RootStore, server_name: &str) -> i
     Err(bad("tls: certificate chain too long"))
 }
 
+#[cfg(any(feature = "std", test))]
 fn verify_server_name(leaf: &ParsedCert, server_name: &str) -> io::Result<()> {
     // Server identity: SANs when present, else CN.
     if let Ok(ip) = server_name.parse::<IpAddr>() {
@@ -1371,7 +1401,6 @@ mod tests {
         verify_chain(&[cert(SELF_SIGNED)], &store_with(&[SELF_SIGNED]), "localhost").unwrap();
     }
 
-    #[test]
     #[test]
     fn client_hello_offers_rsa_suite_and_signature_algorithms() {
         let hello = client_hello(Some("example.com"), &[7u8; 32]);

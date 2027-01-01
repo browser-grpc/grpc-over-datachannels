@@ -17,6 +17,21 @@ import javax.net.ssl.{SSLContext, TrustManagerFactory}
  * Mirrors java/tests/TestHttp2Oracle.java.
  */
 def testHttp2Oracle(): Unit = {
+  sys.env.get("GRPC_DC_HTTP2_RESETS").foreach { text =>
+    val cases = text.split(",")
+    val transport = Http2Transport.dial(cases.head)
+    try {
+      val client = new EchoGrpcDc.EchoClient(new Channel(transport))
+      cases.tail.foreach { want =>
+        try {
+          client.Unary(new EchoRequest("reset", 0, 0))
+          throw new AssertionError("missing HTTP/2 reset")
+        } catch {
+          case e: grpcdc.StatusException => check(e.code == want.toInt, s"reset: $e, want $want")
+        }
+      }
+    } finally transport.close()
+  }
   val rootPath = root()
   val cp = javaClasspath(rootPath)
   if (cp == null) {

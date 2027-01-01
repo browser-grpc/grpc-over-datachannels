@@ -2,7 +2,6 @@
 mod pb;
 mod vault_grpc_dc;
 use async_trait::async_trait;
-use bytes::Bytes;
 use futures_util::TryStreamExt;
 use grpc_dc::Code;
 use grpc_dc::{CallCtx, DcTransport, RequestStream, ResponseStream, Server, Status};
@@ -10,64 +9,7 @@ use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use vault_grpc_dc::{vault_service, Vault};
-
-struct StdioDc {
-    tx: tokio::sync::Mutex<tokio::io::Stdout>,
-    rx: tokio::sync::Mutex<tokio::io::Stdin>,
-}
-
-#[async_trait]
-impl DcTransport for StdioDc {
-    async fn send(&self, msg: Bytes) -> Result<(), Status> {
-        let mut tx = self.tx.lock().await;
-        tx.write_u32(msg.len() as u32)
-            .await
-            .map_err(|e| Status::unavailable(format!("stdio write: {e}")))?;
-        tx.write_all(&msg)
-            .await
-            .map_err(|e| Status::unavailable(format!("stdio write: {e}")))?;
-        tx.flush()
-            .await
-            .map_err(|e| Status::unavailable(format!("stdio write: {e}")))?;
-        Ok(())
-    }
-
-    async fn next(&self) -> Option<Result<Bytes, Status>> {
-        let mut rx = self.rx.lock().await;
-        let len = match rx.read_u32().await {
-            Ok(n) if n <= 16777216 => n as usize,
-            Ok(_) => return None,
-            Err(_) => return None,
-        };
-        let mut buf = vec![0u8; len];
-        match rx.read_exact(&mut buf).await {
-            Ok(_) => Some(Ok(Bytes::from(buf))),
-            Err(e) => Some(Err(Status::unavailable(format!("stdio read: {e}")))),
-        }
-    }
-}
-
-impl grpc_dc::Message for crate::pb::Request {
-    fn encode(&self) -> Vec<u8> {
-        crate::pb::Request::encode(self)
-    }
-
-    fn decode(bytes: &[u8]) -> Result<Self, grpc_dc::Status> {
-        crate::pb::Request::decode(bytes).map_err(grpc_dc::Status::invalid_argument)
-    }
-}
-
-impl grpc_dc::Message for crate::pb::Reply {
-    fn encode(&self) -> Vec<u8> {
-        crate::pb::Reply::encode(self)
-    }
-
-    fn decode(bytes: &[u8]) -> Result<Self, grpc_dc::Status> {
-        crate::pb::Reply::decode(bytes).map_err(grpc_dc::Status::invalid_argument)
-    }
-}
 
 #[derive(Deserialize)]
 struct Claims {
@@ -265,10 +207,7 @@ impl Vault for Service {
 }
 #[tokio::main]
 async fn main() {
-    let transport: Arc<dyn DcTransport> = Arc::new(StdioDc {
-        tx: tokio::sync::Mutex::new(tokio::io::stdout()),
-        rx: tokio::sync::Mutex::new(tokio::io::stdin()),
-    });
+    let transport: Arc<dyn DcTransport> = Arc::new(grpc_dc::stdio_dc());
     let issuer = std::env::var("VAULT_ISSUER").unwrap();
     let service = if std::env::var("VAULT_ONLINE").as_deref() == Ok("1") {
         let check = Arc::new(online(issuer));

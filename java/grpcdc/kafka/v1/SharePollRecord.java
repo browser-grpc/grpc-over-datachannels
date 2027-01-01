@@ -38,8 +38,7 @@ public final class SharePollRecord implements grpcdc.Marshaler, grpcdc.Unmarshal
         if (timestampMs != 0) { pbW.tag(7, 0); pbW.varint(timestampMs); }
         if (deliveryCount != 0) { pbW.tag(8, 0); pbW.varint(deliveryCount); }
         if (nullKey) { pbW.tag(9, 0); pbW.varint((nullKey ? 1 : 0)); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -54,41 +53,40 @@ public final class SharePollRecord implements grpcdc.Marshaler, grpcdc.Unmarshal
         timestampMs = 0L;
         deliveryCount = 0;
         nullKey = false;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     topic = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     partition = (int) pbField.varintValue;
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     offset = pbField.varintValue;
                 }
-                case 4 -> {
+                case (4 << 3) | 2 -> {
                     key = pbField.bytesValue;
                 }
-                case 5 -> {
+                case (5 << 3) | 2 -> {
                     value = pbField.bytesValue;
                 }
-                case 6 -> {
+                case (6 << 3) | 2 -> {
                     Header pbItem = new Header();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     headers.add(pbItem);
                 }
-                case 7 -> {
+                case (7 << 3) | 0 -> {
                     timestampMs = pbField.varintValue;
                 }
-                case 8 -> {
+                case (8 << 3) | 0 -> {
                     deliveryCount = (int) pbField.varintValue;
                 }
-                case 9 -> {
+                case (9 << 3) | 0 -> {
                     nullKey = pbField.varintValue != 0;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

@@ -58,7 +58,12 @@ export async function dialDc(multiaddr) {
 // server (tests inject it; the CLI obtains it via dialDc).
 // ---------------------------------------------------------------------------
 
-export async function startIngressProxy({ dcStackEndpoint, http2Port = 0, host = "127.0.0.1", dc = null, tls = null, trace = false }) {
+// listenHttp2 permits an OS-assigned port without changing the existing
+// library default (http2Port: 0 by itself leaves the listener disabled).
+export async function startIngressProxy({
+  dcStackEndpoint, http2Port = 0, listenHttp2 = Boolean(http2Port),
+  host = "127.0.0.1", dc = null, tls = null, trace = false,
+}) {
   if (trace) {
     // One JSON span line per event on stderr; the bridge's
     // "proxy" spans parent the server spans to this hop.
@@ -72,18 +77,19 @@ export async function startIngressProxy({ dcStackEndpoint, http2Port = 0, host =
   const closers = [];
   let http2 = null;
 
-  if (http2Port) {
+  if (listenHttp2) {
     const channel = dcStackEndpoint.openChannel({ label: "grpc" });
     http2 = await serveHttp2ToDc({ port: http2Port, endpoint: new Endpoint(channel), host, tls });
     closers.push(() => new Promise((done) => http2.close(done)));
   }
 
+  const port = http2?.address().port ?? http2Port;
   console.log(
-    `grpc-dc-proxy: ingress http2=${http2Port}${tls ? " (tls)" : ""} -> grpc-dc server`,
+    `grpc-dc-proxy: ingress http2=${port}${tls ? " (tls)" : ""} -> grpc-dc server`,
   );
   return {
     http2,
-    http2Port: http2?.address?.().port ?? http2Port,
+    http2Port: port,
     dc,
     close: async () => {
       for (const close of closers) await close();
@@ -104,11 +110,16 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     const tls = tlsCert
       ? { cert: readFileSync(tlsCert), key: readFileSync(value("--tls-key")) }
       : null;
+    const port = Number(value("--http2", "0"));
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      throw new Error("--http2 requires a port from 0 to 65535");
+    }
     const dc = await dialDc(dcDial);
     await startIngressProxy({
       dcStackEndpoint: dc.endpoint,
       dc,
-      http2Port: Number(value("--http2", "0")),
+      http2Port: port,
+      listenHttp2: args.includes("--http2"),
       host: value("--host", "0.0.0.0"),
       tls,
       trace: args.includes("--trace"),

@@ -32,7 +32,7 @@
 // TURN is unavailable on muxed peers.
 // Node-only (dgram); browsers manage their own sockets.
 
-import dgram from "node:dgram";
+import { bindBufferedSocket } from "./udp.js";
 import { EventEmitter } from "node:events";
 import { Peer } from "./peer.js";
 import { Reader } from "./dtls_shared.js";
@@ -125,26 +125,13 @@ export class PeerMux {
 
   constructor(socket) {
     this.#socket = socket;
-    socket.on("error", () => {}); // async errors must not crash the process
+    if (!socket.listenerCount("error")) socket.on("error", () => {});
     socket.on("message", (msg, rinfo) => this.#route(msg, rinfo));
   }
 
   // Bind the shared socket (udp4 unless family says udp6).
   static async bind({ address = "0.0.0.0", port = 0, family = "udp4" } = {}) {
-    const socket = dgram.createSocket(family);
-    await new Promise((resolve, reject) => {
-      socket.once("error", reject);
-      socket.bind(port, address, resolve);
-    });
-    // Large SCTP bursts overflow default kernel buffers;
-    // drops then cost an RTO round. Best-effort hint.
-    try {
-      socket.setRecvBufferSize(4 * 1024 * 1024);
-      socket.setSendBufferSize(4 * 1024 * 1024);
-    } catch {
-      /* buffer sizes are a hint, not a requirement */
-    }
-    return new PeerMux(socket);
+    return new PeerMux(await bindBufferedSocket(family, port, address));
   }
 
   // The bound address every created peer advertises (by port).

@@ -8,6 +8,8 @@ import { Server } from "../../js/index.js";
 import { handlers } from "../../js/examples/echo_interop.js";
 import { connectFrameChannel, serveGeneratedService } from "../../js/src/connectmux.js";
 import { createEchoService } from "../../js/examples/echo_grpc_dc.js";
+import { echoSourcePaths } from "../../browser-test/worker-mailbox.mjs";
+const workerAssets = new Set(echoSourcePaths());
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const PORT = Number(process.env.PORT || 8080);
@@ -18,8 +20,7 @@ function asset(rel) {
   if (/^browser-test\/node_modules\/(pyodide|@ruby\/3[.]4-wasm-wasi\/dist|@php-wasm\/web-8-4\/asyncify)\//.test(rel) ||
       /^browser-test\/(?!node_modules\/)[\w./+-]+[.](html|m?js|wasm|json)$/.test(rel) ||
       /^js\/(index|wire_gen|src\/[\w-]+|examples\/echo_(pb|grpc_dc|interop))[.]js$/.test(rel) ||
-      /^(python|ruby|php)\/(grpcdc(\/[\w-]+)?|examples\/(echo_[\w-]+|stdio))[.](py|rb|php)$/.test(rel) ||
-      /^wasm\/(python|ruby|php)\/echo[.](py|rb|php)$/.test(rel)) return join(ROOT, rel);
+      workerAssets.has(rel)) return join(ROOT, rel);
   throw Error("unknown asset");
 }
 const http = createServer(async (req, res) => {

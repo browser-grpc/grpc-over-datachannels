@@ -25,13 +25,28 @@ export async function stunEndpoints() {
 function lan(ip) {
   return isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
 }
-export async function gatewayInfo(ip) {
+export async function gatewayInfo(ip,invoke=run) {
   if(ip && !lan(ip)) throw Error("Expected a private IPv4 gateway");
-  const args=ip?["route","get",ip]:["route","show","default"];
-  const {stdout}=await run("ip",args,{timeout:2000});
-  const gateway=ip||stdout.match(/default via ([\d.]+)/)?.[1];
-  const local=stdout.match(/\bsrc ([\d.]+)/)?.[1];
-  if(!lan(gateway)||!lan(local)||ip && stdout.includes(" via ")) throw Error("No local IPv4 gateway");
+  async function route(...args) {
+    const {stdout}=await invoke("ip",["route",...args],{timeout:2000});
+    // A second default route can have a different source and interface.
+    return stdout.trim().split("\n",1)[0];
+  }
+  const primary=ip?"":await route("show","default");
+  const gateway=ip||primary.match(/^default via (\S+)/)?.[1];
+  if(!lan(gateway)) throw Error("No local IPv4 gateway");
+  const source=line=>line.match(/\bsrc (\S+)/)?.[1];
+  const device=line=>line.match(/\bdev (\S+)/)?.[1];
+  let local=source(primary);
+  // Static routes often omit src. Ask the kernel which address it would
+  // use to reach this gateway, without sending a packet to the router.
+  if(!local) {
+    const direct=await route("get",gateway);
+    if(/\bvia\b/.test(direct) || !device(direct) || (!ip && device(direct)!==device(primary)))
+      throw Error("No local IPv4 gateway");
+    local=source(direct);
+  }
+  if(!lan(local)) throw Error("No local IPv4 gateway");
   return {gateway,local};
 }
 async function upnpc(args) {

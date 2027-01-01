@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'codec.dart';
 import 'transport.dart';
 
 /// Transport over the Rust WebRTC-Direct sidecar: the sidecar
@@ -12,47 +13,61 @@ import 'transport.dart';
 /// (one prefix per DataChannel message). dart:io only.
 class SidecarTransport implements Transport {
   final Socket _socket;
-  final StreamController<Uint8List> _inbox = StreamController<Uint8List>();
-  final BytesBuilder _buf = BytesBuilder();
   bool _closed = false;
 
-  SidecarTransport(this._socket) {
-    _socket.listen(
-      (chunk) {
-        _buf.add(chunk);
-        _drain();
-      },
-      onDone: () {
-        if (!_inbox.isClosed) _inbox.close();
-      },
-      onError: (Object e) {
-        if (!_inbox.isClosed) _inbox.addError(e);
-      },
-    );
-  }
+  SidecarTransport(this._socket);
 
   static Future<SidecarTransport> connect(String host, int port) async =>
       SidecarTransport(await Socket.connect(host, port));
 
-  void _drain() {
-    while (true) {
-      final bytes = _buf.toBytes();
-      if (bytes.length < 4) return;
-      final length = ByteData.sublistView(bytes, 0, 4).getUint32(0, Endian.big);
-      if (bytes.length < 4 + length) return;
-      final payload = Uint8List.sublistView(bytes, 4, 4 + length);
-      _buf.clear();
-      _buf.add(Uint8List.sublistView(bytes, 4 + length));
-      _inbox.add(Uint8List.fromList(payload));
+  // Pause the socket with the subscriber. Preserve partial reads without
+  // copying the entire pending message on each TCP chunk.
+  Stream<Uint8List> _readFrames() async* {
+    final prefix = Uint8List(4);
+    Uint8List? payload;
+    var used = 0;
+    try {
+      await for (final chunk in _socket) {
+        var pos = 0;
+        while (!_closed && pos < chunk.length) {
+          final dst = payload ?? prefix;
+          final remaining = dst.length - used;
+          final count = remaining < chunk.length - pos ? remaining : chunk.length - pos;
+          dst.setRange(used, used + count, chunk, pos);
+          used += count;
+          pos += count;
+          if (used < dst.length) continue;
+          used = 0;
+          if (payload == null) {
+            final n = ByteData.sublistView(prefix).getUint32(0, Endian.big);
+            if (n > Codec.maxDataPayload + Codec.headerLen) {
+              throw StateError('IPC frame too large');
+            }
+            payload = Uint8List(n);
+            if (n > 0) continue;
+          }
+          yield payload;
+          payload = null;
+        }
+      }
+      if (!_closed && (used > 0 || payload != null)) {
+        throw StateError('truncated IPC frame');
+      }
+    } finally {
+      if (!_closed) {
+        _closed = true;
+        _socket.destroy();
+      }
     }
   }
 
   @override
-  Stream<Uint8List> get onMessage => _inbox.stream;
+  late final Stream<Uint8List> onMessage = _readFrames();
 
   @override
   void send(Uint8List data) {
     if (_closed) throw StateError('transport closed');
+    if (data.length > Codec.maxDataPayload + Codec.headerLen) throw StateError('IPC frame too large');
     final header = ByteData(4)..setUint32(0, data.length, Endian.big);
     _socket.add(header.buffer.asUint8List());
     _socket.add(data);
@@ -60,8 +75,12 @@ class SidecarTransport implements Transport {
 
   @override
   Future<void> close() async {
+    if (_closed) return;
     _closed = true;
-    await _socket.close();
-    if (!_inbox.isClosed) await _inbox.close();
+    try {
+      await _socket.close();
+    } finally {
+      _socket.destroy();
+    }
   }
 }

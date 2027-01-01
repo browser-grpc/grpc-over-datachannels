@@ -32,164 +32,214 @@ fn model_for(descriptor_set: &[u8]) -> Result<Arc<FileModel>, String> {
     Ok(model)
 }
 
-fn bytes_from_raw(ptr: *const u8, len: usize) -> Result<&'static [u8], String> {
+unsafe fn bytes_from_raw<'a>((ptr, len): (*const u8, usize)) -> Result<&'a [u8], String> {
     if len == 0 {
         return Ok(&[]);
     }
-    if ptr.is_null() {
-        return Err("null input pointer".to_string());
+    if ptr.is_null() || len > isize::MAX as usize {
+        return Err("invalid input buffer".to_string());
     }
-    // SAFETY: callers pass a valid buffer of len bytes.
+    // SAFETY: the entry point requires this buffer to remain valid throughout the call.
     Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
 }
 
-fn set_error(err_out: *mut *mut std::os::raw::c_char, message: String) {
-    if !err_out.is_null() {
-        if let Ok(c) = CString::new(message) {
-            unsafe { *err_out = c.into_raw() };
-        }
+/// Legacy struct-v1 message entry point shared by C and Go js/wasm.
+pub fn convert(descriptor_set: &[u8], type_bytes: &[u8], input: &[u8], encode: bool) -> Result<Vec<u8>, String> {
+    let type_name = std::str::from_utf8(type_bytes).map_err(|e| e.to_string())?;
+    let full_name = if type_name.starts_with('.') {
+        type_name.to_string()
+    } else {
+        format!(".{type_name}")
+    };
+    let file = model_for(descriptor_set)?;
+    let model = file.message(&full_name).map_err(|e| e.to_string())?;
+    if encode {
+        let msg = crate::dynamic::decode_generic(&model, input, &file).map_err(|e| e.to_string())?;
+        crate::structdc::encode_struct(&model, &msg, &file).map_err(|e| e.to_string())
+    } else {
+        let msg = crate::structdc::decode_struct(&model, input, &file).map_err(|e| e.to_string())?;
+        crate::dynamic::encode_generic(&model, &msg, &file).map_err(|e| e.to_string())
     }
 }
 
-fn transcode_inner(
-    descriptor_set: *const u8,
-    descriptor_len: usize,
-    type_name: *const u8,
-    type_len: usize,
-    input: *const u8,
-    input_len: usize,
+unsafe fn transcode(
+    descriptor: (*const u8, usize),
+    name: (*const u8, usize),
+    data: (*const u8, usize),
     out: *mut *mut u8,
     out_len: *mut usize,
     err_out: *mut *mut std::os::raw::c_char,
     encode: bool,
 ) -> i32 {
-    let result = (|| -> Result<Vec<u8>, String> {
+    // SAFETY: the entry points require distinct writable output slots.
+    unsafe {
+        if !out.is_null() { *out = std::ptr::null_mut(); }
+        if !out_len.is_null() { *out_len = 0; }
+        if !err_out.is_null() { *err_out = std::ptr::null_mut(); }
+    }
+    let result = std::panic::catch_unwind(|| {
         if out.is_null() || out_len.is_null() {
             return Err("null output pointer".to_string());
         }
-        let descriptor_set = bytes_from_raw(descriptor_set, descriptor_len)?;
-        let type_bytes = bytes_from_raw(type_name, type_len)?;
-        let input = bytes_from_raw(input, input_len)?;
-        let type_name = std::str::from_utf8(type_bytes).map_err(|e| e.to_string())?;
-        let full_name = if type_name.starts_with('.') {
-            type_name.to_string()
-        } else {
-            format!(".{type_name}")
-        };
-        let file = model_for(descriptor_set)?;
-        let model = file.message(&full_name).map_err(|e| e.to_string())?;
-        if encode {
-            let msg = crate::dynamic::decode_generic(&model, input, &file).map_err(|e| e.to_string())?;
-            crate::structdc::encode_struct(&model, &msg, &file).map_err(|e| e.to_string())
-        } else {
-            let msg = crate::structdc::decode_struct(&model, input, &file).map_err(|e| e.to_string())?;
-            crate::dynamic::encode_generic(&model, &msg, &file).map_err(|e| e.to_string())
+        // SAFETY: all three borrowed slices stay within this ABI call.
+        unsafe {
+            convert(bytes_from_raw(descriptor)?, bytes_from_raw(name)?, bytes_from_raw(data)?, encode)
         }
-    })();
+    }).unwrap_or_else(|_| Err("panic in struct codec".to_string()));
     match result {
-        Ok(mut bytes) => {
-            bytes.shrink_to_fit();
-            let ptr = bytes.as_mut_ptr();
-            let len = bytes.len();
-            std::mem::forget(bytes);
+        Ok(bytes) => {
+            // A boxed slice can be released using just its pointer and length.
+            let bytes = bytes.into_boxed_slice();
             unsafe {
-                *out = ptr;
-                *out_len = len;
+                *out_len = bytes.len();
+                *out = Box::into_raw(bytes) as *mut u8;
             }
             0
         }
-        Err(e) => {
-            set_error(err_out, e);
+        Err(message) => {
+            if !err_out.is_null() {
+                if let Ok(c) = CString::new(message) {
+                    unsafe { *err_out = c.into_raw() };
+                }
+            }
             -1
         }
     }
 }
 
-fn transcode(
-    descriptor_set: *const u8,
-    descriptor_len: usize,
-    type_name: *const u8,
-    type_len: usize,
-    input: *const u8,
-    input_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-    err_out: *mut *mut std::os::raw::c_char,
-    encode: bool,
-) -> i32 {
-    // A panic crossing the C ABI would abort the host process;
-    // convert it into an ordinary -1 error instead.
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        transcode_inner(
-            descriptor_set,
-            descriptor_len,
-            type_name,
-            type_len,
-            input,
-            input_len,
-            out,
-            out_len,
-            err_out,
-            encode,
-        )
-    })) {
-        Ok(rc) => rc,
-        Err(_) => {
-            set_error(err_out, "panic in struct codec".to_string());
-            -1
+macro_rules! codec_entry {
+    ($name:ident, $encode:literal, $description:literal) => {
+        #[doc = $description]
+        /// Returns zero on success and -1 on error.
+        ///
+        /// # Safety
+        /// Nonempty inputs must be readable for their given lengths during the call.
+        /// Output slots must be valid, aligned, writable and disjoint from one
+        /// another and the inputs. The error slot may be null. Release each
+        /// returned buffer with [grpcdc_struct_free] and each error string with
+        /// [grpcdc_struct_error_free].
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            descriptor_set: *const u8,
+            descriptor_len: usize,
+            type_name: *const u8,
+            type_len: usize,
+            input: *const u8,
+            input_len: usize,
+            out: *mut *mut u8,
+            out_len: *mut usize,
+            err_out: *mut *mut std::os::raw::c_char,
+        ) -> i32 {
+            unsafe {
+                transcode((descriptor_set, descriptor_len), (type_name, type_len),
+                    (input, input_len), out, out_len, err_out, $encode)
+            }
         }
-    }
+    };
 }
 
-/// Transcode protobuf bytes to struct-layout bytes.
-/// Returns 0 on success, -1 on error (see grpcdc_struct_error_free).
-#[no_mangle]
-pub extern "C" fn grpcdc_struct_encode(
-    descriptor_set: *const u8,
-    descriptor_len: usize,
-    type_name: *const u8,
-    type_len: usize,
-    input: *const u8,
-    input_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-    err_out: *mut *mut std::os::raw::c_char,
-) -> i32 {
-    transcode(descriptor_set, descriptor_len, type_name, type_len, input, input_len, out, out_len, err_out, true)
-}
+codec_entry!(grpcdc_struct_encode, true, "Transcode protobuf bytes to struct-layout bytes.");
+codec_entry!(grpcdc_struct_decode, false, "Transcode struct-layout bytes back to protobuf bytes.");
 
-/// Transcode struct-layout bytes back to protobuf bytes.
+/// Release the result of a successful conversion.
+///
+/// # Safety
+/// Pass null or an unreleased buffer and its original byte length from this codec.
 #[no_mangle]
-pub extern "C" fn grpcdc_struct_decode(
-    descriptor_set: *const u8,
-    descriptor_len: usize,
-    type_name: *const u8,
-    type_len: usize,
-    input: *const u8,
-    input_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-    err_out: *mut *mut std::os::raw::c_char,
-) -> i32 {
-    transcode(descriptor_set, descriptor_len, type_name, type_len, input, input_len, out, out_len, err_out, false)
-}
-
-/// Free a buffer returned by grpcdc_struct_encode/decode.
-#[no_mangle]
-pub extern "C" fn grpcdc_struct_free(ptr: *mut u8, len: usize) {
+pub unsafe extern "C" fn grpcdc_struct_free(ptr: *mut u8, len: usize) {
     if !ptr.is_null() {
-        unsafe {
-            let _ = Vec::from_raw_parts(ptr, len, len);
-        }
+        unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len))) };
     }
 }
 
-/// Free an error string returned via err_out.
+/// Release an error string.
+///
+/// # Safety
+/// Pass null or an unmodified, unreleased error pointer from this codec.
 #[no_mangle]
-pub extern "C" fn grpcdc_struct_error_free(ptr: *mut std::os::raw::c_char) {
+pub unsafe extern "C" fn grpcdc_struct_error_free(ptr: *mut std::os::raw::c_char) {
     if !ptr.is_null() {
-        unsafe {
-            let _ = CString::from_raw(ptr);
-        }
+        unsafe { drop(CString::from_raw(ptr)) };
     }
+}
+
+// Stateful strict ABI. See rust/include/grpcdc_dcs1.h.
+use crate::{dcs1::{Dcs1Adapter, Dcs1Schema}, Status};
+
+pub struct Dcs1Handle {
+    schema: Dcs1Schema,
+    frames: Mutex<Dcs1Adapter>,
+}
+
+fn new_handle(schema: Dcs1Schema) -> *mut Dcs1Handle {
+    let frames = Mutex::new(Dcs1Adapter::new(schema.clone()));
+    Box::into_raw(Box::new(Dcs1Handle { schema, frames }))
+}
+
+/// Compile a descriptor or return null if invalid.
+/// # Safety
+/// Input must remain readable for the supplied length during this call.
+#[no_mangle]
+pub unsafe extern "C" fn grpcdc_dcs1_new(ptr: *const u8, len: usize) -> *mut Dcs1Handle {
+    std::panic::catch_unwind(|| {
+        let bytes = unsafe { bytes_from_raw((ptr, len)) }.ok()?;
+        Some(new_handle(Dcs1Schema::from_binding(bytes).ok()?))
+    }).ok().flatten().unwrap_or(std::ptr::null_mut())
+}
+
+/// Allocate a new adapter sharing the immutable schema.
+/// # Safety
+/// The handle must be null or live for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn grpcdc_dcs1_clone(ptr: *const Dcs1Handle) -> *mut Dcs1Handle {
+    unsafe { ptr.as_ref() }.map(|h| new_handle(h.schema.clone())).unwrap_or(std::ptr::null_mut())
+}
+
+/// # Safety
+/// Pass a live handle exactly once, after all users have finished, or null.
+#[no_mangle]
+pub unsafe extern "C" fn grpcdc_dcs1_free(ptr: *mut Dcs1Handle) {
+    if !ptr.is_null() {
+        unsafe { drop(Box::from_raw(ptr)) };
+    }
+}
+
+/// Apply one DCS1 operation. The return value is the gRPC status code.
+/// # Safety
+/// The handle and borrowed inputs must remain valid throughout this call.
+/// Both output slots must be distinct, writable, and separate from inputs.
+#[no_mangle]
+pub unsafe extern "C" fn grpcdc_dcs1_apply(
+    ptr: *const Dcs1Handle, operation: u8,
+    path: *const u8, path_len: usize, input: *const u8, input_len: usize,
+    out: *mut *mut u8, out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() { return crate::Code::InvalidArgument as i32; }
+    let result = std::panic::catch_unwind(|| -> Result<Vec<u8>, Status> {
+        let handle = unsafe { ptr.as_ref() }.ok_or_else(|| Status::invalid_argument("null DCS1 handle"))?;
+        let raw_path = unsafe { bytes_from_raw((path, path_len)) }.map_err(Status::invalid_argument)?;
+        let path = std::str::from_utf8(raw_path).map_err(|_| Status::invalid_argument("invalid DCS1 path"))?;
+        let data = unsafe { bytes_from_raw((input, input_len)) }.map_err(Status::invalid_argument)?;
+        Ok(match operation {
+            0 => handle.schema.schema_id(path)?.as_bytes().to_vec(),
+            1 => handle.schema.to_struct(path, true, data)?,
+            2 => handle.schema.to_struct(path, false, data)?,
+            3 => handle.schema.to_protobuf(path, true, data)?,
+            4 => handle.schema.to_protobuf(path, false, data)?,
+            5 => handle.frames.lock().map_err(|_| Status::internal("DCS1 adapter unavailable"))?.encode(data)?.unwrap_or_default().to_vec(),
+            6 => handle.frames.lock().map_err(|_| Status::internal("DCS1 adapter unavailable"))?.decode(data)?.unwrap_or_default().to_vec(),
+            7 => vec![crate::dcs1::kind_code(handle.schema.kind(path)?)],
+            _ => return Err(Status::invalid_argument("unknown DCS1 operation")),
+        })
+    }).unwrap_or_else(|_| Err(Status::internal("DCS1 operation failed")));
+    let (code, bytes) = match result {
+        Ok(b) => (0, b),
+        Err(e) => (e.code as i32, e.message.into_bytes()),
+    };
+    let bytes = bytes.into_boxed_slice();
+    unsafe {
+        *out_len = bytes.len();
+        *out = Box::into_raw(bytes) as *mut u8;
+    }
+    code
 }

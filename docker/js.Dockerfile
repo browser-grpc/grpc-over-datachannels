@@ -7,23 +7,34 @@
 #   docker run --rm grpc-dc-js
 FROM node:24-bookworm-slim
 WORKDIR /src
-RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs git curl ca-certificates build-essential && rm -rf /var/lib/apt/lists/*
-COPY js ./js
-COPY webrtc/js ./webrtc/js
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler git curl ca-certificates build-essential && rm -rf /var/lib/apt/lists/*
+ENV PATH=/root/.cargo/bin:$PATH
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable && rustup target add wasm32-unknown-unknown && cargo install wasm-bindgen-cli --locked --version 0.2.100
+COPY scripts/build-wasm-core.sh ./scripts/
 COPY webrtc/rust ./webrtc/rust
+COPY rust ./rust
+COPY crates/dc-connect ./crates/dc-connect
+COPY crates/wasm-support ./crates/wasm-support
+COPY crates/dc-sctp-wasm ./crates/dc-sctp-wasm
+COPY crates/dc-dtls-wasm ./crates/dc-dtls-wasm
+COPY crates/dc-ice-wasm ./crates/dc-ice-wasm
+COPY crates/dc-bridge-wasm ./crates/dc-bridge-wasm
+COPY crates/dc-connect-wasm ./crates/dc-connect-wasm
+RUN set -e; for c in sctp dtls ice bridge connect; do bash scripts/build-wasm-core.sh $c; done
+COPY crates/kafka-native ./crates/kafka-native
+COPY crates/kafka-service ./crates/kafka-service
+RUN cd rust && cargo build --locked --example echo_client_stdio --example echo_server_stdio
+COPY js ./js
+RUN cd js && npm ci --ignore-scripts --no-audit --no-fund
+COPY webrtc/js ./webrtc/js
 COPY fixtures ./fixtures
 COPY bin ./bin
 COPY webapp/testdata ./webapp/testdata
 COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
+COPY proxy ./proxy
+COPY browser-test/*.mjs browser-test/*.json browser-test/*.html ./browser-test/
 COPY examples/tracing ./examples/tracing
-COPY crates/dc-sctp-wasm ./crates/dc-sctp-wasm
-COPY crates/dc-dtls-wasm ./crates/dc-dtls-wasm
-COPY crates/dc-ice-wasm ./crates/dc-ice-wasm
-COPY crates/dc-bridge-wasm ./crates/dc-bridge-wasm
-COPY rust ./rust
-COPY crates/dc-connect ./crates/dc-connect
-RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable && export PATH="$HOME/.cargo/bin:$PATH" && rustup target add wasm32-unknown-unknown && cargo install wasm-bindgen-cli --version 0.2.100
-RUN export PATH="$HOME/.cargo/bin:$PATH" && for c in sctp dtls ice; do (cd crates/dc-$c-wasm && cargo build --release --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir ../../browser-test/dc_${c}_gen target/wasm32-unknown-unknown/release/dc_${c}_wasm.wasm); done && (cd crates/dc-bridge-wasm && cargo build --release --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir ../../browser-test/dc_bridge_gen target/wasm32-unknown-unknown/release/dc_bridge_wasm.wasm)
-CMD ["sh", "-c", "cd js && node --test $(ls test/*.test.js | grep -v -e dynamic.test -e oracle.test -e interop.test -e plugin_parity.test -e connectdc.test -e connectmux.test -e connectbridge.test -e connectwasm.test -e connectserver.test)"]
+COPY examples/scatter/echo.mjs ./examples/scatter/echo.mjs
+CMD ["sh", "-c", "cd js && GRPC_DC_TRACE_RELAY=1 npm test"]

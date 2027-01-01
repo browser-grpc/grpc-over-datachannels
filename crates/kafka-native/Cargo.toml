@@ -13,7 +13,7 @@ crate-type = ["lib"]
 [features]
 default = ["kafka-tls"]
 # TLS to the broker (rustls), mirroring the proxy's kafka-tls.
-kafka-tls = ["dep:tokio-rustls", "dep:rustls", "dep:rustls-pemfile"]
+kafka-tls = ["grpc-dc/kafka-tls", "dep:tokio-rustls", "dep:rustls", "dep:rustls-pemfile"]
 
 [dependencies]
 grpc-dc = { path = "../../rust" }

@@ -86,7 +86,8 @@ local function unaryResponse(req)
   return resp
 end
 
-local function sleepUs(us)
+local function sleepUs(ctx, us)
+  if ctx.sleepMs then return ctx:sleepMs(math.ceil(us / 1000)) end
   -- Busy-wait: the generated Lua runtime has no blocking sleep
   -- primitive in the stdlib profile. os.clock() is CPU time,
   -- which advances 1:1 while spinning.
@@ -95,12 +96,12 @@ local function sleepUs(us)
   end
 end
 
-local function sendResponses(req, send)
+local function sendResponses(ctx, req, send)
   maybeFail(req.responseStatus)
   local first = true
   for _, param in ipairs(req.responseParameters) do
     if not first and param.intervalUs > 0 then
-      sleepUs(param.intervalUs)
+      sleepUs(ctx, param.intervalUs)
     end
     first = false
     send(StreamingOutputCallResponse.new(
@@ -146,7 +147,7 @@ end
 
 function InteropServiceImpl:streamingOutputCall(ctx, req, stream)
   echoMetadata(ctx)
-  sendResponses(req, function(resp) stream:send(resp) end)
+  sendResponses(ctx, req, function(resp) stream:send(resp) end)
 end
 
 function InteropServiceImpl:streamingInputCall(ctx, stream)
@@ -176,7 +177,7 @@ function InteropServiceImpl:fullDuplexCall(ctx, stream)
         report.cpuUtilization, report.memoryUtilization, 0,
         {}, report.utilization)
     end
-    sendResponses(req, function(resp) stream:send(resp) end)
+    sendResponses(ctx, req, function(resp) stream:send(resp) end)
   end
 end
 
@@ -189,7 +190,7 @@ function InteropServiceImpl:halfDuplexCall(ctx, stream)
     collected[#collected + 1] = req
   end
   for _, req in ipairs(collected) do
-    sendResponses(req, function(resp) stream:send(resp) end)
+    sendResponses(ctx, req, function(resp) stream:send(resp) end)
   end
 end
 
@@ -197,21 +198,15 @@ function InteropServiceImpl:unimplementedCall(ctx, req)
   error(Status.new(wire.CODE_UNIMPLEMENTED, "not implemented"), 0)
 end
 
--- OpenRcaService (ORCA out-of-band): stream the current OOB
--- report on an interval until the client goes away. The stdio
--- main wires InteropServiceImpl.pumpFn to the endpoint pump so
--- concurrent streams keep moving while this loop runs (the
--- generated endpoint supports reentrant dispatch).
+-- The cooperative host wakes on its report timer or peer cancellation,
+-- independently of other streams on this connection.
 function InteropServiceImpl:streamCoreMetrics(ctx, req, stream)
+  if not ctx.sleepMs then
+    error(Status.new(wire.CODE_UNIMPLEMENTED, "OOB metrics require a timed session"), 0)
+  end
   while true do
     stream:send(oobReport or OrcaLoadReport.new())
-    -- Pump in 10ms slices: a single 200ms busy-wait starves
-    -- concurrent streams long enough to miss client deadlines
-    -- on a loaded host.
-    for _ = 1, 20 do
-      sleepUs(10 * 1000)
-      if self.pumpFn ~= nil then self.pumpFn() end
-    end
+    ctx:sleepMs(200)
   end
 end
 

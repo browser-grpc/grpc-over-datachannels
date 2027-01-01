@@ -5,6 +5,21 @@ import (
 	"time"
 )
 
+func TestMonitorLine(t *testing.T) {
+	stats := LinkStats{
+		Sctp:  &AssociationStats{Retransmits: 3},
+		Tcp:   &TcpStats{TcpRetransmits: 4},
+		Http2: &H2Stats{FramesSent: 10, FramesReceived: 9, StreamsOpened: 2},
+	}
+	if line := stats.MonitorLine(); line != "link 1 0,0,0,0,3,0,0 0,0,0,0,4,0,0,0,0,0,0,0,0 10,9,2" {
+		t.Fatal(line)
+	}
+	stats.Sctp, stats.Tcp, stats.Http2.FramesSent = nil, nil, -1
+	if line := stats.MonitorLine(); line != "link 1 - - -" {
+		t.Fatal(line)
+	}
+}
+
 // LinkStats live (Go): DcEndpoint.LinkStats fills the SCTP
 // leg on a live peer connection (TCP/HTTP2 legs stay nil on
 // a plain DataChannel).
@@ -87,5 +102,22 @@ func TestLinkStatsFillsSctpLegLive(t *testing.T) {
 	}
 	if stats.Tcp != nil || stats.Http2 != nil {
 		t.Fatalf("plain channel must have nil tcp/http2 legs: %+v", stats)
+	}
+}
+
+func TestCounterABIAndIntervals(t *testing.T) {
+	got := associationStats([7]uint64{1, 2, 3, 4, 5, 6, 7})
+	want := AssociationStats{PacketsSent: 1, PacketsReceived: 2, ChunksSent: 3, ChunksReceived: 4, Retransmits: 5, FastRetransmits: 6, DupChunks: 7}
+	if got != want {
+		t.Fatalf("seven-word C ABI changed: %+v", got)
+	}
+	before := LinkStats{Sctp: &got, Tcp: &TcpStats{RttSamples: 3, HandshakeRttMs: 11}}
+	now := LinkStats{Sctp: &AssociationStats{PacketsSent: 4}, Tcp: &TcpStats{RttSamples: 4, HandshakeRttMs: 5}, Http2: &H2Stats{}}
+	delta := now.Since(before)
+	if delta.Http2 != nil || *delta.Sctp != (AssociationStats{PacketsSent: 3}) || *delta.Tcp != (TcpStats{RttSamples: 1, HandshakeRttMs: 5}) {
+		t.Fatalf("bad delta: sctp=%+v tcp=%+v http2=%+v", delta.Sctp, delta.Tcp, delta.Http2)
+	}
+	if same := now.Since(now); same.Tcp.HandshakeRttMs != 0 {
+		t.Fatal("repeated a stale handshake measurement")
 	}
 }

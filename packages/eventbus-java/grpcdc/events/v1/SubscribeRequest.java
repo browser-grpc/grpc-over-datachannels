@@ -14,25 +14,23 @@ public final class SubscribeRequest implements grpcdc.Marshaler, grpcdc.Unmarsha
     public byte[] marshalDc() {
         EventsPb.Writer pbW = new EventsPb.Writer();
         if (filter != null) for (TagValue pbX : filter) pbW.bytesField(1, pbX.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         filter = new java.util.ArrayList<>();
-        EventsPb.Reader pbR = new EventsPb.Reader(data);
-        EventsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = EventsPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     TagValue pbItem = new TagValue();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     filter.add(pbItem);
                 }
-                default -> { unknownFields = EventsPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

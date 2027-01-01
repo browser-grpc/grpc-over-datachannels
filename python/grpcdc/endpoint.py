@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Endpoint: multiplexes grpc-dc streams over one Transport."""
 
-import queue
+from collections import OrderedDict, deque
 import threading
-import time as _time
+from time import monotonic as _monotonic
 
 from .codec import (
     StatusError,
@@ -16,10 +16,6 @@ from .codec import (
     status_frame,
     to_status,
 )
-
-
-def _monotonic():
-    return _time.monotonic()
 from .wire_gen import (
     CODE_CANCELLED,
     CODE_INTERNAL,
@@ -36,7 +32,9 @@ EVENT_HALF_CLOSE = "half-close"
 EVENT_TRAILERS = "trailers"
 EVENT_RST = "rst"
 
-_CLOSED = object()
+_MAX_QUEUE_BYTES = 4 * 16 * 1024 * 1024
+_MAX_QUEUE_FRAMES = 4096
+_MAX_ACTIVE_STREAMS = 4096
 TIMEOUT = object()
 
 
@@ -62,46 +60,109 @@ class StreamEvent:
         self.status = status
 
 
+class _ReceiveBudget:
+    """Counts queued messages across all calls, including completed calls."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.frames = 0
+        self.bytes = 0
+
+
+def _exhausted():
+    return StatusError(CODE_RESOURCE_EXHAUSTED, "endpoint receive capacity exceeded")
+
+
 class StreamInput:
-    """Receiving queue of one stream; closed after a terminal event."""
+    """FIFO with a shared byte and frame budget and a reserved terminal slot."""
 
-    def __init__(self, pump=None):
+    def __init__(self, pump=None, *, budget=None, header_bytes=0):
         self._pump = pump
-        self.events = queue.Queue()
+        self._budget = budget or _ReceiveBudget()
+        self._ready = threading.Condition(self._budget.lock)
+        self._events = deque()
+        self._bytes = 0
+        self._closed = False
+        self._reset = None
+        # Request metadata is held for the handler's lifetime. It never
+        # passes through get(), so charge it until the input is discarded.
+        if header_bytes:
+            with self._ready:
+                if header_bytes > _MAX_QUEUE_BYTES - self._budget.bytes:
+                    raise _exhausted()
+                self._budget.bytes += header_bytes
+                self._bytes = header_bytes
 
-    def put(self, event):
-        self.events.put(event)
+    def put(self, event, size=None):
+        if size is None:
+            size = len(event.payload) if event.payload is not None else 0
+        with self._ready:
+            if self._closed:
+                return True  # Late frame after cancellation.
+            budget = self._budget
+            if budget.frames >= _MAX_QUEUE_FRAMES or size > _MAX_QUEUE_BYTES - budget.bytes:
+                return False
+            self._events.append((event, size))
+            budget.frames += 1
+            budget.bytes += size
+            self._bytes += size
+            self._ready.notify()
+            return True
 
-    def close(self):
-        self.events.put(_CLOSED)
+    def _discard(self):
+        self._budget.frames -= len(self._events)
+        self._budget.bytes -= self._bytes
+        self._bytes = 0
+        self._events.clear()
+
+    def __del__(self):
+        # Completed calls leave the endpoint map before the reader drains
+        # them. Return any remaining capacity if the reader is dropped.
+        with self._ready:
+            self._discard()
+
+    def close(self, *, discard=False, reset=None):
+        with self._ready:
+            if discard or reset is not None:
+                self._discard()
+            if reset is not None and not self._closed:
+                self._reset = StreamEvent(EVENT_RST, status=reset)
+            self._closed = True
+            self._ready.notify_all()
 
     def get(self, timeout=None):
-        """Next event, or None once the stream is closed.
-
-        With a timeout (seconds), returns the TIMEOUT sentinel
-        instead of an event when the wait expires.
-        """
-        if self._pump is not None:
-            deadline = None if timeout is None else _monotonic() + timeout
-            while self.events.empty():
+        """Return one event, None after close, or TIMEOUT when the wait expires."""
+        deadline = None if timeout is None else _monotonic() + timeout
+        while True:
+            with self._ready:
+                if self._events:
+                    event, size = self._events.popleft()
+                    self._budget.frames -= 1
+                    self._budget.bytes -= size
+                    self._bytes -= size
+                    return event
+                if self._closed:
+                    result, self._reset = self._reset, None
+                    return result
                 wait = None if deadline is None else deadline - _monotonic()
                 if wait is not None and wait <= 0:
                     return TIMEOUT
-                if not self._pump(wait) and self.events.empty():
-                    return TIMEOUT
-        try:
-            event = self.events.get(timeout=timeout)
-        except queue.Empty:
-            return TIMEOUT
-        if event is _CLOSED:
-            return None
-        return event
+                if self._pump is None:
+                    self._ready.wait(wait)
+                    continue
+            # A worker receives synchronously and can dispatch other calls.
+            # The pump must run outside the budget lock.
+            if not self._pump(wait):
+                with self._ready:
+                    if not self._events and not self._closed:
+                        return TIMEOUT
 
 
 class ResponseSink:
     def __init__(self, endpoint, stream_id):
         self._endpoint = endpoint
         self._id = stream_id
+        self._input = endpoint._stream(stream_id)
         # Initial/trailing metadata accumulated via the call
         # context (wired to CallContext by the endpoint). Initial
         # metadata flushes lazily before the first DATA frame;
@@ -110,17 +171,15 @@ class ResponseSink:
         self.resp_trailers = {}
         self.headers_sent = False
 
+    def _send(self, frame):
+        self._endpoint.send_frame(frame, response=(self._id, self._input))
+
     def send_data(self, payload):
         from .codec import encode_frame
         from .wire_gen import FRAME_DATA
 
-        if self._endpoint._stream(self._id) is None:
-            # RST by the peer (or the channel went away): fail
-            # the send so a producing handler stops instead of
-            # streaming into the void.
-            raise StatusError(CODE_CANCELLED, "call cancelled")
         self.flush_headers()
-        self._endpoint.send_frame(encode_frame(FRAME_DATA, self._id, payload))
+        self._send(encode_frame(FRAME_DATA, self._id, payload))
 
     def flush_headers(self):
         if not self.headers_sent:
@@ -130,17 +189,13 @@ class ResponseSink:
     def send_headers(self, metadata=None):
         if metadata is None:
             metadata = self.resp_headers
-        if self._endpoint._stream(self._id) is None:
-            raise StatusError(CODE_CANCELLED, "call cancelled")
+        self._send(headers_frame(self._id, None, metadata))
         self.headers_sent = True
-        self._endpoint.send_frame(headers_frame(self._id, None, metadata))
 
     def send_trailers(self, status):
         merged = dict(self.resp_trailers)
         merged.update(getattr(status, "trailers", None) or {})
-        self._endpoint.send_frame(
-            status_frame(FRAME_TRAILERS, self._id, status, merged)
-        )
+        self._send(status_frame(FRAME_TRAILERS, self._id, status, merged))
 
     # ServerSink interface used by Server.
     def send(self, payload):
@@ -205,12 +260,13 @@ class Endpoint:
         self._send_lock = threading.Lock()
         self._streams = {}
         self._streams_lock = threading.Lock()
+        self._budget = _ReceiveBudget()
         self._closed = False
         self._started = False
         # Single-threaded workers supply a synchronous, deadline-aware
         # receive hook. Native transports keep their reader threads.
         self._recv_inline = getattr(transport, "recv_inline", None)
-        self._pending_calls = []
+        self._pending_calls = OrderedDict()
 
     def start(self):
         """Start the read loop (idempotent). Called after any
@@ -243,36 +299,62 @@ class Endpoint:
         if self._recv_inline is None:
             raise TypeError("transport has no recv_inline method")
         while not self._closed:
-            if self._pending_calls:
-                stream_id, call = self._pending_calls.pop(0)
-                if self._stream(stream_id) is not None:
-                    call()
-            else:
+            with self._streams_lock:
+                call = self._pending_calls.popitem(last=False)[1] if self._pending_calls else None
+            if call is None:
                 self._pump(None)
+            else:
+                call()
 
     def set_dispatcher(self, dispatcher):
         self.dispatcher = dispatcher
 
-    def send_frame(self, frame, *, request_stream=None):
+    def send_frame(self, frame, *, request_stream=None, response=None):
         with self._send_lock:
             # Encoding can overlap a reset. Recheck before writing DATA
             # or HALF_CLOSE so neither can follow RST on the transport.
             if request_stream is not None and self._stream(request_stream) is None:
                 return
+            if response is not None:
+                # An old handler must never write to a later call, even if
+                # the peer has reused the stream id in the meantime.
+                stream_id, expected = response
+                if expected is None or self._stream(stream_id) is not expected:
+                    raise StatusError(CODE_CANCELLED, "call cancelled")
             self.transport.send(frame)
 
+    def _register(self, stream_id, *, header_bytes=0):
+        # Called under _streams_lock so no stream can be added after EOF.
+        if self._closed:
+            raise StatusError(CODE_UNAVAILABLE, "data channel closed")
+        if len(self._streams) >= _MAX_ACTIVE_STREAMS or stream_id > 0xffffffff:
+            raise _exhausted()
+        if stream_id in self._streams:
+            raise StatusError(CODE_INTERNAL, "HEADERS for stream already in use")
+        pump = self._pump if self._recv_inline is not None else None
+        stream_input = StreamInput(pump, budget=self._budget, header_bytes=header_bytes)
+        self._streams[stream_id] = stream_input
+        return stream_input
+
     def open_stream(self):
-        with self._send_lock:
-            stream_id = self._next_id
-            self._next_id += 2
-        stream_input = StreamInput(self._pump if self._recv_inline is not None else None)
         with self._streams_lock:
-            self._streams[stream_id] = stream_input
+            stream_id = self._next_id
+            stream_input = self._register(stream_id)
+            self._next_id += 2
         return stream_id, stream_input
 
-    def close_stream(self, stream_id):
+    def _take_stream(self, stream_id, expected=None):
         with self._streams_lock:
-            self._streams.pop(stream_id, None)
+            if expected is not None and self._streams.get(stream_id) is not expected:
+                return None
+            # A pending worker closure owns the decoded request metadata.
+            self._pending_calls.pop(stream_id, None)
+            return self._streams.pop(stream_id, None)
+
+    def close_stream(self, stream_id, *, expected=None):
+        stream_input = self._take_stream(stream_id, expected)
+        if stream_input is not None:
+            stream_input.close(discard=True)
 
     def cancel_stream(self, stream_id):
         """Abort one stream: RST towards the peer, forget it locally.
@@ -284,12 +366,10 @@ class Endpoint:
         self._reset_stream(stream_id, StatusError(CODE_CANCELLED, "call cancelled"))
 
     def _reset_stream(self, stream_id, status):
-        with self._streams_lock:
-            stream_input = self._streams.pop(stream_id, None)
+        stream_input = self._take_stream(stream_id)
         if stream_input is None:
             return
-        stream_input.put(StreamEvent(EVENT_RST, status=status))
-        stream_input.close()
+        stream_input.close(reset=status)
         try:
             self.send_frame(status_frame(FRAME_RST, stream_id, status))
         except Exception:
@@ -300,36 +380,32 @@ class Endpoint:
             return self._streams.get(stream_id)
 
     def close(self):
-        if self._closed:
-            return
-        self._closed = True
+        with self._streams_lock:
+            if self._closed:
+                return
+            self._closed = True
+        self._fail_all()
         closer = getattr(self.transport, "close", None)
         if closer is not None:
             try:
                 closer()
             except Exception:
                 pass
-        self._fail_all()
 
     def _fail_all(self):
         with self._streams_lock:
             pending = list(self._streams.items())
             self._streams.clear()
+            self._pending_calls.clear()
         for _stream_id, stream_input in pending:
-            stream_input.put(
-                StreamEvent(
-                    EVENT_RST,
-                    status=StatusError(CODE_UNAVAILABLE, "data channel closed"),
-                )
-            )
-            stream_input.close()
+            stream_input.close(reset=StatusError(CODE_UNAVAILABLE, "data channel closed"))
 
     def _read_loop(self):
         while True:
             try:
                 data = self.transport.recv()
             except Exception:
-                self._fail_all()
+                self.close()
                 return
             if self._closed:
                 return
@@ -353,18 +429,22 @@ class Endpoint:
         if action is not None:
             action()
 
-
     def _on_terminal(self, stream_id, payload, kind):
-        stream_input = self._stream(stream_id)
-        if stream_input is not None:
-            stream_input.put(StreamEvent(kind, status=parse_status(payload)))
+        stream_input = self._take_stream(stream_id)
+        if stream_input is None:
+            return
+        status = parse_status(payload)
+        if kind == EVENT_RST:
+            stream_input.close(reset=status)
+        elif stream_input.put(StreamEvent(kind, status=status), len(payload)):
             stream_input.close()
-            self.close_stream(stream_id)
+        else:
+            stream_input.close(reset=_exhausted())
 
-    def _push_event(self, stream_id, event):
+    def _push_event(self, stream_id, event, size=None):
         stream_input = self._stream(stream_id)
-        if stream_input is not None:
-            stream_input.put(event)
+        if stream_input is not None and not stream_input.put(event, size):
+            self._reset_stream(stream_id, _exhausted())
 
     def _on_headers(self, stream_id, payload):
         try:
@@ -377,21 +457,10 @@ class Endpoint:
             return
         if headers.path is None:
             # Server response headers for one of our outbound streams.
-            stream_input = self._stream(stream_id)
-            if stream_input is not None:
-                stream_input.put(StreamEvent(EVENT_HEADERS, headers=headers))
+            self._push_event(stream_id, StreamEvent(EVENT_HEADERS, headers=headers), len(payload))
             return
         if self._stream(stream_id) is not None:
-            try:
-                self.send_frame(
-                    status_frame(
-                        FRAME_RST,
-                        stream_id,
-                        StatusError(CODE_INTERNAL, "HEADERS for stream already in use"),
-                    )
-                )
-            except Exception:
-                pass
+            self._reset_stream(stream_id, StatusError(CODE_INTERNAL, "duplicate request HEADERS"))
             return
         if self.dispatcher is None:
             try:
@@ -407,12 +476,18 @@ class Endpoint:
             except Exception:
                 pass
             return
-        stream_input = StreamInput(self._pump if self._recv_inline is not None else None)
-        with self._streams_lock:
-            self._streams[stream_id] = stream_input
+        try:
+            with self._streams_lock:
+                stream_input = self._register(stream_id, header_bytes=len(payload))
+        except StatusError as error:
+            if not self._closed:
+                self.send_frame(status_frame(FRAME_RST, stream_id, error))
+            return
         sink = ResponseSink(self, stream_id)
 
         def run_call():
+            if self._stream(stream_id) is not stream_input:
+                return
             try:
                 # No eager HEADERS: initial metadata flushes
                 # lazily via the sink (first DATA, or below on a
@@ -433,11 +508,18 @@ class Endpoint:
                 except Exception:
                     pass
             finally:
-                self.close_stream(stream_id)
+                self.close_stream(stream_id, expected=stream_input)
 
         if self._recv_inline is None:
-            threading.Thread(target=run_call, daemon=True).start()
-        elif len(self._pending_calls) < 256:
-            self._pending_calls.append((stream_id, run_call))
+            try:
+                threading.Thread(target=run_call, daemon=True).start()
+            except RuntimeError:
+                self._reset_stream(stream_id, _exhausted())
         else:
+            with self._streams_lock:
+                if self._streams.get(stream_id) is not stream_input:
+                    return
+                if len(self._pending_calls) < 256:
+                    self._pending_calls[stream_id] = run_call
+                    return
             self._reset_stream(stream_id, StatusError(CODE_RESOURCE_EXHAUSTED, "worker busy"))

@@ -3,9 +3,9 @@ import {createServer} from "node:http";
 import {createServer as h2,createSecureServer} from "node:http2";
 import {readFileSync} from "node:fs";
 import {randomUUID} from "node:crypto";
-import {Duplex} from "node:stream";
 import {app,config,events,ice,read,service} from "./node.mjs";
-import {dataServer} from "./core.mjs";
+import {backendFiles,dataServer} from "./core.mjs";
+import runtimeFiles from "./runtime-files.mjs";
 
 const {transport:t,server}=config;
 const native=server==="node";
@@ -31,10 +31,8 @@ if(config.direct && native && rtc && (process.env.DIRECT_LOCAL || process.env.DI
   });
 }
 if (t.endsWith("stdio")) {
-  const {StreamDataChannel}=await import("../runtime/js/stdio.js");
-  const dc=new StreamDataChannel(Duplex.from({readable:process.stdin,writable:process.stdout}));
-  dc.readyState="open";
-  attach(dc);
+  const {pipeChannel}=await import("./stdio.mjs");
+  attach(pipeChannel(process.stdin,process.stdout));
 } else if (t.endsWith("local") && native) {
   throw Error("Use node client.mjs to run both endpoints in memory.");
 } else {
@@ -44,12 +42,16 @@ if (t.endsWith("stdio")) {
 async function listen() {
   const http=native && ["connect","grpc-web","grpc"].includes(t)
     ? await import("../native/http.mjs") : null;
-  const route=http?.adapter(app.methods,dispatch);
+  const route=http?.adapter(app.methods,dispatch,app.dcs1);
   const whitelist=new Set(["/project/index.html","/project/browser.mjs","/project/core.mjs","/project/rtc.mjs",
-    "/assets/connect-web.js","/runtime/wire_gen.js","/app.json","/schema.bin"]);
+    "/assets/connect-web.js","/runtime/wire_gen.js",...runtimeFiles.map(name=>"/"+name),"/app.json","/schema.bin"]);
   if(config.direct) {
     whitelist.add("/project/invite-controls.mjs");
     whitelist.add("/project/invite-controls.html");
+  }
+  if(backendFiles(config).length) {
+    whitelist.add("/runtime/js/rust_backend.js");
+    for(const file of backendFiles(config)) whitelist.add("/assets/app/"+file);
   }
   if(config.mesh?.clientAssist) {
     whitelist.add("/examples/mesh/mesh_pb.js");
@@ -81,7 +83,7 @@ async function listen() {
     if (allowedOrigin && req.headers.origin===allowedOrigin) {
       res.setHeader("access-control-allow-origin",allowedOrigin);
       res.setHeader("vary","Origin");
-      res.setHeader("access-control-expose-headers","grpc-status, grpc-message, grpc-status-details-bin");
+      res.setHeader("access-control-expose-headers","grpc-status, grpc-message, grpc-status-details-bin, dc-struct-schema");
       if (req.method==="OPTIONS") {
         res.setHeader("access-control-allow-methods","POST, GET");
         res.setHeader("access-control-allow-headers",req.headers["access-control-request-headers"] || "content-type");
@@ -110,7 +112,8 @@ async function listen() {
       if (server==="browser" && path==="/signal/reply") {
         const caller=calls.get(msg.id);
         if (!caller) return send(res,{},404);
-        send(caller.res,{type:"answer",sdp:msg.sdp,ready:caller.ready});
+        send(caller.res,{type:"answer",sdp:msg.sdp,ready:caller.ready,
+          readyProbe:caller.readyProbe && msg.readyProbe===true});
         calls.delete(msg.id);
         return send(res,{});
       }
@@ -121,10 +124,11 @@ async function listen() {
       }
       if (!pending) return send(res,{},503);
       const id=randomUUID();
-      calls.set(id,{res,ready:msg.ready===true});
+      const ready=msg.ready===true, readyProbe=ready && msg.readyProbe===true;
+      calls.set(id,{res,ready,readyProbe});
       const timeout=setTimeout(()=>send(res,{},504),20000);
       res.on("close",()=>{clearTimeout(timeout);calls.delete(id);});
-      send(pending,{id,sdp:msg.sdp,ready:msg.ready===true});
+      send(pending,{id,sdp:msg.sdp,ready,readyProbe});
       pending=null;
       return;
     }
@@ -132,13 +136,13 @@ async function listen() {
     if (path==="/" && config.client!=="browser" && server!=="browser")
       return send(res,{service:config.name,procedures:[...app.methods.keys()]});
     const file=path==="/"?"/project/index.html":path;
-    if (req.method!=="GET" || !(whitelist.has(file) || /^\/runtime\/js\/[a-z]+\.js$/.test(file)))
+    if (req.method!=="GET" || !whitelist.has(file))
       return send(res,{},404);
     const content=read(file.slice(1));
     res.writeHead(200,{"content-type":file.endsWith(".html")?"text/html; charset=utf-8":
-      file.endsWith(".json")?"application/json":file.endsWith(".bin")?"application/octet-stream":"text/javascript",
+      file.endsWith(".wasm")?"application/wasm":file.endsWith(".json")?"application/json":file.endsWith(".bin")?"application/octet-stream":"text/javascript",
       "cache-control":"no-store","x-content-type-options":"nosniff",
-      "content-security-policy":"default-src 'self'; img-src 'self' blob:; style-src 'unsafe-inline'; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; frame-ancestors 'none'"});
+      "content-security-policy":(backendFiles(config).length?"script-src 'self' 'wasm-unsafe-eval'; ":"")+"default-src 'self'; img-src 'self' blob:; style-src 'unsafe-inline'; connect-src 'self' https: wss: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; frame-ancestors 'none'"});
     res.end(content);
   }
   const serve=(req,res)=>handle(req,res).catch(err=>{
@@ -147,7 +151,7 @@ async function listen() {
   });
   const listener=secure ? createSecureServer({allowHTTP1:true,cert:readFileSync(process.env.TLS_CERT),
     key:readFileSync(process.env.TLS_KEY)},serve) : t==="grpc"?h2(serve):createServer(serve);
-  if (http && t==="connect") http.enableSockets(listener,app.methods,dispatch,accepts);
+  if (http && t==="connect") http.enableSockets(listener,app.methods,dispatch,accepts,app.dcs1);
   if(app.mesh?.c.rpc) {
     if(!app.mesh.c.advertise || !app.mesh.c.tls || config.auth==="none" || (!rtc && !["connect","grpc-web"].includes(t)))
       throw Error("Mesh RPC sharing needs TLS, advertising, authentication and a Connect, gRPC-Web or WebRTC listener.");
@@ -155,7 +159,7 @@ async function listen() {
     // Keep app files, monitoring, browser-server signaling and local settings private.
     const ingress=createServer(serve);
     ingress.prependListener("connection",socket=>publicSockets.add(socket));
-    if(t==="connect") http.enableSockets(ingress,app.methods,dispatch,accepts);
+    if(t==="connect") http.enableSockets(ingress,app.methods,dispatch,accepts,app.dcs1);
     app.mesh.net.http=ingress;
     app.mesh.net.rpc=t;
   }

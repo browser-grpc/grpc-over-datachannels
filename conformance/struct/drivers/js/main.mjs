@@ -1,11 +1,53 @@
 // Struct corpus driver (js): generated struct codec vs Go golden.
-import { readFileSync } from "node:fs";
-import { Outer, Inner, Hue } from "./msgs_pb.js";
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { Outer, Inner, Hue, WireSample } from "./msgs_pb.js";
 import { P2 } from "./msgs2_pb.js";
+
+if (process.env.GRPC_DC_CORPUS_CORE) {
+  const { installRustControl, installGoStructCodec } = await import("../src/rust_backend.js");
+  const { installStructTranscoder } = await import("../src/structdc.js");
+  const { Reader } = await import("../src/grpc-dc-protobuf.js");
+  const proof = process.env.GRPC_DC_CORPUS_PROOF;
+  const calls = { scan: 0, write: 0, structEncode: 0, structDecode: 0 };
+  const releaseBridge = await installGoStructCodec(new URL("../dc_bridge_gen/", process.env.GRPC_DC_CORPUS_CORE));
+  const releaseStruct = installStructTranscoder((descriptor, name, input, encode) => {
+    const out = globalThis.grpcDcStructTranscode(descriptor, name, input, encode);
+    if (typeof out === "string") throw Error(out);
+    calls[encode ? "structEncode" : "structDecode"]++;
+    return out;
+  });
+  // Count calls into the actual Wasm module without changing the installed SDK.
+  const install = Reader.installWire;
+  if (proof) Reader.installWire = core => install({
+    rpcPbWrite(...args) { calls.write++; return core.rpcPbWrite(...args); },
+    rpcPbScan(...args) { calls.scan++; return core.rpcPbScan(...args); },
+  });
+  try {
+    const restore = await installRustControl(process.env.GRPC_DC_CORPUS_CORE);
+    process.once("exit", () => {
+      restore();
+      releaseStruct();
+      releaseBridge();
+      if (proof) writeFileSync(proof, JSON.stringify(calls));
+    });
+  } finally {
+    Reader.installWire = install;
+  }
+}
 
 const goldenHex = process.argv[2];
 const golden = Uint8Array.from(Buffer.from(goldenHex, "hex"));
 const hexOf = (b) => Buffer.from(b).toString("hex");
+
+for (const [path, Message] of [[process.argv[4], Inner], [process.argv[5], WireSample]]) {
+  for (const line of readFileSync(path, "utf8").trim().split("\n")) {
+    const [input, expected] = line.split(" ");
+    const read = () => Message.decode(Uint8Array.from(Buffer.from(input, "hex")));
+    if (expected === "-") assert.throws(read, Error, input);
+    else assert.equal(hexOf(Message.encode(read())), expected, Message.name + " protobuf round trip");
+  }
+}
 
 const inner = (v, n = 0) => new Inner({ v, n });
 const m = new Outer({

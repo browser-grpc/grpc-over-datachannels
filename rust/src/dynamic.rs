@@ -237,10 +237,12 @@ impl GenericMessage {
 // Generic protobuf codec
 // ---------------------------------------------------------------------------
 
-struct PbReader<'a> {
-    buf: &'a [u8],
-    pos: usize,
-}
+// Borrow the original encoded field. Only unknown fields outlive this reader.
+type PbField<'a> = (u32, u32, PbValue<'a>, &'a [u8]);
+
+use crate::protobuf::{pb_append_varint as encode_varint, PbField as WireField};
+
+struct PbReader<'a>(crate::protobuf::PbReader<'a>);
 
 enum PbValue<'a> {
     Varint(u64),
@@ -249,82 +251,26 @@ enum PbValue<'a> {
     Fixed32([u8; 4]),
 }
 
+impl<'a> PbValue<'a> {
+    fn from_field(field: WireField<'a>) -> Self {
+        match field.wire {
+            0 => Self::Varint(field.varint_value),
+            1 => Self::Fixed64(field.fixed_value.to_le_bytes()),
+            2 => Self::Len(field.bytes_value),
+            5 => Self::Fixed32((field.fixed_value as u32).to_le_bytes()),
+            _ => unreachable!("reader validated wire type"),
+        }
+    }
+}
+
 impl<'a> PbReader<'a> {
-    fn new(buf: &'a [u8]) -> Self {
-        Self { buf, pos: 0 }
-    }
+    fn new(buf: &'a [u8]) -> Self { Self(crate::protobuf::PbReader::new(buf)) }
 
-    fn varint(&mut self) -> Result<u64, Status> {
-        let mut result: u64 = 0;
-        let mut shift = 0;
-        loop {
-            if self.pos >= self.buf.len() {
-                return Err(Status::invalid_argument("truncated varint"));
-            }
-            let b = self.buf[self.pos];
-            self.pos += 1;
-            result |= ((b & 0x7f) as u64) << shift;
-            if b & 0x80 == 0 {
-                return Ok(result);
-            }
-            shift += 7;
-            if shift >= 70 {
-                return Err(Status::invalid_argument("varint too long"));
-            }
-        }
-    }
-
-    fn len_bytes(&mut self) -> Result<&'a [u8], Status> {
-        let n = self.varint()? as usize;
-        if self.pos + n > self.buf.len() {
-            return Err(Status::invalid_argument("truncated bytes field"));
-        }
-        let out = &self.buf[self.pos..self.pos + n];
-        self.pos += n;
-        Ok(out)
-    }
-
-    /// Next (number, wire_type, value, raw_chunk); None at end.
-    fn next_field(&mut self) -> Option<Result<(u32, u32, PbValue<'a>, Vec<u8>), Status>> {
-        if self.pos >= self.buf.len() {
-            return None;
-        }
-        let start = self.pos;
-        let tag = match self.varint() {
-            Ok(v) => v,
-            Err(e) => return Some(Err(e)),
-        };
-        let (number, wire) = ((tag >> 3) as u32, (tag & 7) as u32);
-        let value = match wire {
-            0 => match self.varint() {
-                Ok(v) => PbValue::Varint(v),
-                Err(e) => return Some(Err(e)),
-            },
-            2 => match self.len_bytes() {
-                Ok(b) => PbValue::Len(b),
-                Err(e) => return Some(Err(e)),
-            },
-            1 => {
-                if self.pos + 8 > self.buf.len() {
-                    return Some(Err(Status::invalid_argument("truncated fixed64")));
-                }
-                let mut b = [0u8; 8];
-                b.copy_from_slice(&self.buf[self.pos..self.pos + 8]);
-                self.pos += 8;
-                PbValue::Fixed64(b)
-            }
-            5 => {
-                if self.pos + 4 > self.buf.len() {
-                    return Some(Err(Status::invalid_argument("truncated fixed32")));
-                }
-                let mut b = [0u8; 4];
-                b.copy_from_slice(&self.buf[self.pos..self.pos + 4]);
-                self.pos += 4;
-                PbValue::Fixed32(b)
-            }
-            _ => return Some(Err(Status::invalid_argument(format!("unsupported wire type {wire}")))),
-        };
-        Some(Ok((number, wire, value, self.buf[start..self.pos].to_vec())))
+    fn next_field(&mut self) -> Option<Result<PbField<'a>, Status>> {
+        self.0.next().transpose().map(|result| result.map(|field| {
+            let (number, wire, raw) = (field.number, field.wire, field.raw_value);
+            (number, wire, PbValue::from_field(field), raw)
+        }).map_err(Status::invalid_argument))
     }
 }
 
@@ -352,14 +298,6 @@ fn wire_type(ty: i32) -> Option<u32> {
         TYPE_FIXED32 | TYPE_SFIXED32 | TYPE_FLOAT => Some(5),
         _ => None,
     }
-}
-
-fn encode_varint(out: &mut Vec<u8>, mut v: u64) {
-    while v > 0x7f {
-        out.push(((v & 0x7f) as u8) | 0x80);
-        v >>= 7;
-    }
-    out.push(v as u8);
 }
 
 fn zigzag_encode(v: i64) -> u64 {
@@ -491,18 +429,37 @@ fn encode_value(
     Ok(())
 }
 
+/// Shared maximum depth for descriptor-driven protobuf and DCS1 decoding.
+/// Limit recursive work before allocating a nested message on Wasm or native.
+pub(crate) fn check_depth(depth: usize) -> Result<(), Status> {
+    if depth >= crate::structdc::layout::MAX_DEPTH {
+        return Err(Status::new(crate::Code::ResourceExhausted, "message nesting limit"));
+    }
+    Ok(())
+}
+
 pub fn decode_generic(
     model: &MessageModel,
     data: &[u8],
     file: &FileModel,
 ) -> Result<GenericMessage, Status> {
+    decode_nested(model, data, file, 0)
+}
+
+fn decode_nested(
+    model: &MessageModel,
+    data: &[u8],
+    file: &FileModel,
+    depth: usize,
+) -> Result<GenericMessage, Status> {
+    check_depth(depth)?;
     let mut message = GenericMessage::new();
     let mut reader = PbReader::new(data);
     while let Some(field_result) = reader.next_field() {
         let (number, wire, raw, chunk) = field_result?;
         let Some(field) = model.field(number) else {
             // Unknown field: retain the raw encoded chunk verbatim.
-            message.unknown.push(chunk);
+            message.unknown.push(chunk.to_vec());
             continue;
         };
         // Packed repeated scalars arrive as one LEN field;
@@ -510,14 +467,15 @@ pub fn decode_generic(
         if field.repeated {
             if let PbValue::Len(b) = &raw {
                 if !matches!(field.ty, TYPE_STRING | TYPE_BYTES | TYPE_MESSAGE | TYPE_GROUP) {
-                    for value in decode_packed(field, b, file)? {
-                        message.values.entry(number).or_default().push(value);
-                    }
+                    decode_packed(field, b, file, &mut message)?;
                     continue;
                 }
             }
         }
-        let value = decode_value(field, wire, &raw, file)?;
+        if wire_type(field.ty) != Some(wire) {
+            return Err(Status::invalid_argument("protobuf field has the wrong wire type"));
+        }
+        let value = decode_value(field, &raw, file, depth)?;
         message.values.entry(number).or_default().push(value);
     }
     Ok(message)
@@ -527,51 +485,32 @@ fn decode_packed(
     field: &FieldModel,
     bytes: &[u8],
     file: &FileModel,
-) -> Result<Vec<GenericValue>, Status> {
-    let mut out = Vec::new();
-    match wire_type(field.ty) {
-        Some(0) => {
-            let mut reader = PbReader::new(bytes);
-            while reader.pos < bytes.len() {
-                let v = reader.varint()?;
-                out.push(decode_value(field, 0, &PbValue::Varint(v), file)?);
-            }
-        }
-        Some(1) => {
-            if bytes.len() % 8 != 0 {
-                return Err(Status::invalid_argument("truncated packed fixed64 field"));
-            }
-            for chunk in bytes.chunks_exact(8) {
-                let mut b = [0u8; 8];
-                b.copy_from_slice(chunk);
-                out.push(decode_value(field, 1, &PbValue::Fixed64(b), file)?);
-            }
-        }
-        Some(5) => {
-            if bytes.len() % 4 != 0 {
-                return Err(Status::invalid_argument("truncated packed fixed32 field"));
-            }
-            for chunk in bytes.chunks_exact(4) {
-                let mut b = [0u8; 4];
-                b.copy_from_slice(chunk);
-                out.push(decode_value(field, 5, &PbValue::Fixed32(b), file)?);
-            }
-        }
-        _ => {
-            return Err(Status::invalid_argument(format!(
-                "unsupported packed field type {}",
-                field.ty
-            )))
-        }
+    message: &mut GenericMessage,
+) -> Result<(), Status> {
+    let (wire, width) = match wire_type(field.ty) {
+        Some(0) => (0, 0),
+        Some(1) => (1, 8),
+        Some(5) => (5, 4),
+        _ => return Err(Status::invalid_argument(format!("unsupported packed field type {}", field.ty))),
+    };
+    if width != 0 && !bytes.chunks_exact(width).remainder().is_empty() {
+        return Err(Status::invalid_argument(format!("truncated packed fixed{} field", width * 8)));
     }
-    Ok(out)
+    if bytes.is_empty() { return Ok(()); }
+    let out = message.values.entry(field.number).or_default();
+    let mut reader = crate::protobuf::PbReader::new(bytes);
+    while !reader.done() {
+        let value = reader.value(wire).map_err(Status::invalid_argument)?;
+        out.push(decode_value(field, &PbValue::from_field(value), file, 0)?);
+    }
+    Ok(())
 }
 
 fn decode_value(
     field: &FieldModel,
-    _wire: u32,
     raw: &PbValue,
     file: &FileModel,
+    depth: usize,
 ) -> Result<GenericValue, Status> {
     match raw {
         PbValue::Varint(v) => Ok(match field.ty {
@@ -598,7 +537,7 @@ fn decode_value(
             ),
             TYPE_MESSAGE => {
                 let nested = file.message(&field.type_name)?;
-                GenericValue::Msg(Box::new(decode_generic(&nested, b, file)?))
+                GenericValue::Msg(Box::new(decode_nested(&nested, b, file, depth + 1)?))
             }
             _ => GenericValue::Bytes(b.to_vec()),
         }),
@@ -610,7 +549,35 @@ fn decode_value(
 // ---------------------------------------------------------------------------
 
 /// Parse FileDescriptorSet bytes into a FileModel.
+// Extra descriptor details used only by the opt-in DCS1 layout check.
+// Keep the public dynamic models source-compatible.
+#[derive(Default, serde::Serialize)]
+pub(crate) struct FieldRules {
+    pub label: u64,
+    pub default_value: Option<String>,
+    pub oneof: Option<u64>,
+    pub optional: bool,
+}
+#[derive(serde::Serialize)]
+pub(crate) struct EnumLayout {
+    syntax: String,
+    first: i32,
+    values: BTreeMap<String, i32>,
+}
+
+#[derive(Default)]
+pub(crate) struct Layouts {
+    pub messages: BTreeMap<String, (String, BTreeMap<u32, FieldRules>)>,
+    pub enums: BTreeMap<String, EnumLayout>,
+    // Ordinary dynamic protobuf accepts numeric enums without compiling a layout.
+    pub strict: bool,
+}
+
 pub fn parse_descriptor_set(data: &[u8]) -> Result<FileModel, Status> {
+    descriptor_with_layouts(data, &mut Layouts::default())
+}
+
+pub(crate) fn descriptor_with_layouts(data: &[u8], layouts: &mut Layouts) -> Result<FileModel, Status> {
     let mut file = FileModel::default();
     let mut pending_services: Vec<(String, Vec<u8>)> = Vec::new();
     let mut reader = PbReader::new(data);
@@ -623,7 +590,9 @@ pub fn parse_descriptor_set(data: &[u8]) -> Result<FileModel, Status> {
             return Err(Status::invalid_argument("FileDescriptorSet.file must be a message"));
         };
         let mut package = String::new();
+        let mut syntax = String::from("proto2");
         let mut message_types: Vec<Vec<u8>> = Vec::new();
+        let mut enums = Vec::new();
         let mut service_types: Vec<Vec<u8>> = Vec::new();
         let mut file_reader = PbReader::new(file_bytes);
         while let Some(file_field) = file_reader.next_field() {
@@ -631,12 +600,17 @@ pub fn parse_descriptor_set(data: &[u8]) -> Result<FileModel, Status> {
             match (fnum, &fval) {
                 (2, _) => package = as_str(&fval)?.to_string(),
                 (4, PbValue::Len(b)) => message_types.push(b.to_vec()),
+                (5, PbValue::Len(b)) if layouts.strict => enums.push(*b),
+                (12, _) => syntax = as_str(&fval)?.to_string(),
                 (6, PbValue::Len(b)) => service_types.push(b.to_vec()),
                 _ => {}
             }
         }
+        for raw in enums {
+            parse_enum(&package, raw, &syntax, layouts)?;
+        }
         for message_bytes in &message_types {
-            parse_message(&package, message_bytes, &mut file)?;
+            parse_message(&package, message_bytes, &mut file, 0, &syntax, layouts)?;
         }
         for service_bytes in service_types {
             pending_services.push((package.clone(), service_bytes));
@@ -646,6 +620,46 @@ pub fn parse_descriptor_set(data: &[u8]) -> Result<FileModel, Status> {
         parse_service(package, service_bytes, &mut file)?;
     }
     Ok(file)
+}
+
+fn parse_enum(prefix: &str, data: &[u8], syntax: &str, layouts: &mut Layouts) -> Result<(), Status> {
+    let mut name = String::new();
+    let mut first = None;
+    let mut values = BTreeMap::new();
+    let mut reader = PbReader::new(data);
+    while let Some(field) = reader.next_field() {
+        let (number, _, value, _) = field?;
+        match (number, &value) {
+            (1, _) => name = as_str(&value)?.to_string(),
+            (2, PbValue::Len(bytes)) => {
+                let mut entry = PbReader::new(bytes);
+                let (mut symbol, mut number) = (None, None);
+                while let Some(part) = entry.next_field() {
+                    let (tag, _, value, _) = part?;
+                    match tag {
+                        1 => symbol = Some(as_str(&value)?.to_string()),
+                        2 => number = Some(as_varint(&value)? as i32),
+                        _ => {}
+                    }
+                }
+                let (Some(symbol), Some(number)) = (symbol, number) else {
+                    return Err(Status::invalid_argument("incomplete enum value"));
+                };
+                first.get_or_insert(number);
+                if values.insert(symbol, number).is_some() {
+                    return Err(Status::invalid_argument("duplicate enum symbol"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let first = first.ok_or_else(|| Status::invalid_argument("empty enum descriptor"))?;
+    let key = if prefix.is_empty() { format!(".{name}") } else { format!(".{prefix}.{name}") };
+    let layout = EnumLayout { syntax: syntax.to_string(), first, values };
+    if name.is_empty() || layouts.enums.insert(key, layout).is_some() {
+        return Err(Status::invalid_argument("invalid or duplicate enum descriptor"));
+    }
+    Ok(())
 }
 
 fn parse_map_entry(data: &[u8]) -> Result<bool, Status> {
@@ -659,10 +673,16 @@ fn parse_map_entry(data: &[u8]) -> Result<bool, Status> {
     Ok(false)
 }
 
-fn parse_message(prefix: &str, data: &[u8], file: &mut FileModel) -> Result<(), Status> {
+fn parse_message(
+    prefix: &str, data: &[u8], file: &mut FileModel, depth: usize,
+    syntax: &str, layouts: &mut Layouts,
+) -> Result<(), Status> {
+    check_depth(depth)?;
     let mut name = String::new();
     let mut raw_fields: Vec<Vec<u8>> = Vec::new();
     let mut nested: Vec<Vec<u8>> = Vec::new();
+    let mut enums = Vec::new();
+    let mut oneof_count = 0;
     let mut map_entry = false;
     let mut reader = PbReader::new(data);
     while let Some(field_result) = reader.next_field() {
@@ -671,6 +691,8 @@ fn parse_message(prefix: &str, data: &[u8], file: &mut FileModel) -> Result<(), 
             (1, _) => name = as_str(&fval)?.to_string(),
             (2, PbValue::Len(b)) => raw_fields.push(b.to_vec()),
             (3, PbValue::Len(b)) => nested.push(b.to_vec()),
+            (4, PbValue::Len(b)) if layouts.strict => enums.push(*b),
+            (8, PbValue::Len(_)) => oneof_count += 1,
             (7, PbValue::Len(b)) => map_entry = parse_map_entry(b)?,
             _ => {}
         }
@@ -682,22 +704,51 @@ fn parse_message(prefix: &str, data: &[u8], file: &mut FileModel) -> Result<(), 
     };
     let mut fields = BTreeMap::new();
     let mut by_name = HashMap::new();
+    let mut rules = BTreeMap::new();
     for field_bytes in &raw_fields {
-        let field = parse_field(field_bytes)?;
-        by_name.insert(field.name.clone(), field.number);
-        fields.insert(field.number, field);
+        let (field, spec) = parse_field(field_bytes)?;
+        rules.insert(field.number, spec);
+        if field.number == 0 || field.number >= 1 << 29
+            || by_name.insert(field.name.clone(), field.number).is_some()
+            || fields.insert(field.number, field).is_some()
+        {
+            return Err(Status::invalid_argument("invalid or duplicate descriptor field"));
+        }
+    }
+    if file.messages.contains_key(&format!(".{full_name}")) {
+        return Err(Status::invalid_argument("duplicate descriptor message"));
     }
     file.messages.insert(
         format!(".{full_name}"),
         Arc::new(MessageModel { full_name: full_name.clone(), fields, by_name, map_entry }),
     );
+    if layouts.strict {
+        // oneof_index is a declaration-order index. Identify each group
+        // by its smallest field number so source reordering is immaterial.
+        let mut groups = BTreeMap::new();
+        for (&number, rule) in &mut rules {
+            if let Some(index) = rule.oneof {
+                if index >= oneof_count || rule.label != 1 {
+                    return Err(Status::invalid_argument("invalid oneof member"));
+                }
+                rule.oneof = Some(*groups.entry(index).or_insert(u64::from(number)));
+            } else if rule.optional {
+                return Err(Status::invalid_argument("optional field missing synthetic oneof"));
+            }
+        }
+        for raw in enums {
+            parse_enum(&full_name, raw, syntax, layouts)?;
+        }
+        layouts.messages.insert(full_name.clone(), (syntax.to_owned(), rules));
+    }
     for nested_bytes in &nested {
-        parse_message(&full_name, nested_bytes, file)?;
+        parse_message(&full_name, nested_bytes, file, depth + 1, syntax, layouts)?;
     }
     Ok(())
 }
 
-fn parse_field(data: &[u8]) -> Result<FieldModel, Status> {
+fn parse_field(data: &[u8]) -> Result<(FieldModel, FieldRules), Status> {
+    let mut rules = FieldRules { label: 1, ..Default::default() };
     let mut field = FieldModel {
         number: 0,
         name: String::new(),
@@ -711,13 +762,19 @@ fn parse_field(data: &[u8]) -> Result<FieldModel, Status> {
         match fnum {
             1 => field.name = as_str(&fval)?.to_string(),
             3 => field.number = as_varint(&fval)? as u32,
-            4 => field.repeated = as_varint(&fval)? as i32 == LABEL_REPEATED,
+            4 => {
+                rules.label = as_varint(&fval)?;
+                field.repeated = rules.label == LABEL_REPEATED as u64;
+            }
             5 => field.ty = as_varint(&fval)? as i32,
             6 => field.type_name = as_str(&fval)?.to_string(),
+            7 => rules.default_value = Some(as_str(&fval)?.to_string()),
+            9 => rules.oneof = Some(as_varint(&fval)?),
+            17 => rules.optional = as_varint(&fval)? != 0,
             _ => {}
         }
     }
-    Ok(field)
+    Ok((field, rules))
 }
 
 fn kind_of(client_streaming: bool, server_streaming: bool) -> MethodKind {
@@ -772,7 +829,12 @@ fn parse_service(package: &str, data: &[u8], file: &mut FileModel) -> Result<(),
             input: file.message(&input_type)?,
             output: file.message(&output_type)?,
         };
-        methods.insert(mname, Arc::new(method));
+        if methods.insert(mname, Arc::new(method)).is_some() {
+            return Err(Status::invalid_argument("duplicate descriptor method"));
+        }
+    }
+    if file.services.contains_key(&full_name) {
+        return Err(Status::invalid_argument("duplicate descriptor service"));
     }
     file.services.insert(
         full_name.clone(),

@@ -17,7 +17,9 @@ import struct
 import threading
 import urllib.parse
 
+from .codec import StatusError, status_frame
 from .wire_gen import (
+    CODE_UNKNOWN,
     FRAME_DATA,
     FRAME_HALF_CLOSE,
     FRAME_HEADERS,
@@ -33,6 +35,7 @@ H2_PING = 6
 H2_GOAWAY = 7
 H2_WINDOW_UPDATE = 8
 H2_CONTINUATION = 9
+_RESET_CODES = (13, 13, 13, 8, 13, 13, 13, 14, 1, 13, 13, 8, 7, 13)
 
 STATIC = [
     (":authority", ""),
@@ -269,10 +272,15 @@ class Http2Transport:
         if use_tls:
             import ssl
         raw = socket.create_connection((host, port))
-        if use_tls:
-            ctx = ssl.create_default_context(cafile=cafile)
-            ctx.set_alpn_protocols(['h2'])
-            raw = ctx.wrap_socket(raw, server_hostname=server_name or host)
+        try:
+            raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if use_tls:
+                ctx = ssl.create_default_context(cafile=cafile)
+                ctx.set_alpn_protocols(['h2'])
+                raw = ctx.wrap_socket(raw, server_hostname=server_name or host)
+        except Exception:
+            raw.close()
+            raise
         self.sock = raw
         self.send_lock = threading.Lock()
         self.queue = queue.Queue()
@@ -356,8 +364,9 @@ class Http2Transport:
                     self.stream_windows[stream_id] = current + increment
                 self.cond.notify_all()
         elif ftype == H2_RST_STREAM:
-            body = json.dumps({'code': 8, 'message': 'rst stream'}).encode()
-            self._emit(FRAME_RST, stream_id, body)
+            error = int.from_bytes(payload, 'big') if len(payload) == 4 else len(_RESET_CODES)
+            code = _RESET_CODES[error] if error < len(_RESET_CODES) else CODE_UNKNOWN
+            self.queue.put(status_frame(FRAME_RST, stream_id, StatusError(code, "rst stream")))
         elif ftype == H2_HEADERS or ftype == H2_CONTINUATION:
             block = self.header_blocks.get(stream_id, b'') + payload
             if not (flags & 0x4):

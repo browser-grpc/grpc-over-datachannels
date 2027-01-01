@@ -2,23 +2,21 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { endpoints, buildNative, verified } from "./connect-native.mjs";
+import { endpoints, buildNative, verified, selectEndpoints } from "./connect-native.mjs";
 
 const { CONNECT_EDGE, CONNECT_BINDING, CONNECT_REPORT_DIR, CONNECT_CERT, CONNECT_KEY } = process.env;
-function select(names) {
-  const langs = names ? names.split(",") : Object.keys(endpoints);
-  for (const lang of langs) if (!Object.hasOwn(endpoints, lang)) throw Error("unknown language " + lang);
-  return langs;
-}
-const clients = select(process.env.MATRIX_CLIENTS);
-const servers = select(process.env.MATRIX_SERVERS);
+const codec = process.env.CONNECT_CODEC || "protobuf";
+const jobs = Number(process.env.MATRIX_JOBS ?? 4);
+if (!Number.isInteger(jobs) || jobs < 1 || jobs > 16) throw Error("invalid MATRIX_JOBS");
+const clients = selectEndpoints(process.env.MATRIX_CLIENTS);
+const servers = selectEndpoints(process.env.MATRIX_SERVERS);
 buildNative([...clients, ...servers]);
 
 async function run(client, server, tls) {
   const children = [];
-  const row = { client, server, transport: tls ? "TLS + WebSocket" : "h2c", ok: false };
+  const row = { client, server, codec, transport: tls ? "TLS + WebSocket" : "h2c", ok: false };
   function start(args) {
-    const p = spawn(CONNECT_EDGE, ["-binding", CONNECT_BINDING, ...args], {stdio:["ignore", "ignore", "pipe"]});
+    const p = spawn(CONNECT_EDGE, ["-binding", CONNECT_BINDING, "-http-codec", codec, ...args], {stdio:["ignore", "ignore", "pipe"]});
     children.push(p);
     p.exited = new Promise(resolve => {
       p.on("error", e => resolve(e.message));
@@ -72,9 +70,9 @@ async function worker() {
     console.log(row.transport, row.client, "->", row.server, row.ok ? "OK" : JSON.stringify(row));
   }
 }
-await Promise.all(Array.from({length:4},worker));
+await Promise.all(Array.from({length:jobs},worker));
 if (CONNECT_REPORT_DIR) {
   mkdirSync(CONNECT_REPORT_DIR,{recursive:true});
-  writeFileSync(join(CONNECT_REPORT_DIR,"native-http.json"),JSON.stringify(results,null,2));
+  writeFileSync(join(CONNECT_REPORT_DIR,codec === "protobuf" ? "native-http.json" : "native-http-dcs1.json"),JSON.stringify(results,null,2));
 }
 console.log("Native Connect HTTP pairs passed",results.filter(row => row.ok).length,"/",results.length);

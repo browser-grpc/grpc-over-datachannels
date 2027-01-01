@@ -23,6 +23,8 @@ case "${1:-native}" in
       schema.methods.push({path:"/echo.Echo/Nope", kind:"unary"});
       fs.writeFileSync(file, JSON.stringify(schema));
     '
-    node browser-test/connect-browser-matrix.mjs ;;
+    node --test browser-test/connect-relay.test.mjs
+    source scripts/codec-test-lib.sh
+    run_browser_matrix ;;
   *) echo "expected native, browser or mixed" >&2; exit 2 ;;
 esac

@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { exercise } from "./exercise.mjs";
 import { tcpFrameChannel } from "../tcp-frame-channel.mjs";
 import { createConnectMuxChannel } from "../../src/connectmux.js";
-import { generated, messages, requests, reply } from "./runner.mjs";
+import { checkedFrames, descriptor, muxOptions, generated, messages, requests, reply } from "./runner.mjs";
 
 let gateway;
 const cleanup = () => gateway?.kill();
@@ -13,6 +13,7 @@ process.on("SIGTERM", () => process.exit(0));
 async function connect(host, port) {
   gateway = spawn(process.env.CONNECT_GATEWAY_BIN, [
     "--tcp", "127.0.0.1:0", "--backend", host + ":" + port,
+    ...(descriptor ? ["--dcs1-descriptor",descriptor] : []),
   ], { stdio: ["ignore", "ignore", "pipe"] });
   for await (const line of createInterface({input: gateway.stderr})) {
     const match = line.match(/^connect_gateway listening on 127\.0\.0\.1:(\d+),/);
@@ -30,7 +31,7 @@ try {
       await session?.close();
       channel?.close();
       cleanup();
-      channel = await connect(req.host, req.port);
+      channel = checkedFrames(await connect(req.host, req.port));
       target = address;
       if (process.env.CONNECT_BROWSER) {
         const { browserPeer } = await import("../../../browser-test/connect-conformance.mjs");
@@ -39,7 +40,7 @@ try {
         session.frames.onMessage(channel.send);
         run = session.exercise;
       } else {
-        const client = new generated.ConformanceServiceClient(createConnectMuxChannel(channel));
+        const client = new generated.ConformanceServiceClient(createConnectMuxChannel(channel,muxOptions));
         run = req => exercise(req, client, messages);
       }
     }

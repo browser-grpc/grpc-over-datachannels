@@ -1,0 +1,18 @@
+[package]
+name = "grpc-dc-wire-worker"
+version = "0.1.0"
+edition = "2021"
+description = "Static Rust wire and DCS1 bindings for linked Wasm workers"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "dc_wire"
+crate-type = ["staticlib"]
+
+[features]
+wasm-coverage = ["dc-connect-ffi/wasm-coverage", "grpc-dc/wasm-coverage"]
+
+[dependencies]
+dc-connect-ffi = { path = "../../crates/dc-connect-ffi" }
+grpc-dc = { path = "../../rust", features = ["connect"] }

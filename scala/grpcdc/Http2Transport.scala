@@ -57,6 +57,7 @@ class Http2Transport private (
       new Socket(host, port)
     }
   }
+  socket.setTcpNoDelay(true)
   private val inp = new DataInputStream(socket.getInputStream)
   private val out = socket.getOutputStream
   private val sendLock = new Object()
@@ -207,7 +208,9 @@ class Http2Transport private (
           writeFrame(H2_PING, FLAG_ACK, 0, payload)
         }
       case H2_RST_STREAM =>
-        emit(Wire.FRAME_RST, streamId, "{\"code\":8,\"message\":\"rst stream\"}".getBytes(StandardCharsets.UTF_8))
+        val reset = if (payload.length == 4) java.nio.ByteBuffer.wrap(payload).getInt else -1
+        val code = RESET_CODES.lift(reset).getOrElse(Wire.CODE_UNKNOWN)
+        queue.offer(Codec.statusFrame(Wire.FRAME_RST, streamId, new StatusException(code, "rst stream")))
       case H2_HEADERS | H2_CONTINUATION =>
         val block = headerBlocks.computeIfAbsent(streamId, _ => new ByteArrayOutputStream())
         block.write(payload, 0, payload.length)
@@ -411,6 +414,7 @@ object Http2Transport {
   val H2_PING = 0x6
   val H2_WINDOW_UPDATE = 0x8
   val H2_CONTINUATION = 0x9
+  private val RESET_CODES = Array(13, 13, 13, 8, 13, 13, 13, 14, 1, 13, 13, 8, 7, 13)
   val FLAG_END_STREAM = 0x1
   val FLAG_END_HEADERS = 0x4
   val FLAG_ACK = 0x1

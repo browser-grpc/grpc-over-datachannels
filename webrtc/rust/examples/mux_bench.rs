@@ -13,49 +13,21 @@
 //!                report mean RTT.
 //! Defaults: 8 pairs, 2000 messages, 1024 bytes, 200 ping-pongs.
 
+#[path = "support/echo.rs"]
+mod echo;
+
 use dc_webrtc::dcep::ChannelParams;
 use dc_webrtc::endpoint::{DcEndpoint, EndpointEvent};
 use dc_webrtc::mux::PeerMux;
-use dc_webrtc::peer::{Peer, PeerConfig};
+use dc_webrtc::peer::Peer;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
-
-fn loopback_config() -> PeerConfig {
-    PeerConfig {
-        local_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
-        ..Default::default()
-    }
-}
 
 fn arg(n: usize, default: usize) -> usize {
     std::env::args()
         .nth(n)
         .and_then(|a| a.parse().ok())
         .unwrap_or(default)
-}
-
-/// Answerer loop: echo every message; stop after `expect`
-/// messages (blast phase counts on the caller side via the
-/// final echo of the last payload). Runs until shutdown.
-fn answerer_loop(endpoint: DcEndpoint) {
-    let mut channels = std::collections::HashMap::new();
-    loop {
-        match endpoint.recv_event_timeout(Duration::from_secs(60)) {
-            Some(EndpointEvent::ChannelOpened { channel }) => {
-                channels.insert(channel.stream, channel);
-            }
-            Some(EndpointEvent::Message { stream, data, .. }) => {
-                if let Some(ch) = channels.get(&stream) {
-                    let _ = ch.send_binary(&data);
-                }
-            }
-            Some(EndpointEvent::ChannelClosed { stream }) => {
-                channels.remove(&stream);
-            }
-            None => return,
-            _ => {}
-        }
-    }
 }
 
 fn wait_message(endpoint: &DcEndpoint, deadline: Duration) -> Vec<u8> {
@@ -85,14 +57,14 @@ fn main() {
     let mut offerers: Vec<DcEndpoint> = Vec::new();
     let mut joins = Vec::new();
     for _ in 0..pairs {
-        let mut offerer = Peer::new(loopback_config()).expect("offerer");
-        let mut answerer = mux.new_peer(loopback_config()).expect("mux peer");
+        let mut offerer = Peer::new(echo::loopback_config()).expect("offerer");
+        let mut answerer = mux.new_peer(echo::loopback_config()).expect("mux peer");
         let offer = offerer.create_offer();
         let answer = answerer.handle_offer(&offer).expect("handle offer");
         offerer.handle_answer(&answer).expect("handle answer");
         joins.push(std::thread::spawn(move || {
             let endpoint = answerer.connect().expect("answerer connect");
-            answerer_loop(endpoint);
+            let _ = echo::serve(endpoint, b"", Duration::from_secs(60), false);
         }));
         let endpoint = offerer.connect().expect("offerer connect");
         offerers.push(endpoint);

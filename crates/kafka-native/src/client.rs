@@ -8,7 +8,7 @@ use crate::codecs;
 use crate::crypto;
 use crate::wire::{crc32c, R, W};
 use grpc_dc::Status;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -190,7 +190,9 @@ async fn tls_wrap(stream: TcpStream, addr: &str, tls: &TlsConfig) -> Result<Io, 
     } else if !tls.insecure_skip_verify {
         return Err(bad("kafka tls: --tls-ca-cert or --tls-insecure-skip-verify is required"));
     }
-    let builder = rustls::ClientConfig::builder();
+    let builder = rustls::ClientConfig::builder_with_provider(grpc_dc::tls::crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| bad(format!("kafka tls: protocol configuration: {e}")))?;
     let mut config = if tls.insecure_skip_verify {
         builder
             .dangerous()
@@ -268,6 +270,27 @@ fn bad(msg: impl Into<String>) -> Status {
     Status::unavailable(msg.into())
 }
 
+// The share protocol needs the stable group assignment and ack formats.
+// Never negotiate a version below the broker minimum or fall back to
+// classic consumer groups, which lack per-record release and redelivery.
+fn share_version(versions: &HashMap<i16, (i16, i16)>, api: i16) -> Result<i16, Status> {
+    let latest = match api {
+        API_SHARE_GROUP_HEARTBEAT | API_SHARE_GROUP_DESCRIBE => 1,
+        API_SHARE_FETCH | API_SHARE_ACKNOWLEDGE => 2,
+        _ => return Err(Status::internal("kafka: unknown share API")),
+    };
+    let &(min, max) = versions.get(&api).ok_or_else(|| {
+        Status::unimplemented(format!("kafka: api {api} not advertised by broker"))
+    })?;
+    let selected = max.min(latest);
+    if selected < min.max(1) {
+        return Err(Status::unimplemented(format!(
+            "kafka: api {api} requires versions 1..={latest}, broker advertises {min}..={max}"
+        )));
+    }
+    Ok(selected)
+}
+
 impl Conn {
     pub async fn connect(addr: &str, client_id: &str, sasl: &Option<SaslConfig>, tls: &Option<TlsConfig>) -> Result<Conn, Status> {
         let stream = TcpStream::connect(addr)
@@ -312,18 +335,25 @@ impl Conn {
         self.negotiate_versions().await
     }
 
-    /// Send one request, read one response. On a transport
-    /// error, reconnect once and retry (standard client
-    /// behavior; the request may not have reached the broker).
-    pub async fn request(&mut self, api_key: i16, version: i16, body: W, flexible: bool) -> Result<Vec<u8>, Status> {
-        // A previous request future was dropped mid-flight:
-        // its response may still be unread on this socket.
-        // Reconnect so the stale bytes are discarded.
+    async fn prepare_request(&mut self) -> Result<(), Status> {
+        // A cancelled exchange can leave a partial frame or stale reply.
         if self.poisoned {
             self.reconnect().await?;
         }
+        Ok(())
+    }
+
+    /// Send one request, read one response. A lost reply does not tell
+    /// us whether the broker applied a write. Leave the connection marked
+    /// for reconnect and surface ambiguous producer errors to the caller.
+    pub async fn request(&mut self, api_key: i16, version: i16, body: W, flexible: bool) -> Result<Vec<u8>, Status> {
+        self.prepare_request().await?;
         match self.request_once(api_key, version, &body, flexible).await {
             Ok(resp) => Ok(resp),
+            Err(err) if matches!(api_key,
+                API_PRODUCE | API_INIT_PRODUCER_ID | API_ADD_PARTITIONS_TO_TXN |
+                API_ADD_OFFSETS_TO_TXN | API_TXN_OFFSET_COMMIT | API_END_TXN
+            ) => Err(err),
             Err(first) => {
                 if std::env::var("KAFKA_DEBUG").is_ok() {
                     eprintln!("kafka req api={api_key} failed ({first}); reconnecting");
@@ -334,13 +364,14 @@ impl Conn {
         }
     }
 
-    async fn request_once(&mut self, api_key: i16, version: i16, body: &W, flexible: bool) -> Result<Vec<u8>, Status> {
+    async fn write_request(&mut self, api_key: i16, version: i16, body: &W, flexible: bool) -> Result<i32, Status> {
         if std::env::var("KAFKA_DEBUG").is_ok() {
             eprintln!("kafka req api={api_key} ver={version} flex={flexible} len={}", body.0.len());
         }
         let corr = self.next_corr();
         self.poisoned = true;
         let mut frame = W::new();
+        frame.i32(0); // Length prefix, filled in after encoding the header.
         frame.i16(api_key);
         frame.i16(version);
         frame.i32(corr);
@@ -349,14 +380,19 @@ impl Conn {
             frame.tagged_none();
         }
         frame.bytes(&body.0);
-        let mut out = W::new();
-        out.i32(frame.0.len() as i32);
-        out.bytes(&frame.0);
-        self.io.write_all(&out.0).await.map_err(|e| bad(format!("kafka write: {e}")))?;
+        let len = i32::try_from(frame.0.len() - 4).map_err(|_| bad("kafka: request too large"))?;
+        frame.0[..4].copy_from_slice(&len.to_be_bytes());
+        self.io.write_all(&frame.0).await.map_err(|e| bad(format!("kafka write: {e}")))?;
+        self.io.flush().await.map_err(|e| bad(format!("kafka flush: {e}")))?;
+        Ok(corr)
+    }
+
+    async fn request_once(&mut self, api_key: i16, version: i16, body: &W, flexible: bool) -> Result<Vec<u8>, Status> {
+        let corr = self.write_request(api_key, version, body, flexible).await?;
         let mut len_buf = [0u8; 4];
         self.io.read_exact(&mut len_buf).await.map_err(|e| bad(format!("kafka read: {e}")))?;
         let len = i32::from_be_bytes(len_buf);
-        if len < 4 || len > 512 * 1024 * 1024 {
+        if !(4..=512 * 1024 * 1024).contains(&len) {
             return Err(bad(format!("kafka: bad response length {len}")));
         }
         let mut buf = vec![0u8; len as usize];
@@ -395,6 +431,15 @@ impl Conn {
             Some(&(_min, max)) => Ok(desired.min(max)),
             None => Err(bad(format!("kafka: api {api} not advertised by broker"))),
         }
+    }
+
+    /// Check the APIs needed for a share session before joining. Group
+    /// description is independent and checked only when requested.
+    pub fn require_share_session(&self) -> Result<(), Status> {
+        for api in [API_SHARE_GROUP_HEARTBEAT, API_SHARE_FETCH, API_SHARE_ACKNOWLEDGE] {
+            share_version(&self.versions, api)?;
+        }
+        Ok(())
     }
 
     pub fn has_api(&self, api: i16) -> bool {
@@ -667,6 +712,89 @@ pub fn b64_decode(s: &str) -> Vec<u8> {
     out
 }
 
+// Metadata propagation and completion of a previous transaction can lag
+// the successful response. Repeat only on explicit pending outcomes, never
+// on transport errors where the broker may already have applied a write.
+// A controller can take longer than the first 1.26s to publish a topic.
+// Cap each pause at one second and total backoff at 4.26s.
+const BROKER_BACKOFF_MS: [u64; 9] = [20, 40, 80, 160, 320, 640, 1000, 1000, 1000];
+
+async fn retry_pending<T, F, Fut>(mut read: F) -> Result<T, Status>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(T, bool), Status>>,
+{
+    let mut delays = BROKER_BACKOFF_MS.into_iter();
+    loop {
+        let (value, pending) = read().await?;
+        let Some(delay) = delays.next().filter(|_| pending) else {
+            return Ok(value);
+        };
+        // The request future and the connection guard are gone before sleeping.
+        drop(value);
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
+}
+
+const CONCURRENT_TRANSACTIONS: i32 = 51;
+
+/// Coordinator loading, temporarily unavailable or no longer responsible.
+pub fn coordinator_pending(code: i32) -> bool {
+    matches!(code, 14..=16)
+}
+
+// A partial reply cannot tell us whether every partition was rejected.
+// Validate the keys, allowing a broker to reorder multi-partition results.
+fn check_enrollment(
+    topics: &[(String, Vec<i32>)],
+    reply: &[(String, i32, i32)],
+) -> Result<(), Status> {
+    let requested = || topics.iter().flat_map(|(name, parts)| {
+        parts.iter().map(move |&part| (name.as_str(), part))
+    });
+    let received = || reply.iter().map(|(name, part, _)| (name.as_str(), *part));
+    if !requested().eq(received()) {
+        let mut missing: HashSet<_> = requested().collect();
+        if !received().all(|key| missing.remove(&key)) || !missing.is_empty() {
+            return Err(bad("kafka: AddPartitionsToTxn response does not match request"));
+        }
+    }
+    Ok(())
+}
+
+fn transaction_pending(partitions: &[(String, i32, i32)]) -> bool {
+    // OPERATION_NOT_ATTEMPTED can accompany a pending transaction or a
+    // newly created topic. Never repeat a mixed success or a fatal error.
+    let mut pending = false;
+    for &(_, _, code) in partitions {
+        if code == CONCURRENT_TRANSACTIONS || topic_pending(code, false) {
+            pending = true;
+        } else if code != 55 {
+            return false;
+        }
+    }
+    pending
+}
+
+fn topic_pending(code: i32, incomplete: bool) -> bool {
+    // UNKNOWN_TOPIC_OR_PARTITION, LEADER_NOT_AVAILABLE, NOT_LEADER_OR_FOLLOWER.
+    matches!(code, 3 | 5 | 6) || (code == 0 && incomplete)
+}
+
+fn partitions_pending(topics: &[String], reply: &crate::pb::MetadataResponse) -> bool {
+    !topics.is_empty()
+        && (reply.topics.len() < topics.len()
+            || reply.topics.iter().any(|t| {
+                topic_pending(t.error_code, t.partitions.is_empty())
+                    || (t.error_code == 0
+                        && t.partitions
+                            .iter()
+                            .any(|p| topic_pending(p.error_code, p.leader_id < 0)))
+            }))
+}
+
+type TopicIds = (HashMap<String, [u8; 16]>, HashMap<[u8; 16], String>);
+
 /// Shared broker handle: connection pool keyed by broker
 /// address, with coordinator routing for groups/transactions.
 pub struct Broker {
@@ -751,7 +879,7 @@ impl Broker {
                     addr = Some(a);
                     break;
                 }
-                None if matches!(last_err, 14 | 15 | 16) && attempt < 19 => {
+                None if coordinator_pending(last_err) && attempt < 19 => {
                     drop(conn);
                     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 }
@@ -821,34 +949,82 @@ impl Broker {
         topics: Vec<String>,
         allow_auto_create: bool,
     ) -> Result<crate::pb::MetadataResponse, Status> {
+        self.read_metadata(&topics, allow_auto_create).await
+    }
+
+    /// Resolve a named input or output before starting a stream processor.
+    pub async fn topic_metadata(&self, topic: &str) -> Result<crate::pb::MetadataResponse, Status> {
+        self.partition_metadata(&[topic.to_owned()]).await
+    }
+
+    /// Look up partitions for group assignment and topology startup, allowing
+    /// a short propagation delay for newly created topics.
+    pub async fn partition_metadata(
+        &self,
+        topics: &[String],
+    ) -> Result<crate::pb::MetadataResponse, Status> {
+        retry_pending(|| async {
+            let reply = self.read_metadata(topics, false).await?;
+            let pending = partitions_pending(topics, &reply);
+            Ok((reply, pending))
+        })
+        .await
+    }
+
+    async fn read_metadata(
+        &self,
+        topics: &[String],
+        allow_auto_create: bool,
+    ) -> Result<crate::pb::MetadataResponse, Status> {
         let boot = self.bootstrap().await?;
         let mut conn = boot.lock().await;
         let ver = conn.supports(API_METADATA, 9)?;
+        Ok(Self::metadata_exchange(&mut conn, ver, topics, allow_auto_create).await?.0)
+    }
+
+    // Flexible Metadata v9–12. Group assignment and UUID lookup must agree
+    // on the topic error, partitions and leader in the same response.
+    async fn metadata_exchange(
+        conn: &mut Conn,
+        ver: i16,
+        topics: &[String],
+        allow_auto_create: bool,
+    ) -> Result<(crate::pb::MetadataResponse, TopicIds), Status> {
+        let (mut by_name, mut by_id) = TopicIds::default();
         let mut body = W::new();
         if topics.is_empty() {
             body.uvarint(0); // null topics array = all
         } else {
             body.carr(topics.len());
-            for t in &topics {
-                body.cstr(t); // v9 topic struct: name + tagged fields
+            for t in topics {
+                if ver >= 10 {
+                    body.bytes(&[0; 16]); // Select by name, not UUID.
+                }
+                body.cstr(t);
                 body.tagged_none();
             }
         }
         body.i8(allow_auto_create as i8);
-        body.i8(0); // include_cluster_authorized_ops
+        if ver <= 10 {
+            body.i8(0); // include_cluster_authorized_ops was removed at v11
+        }
         body.i8(0); // include_topic_authorized_ops
         body.tagged_none();
         let resp = conn.request(API_METADATA, ver, body, true).await?;
         let mut r = R::new(&resp);
-        let mut out = crate::pb::MetadataResponse::default();
-        out.throttle_time_ms = r.i32().map_err(bad)?;
+        let mut out = crate::pb::MetadataResponse {
+            throttle_time_ms: r.i32().map_err(bad)?,
+            ..Default::default()
+        };
         let nb = r.carr_len().map_err(bad)?;
         for _ in 0..nb {
-            let mut b = crate::pb::BrokerMetadata::default();
-            b.node_id = r.i32().map_err(bad)?;
-            b.host = r.cstr().map_err(bad)?;
-            b.port = r.i32().map_err(bad)?;
-            b.rack = r.cstr_opt().map_err(bad)?.unwrap_or_default();
+            let b = crate::pb::BrokerMetadata {
+                node_id: r.i32().map_err(bad)?,
+                host: r.cstr().map_err(bad)?,
+                port: r.i32().map_err(bad)?,
+                rack: r.cstr_opt().map_err(bad)?.unwrap_or_default(),
+                ..Default::default()
+            };
             r.skip_tagged().map_err(bad)?;
             out.brokers.push(b);
         }
@@ -856,17 +1032,29 @@ impl Broker {
         out.controller_id = r.i32().map_err(bad)?;
         let nt = r.carr_len().map_err(bad)?;
         for _ in 0..nt {
-            let mut t = crate::pb::TopicMetadata::default();
-            t.error_code = r.i16().map_err(bad)? as i32;
-            t.name = r.cstr_opt().map_err(bad)?.unwrap_or_default();
+            let mut t = crate::pb::TopicMetadata {
+                error_code: r.i16().map_err(bad)? as i32,
+                name: r.cstr_opt().map_err(bad)?.unwrap_or_default(),
+                ..Default::default()
+            };
+            if ver >= 10 {
+                let mut id = [0; 16];
+                id.copy_from_slice(r.take(16).map_err(bad)?);
+                if t.error_code == 0 && !t.name.is_empty() && id != [0; 16] {
+                    by_name.insert(t.name.clone(), id);
+                    by_id.insert(id, t.name.clone());
+                }
+            }
             t.is_internal = r.i8().map_err(bad)? != 0;
             let np = r.carr_len().map_err(bad)?;
             for _ in 0..np {
-                let mut p = crate::pb::PartitionMetadata::default();
-                p.error_code = r.i16().map_err(bad)? as i32;
-                p.id = r.i32().map_err(bad)?;
-                p.leader_id = r.i32().map_err(bad)?;
-                p.leader_epoch = r.i32().map_err(bad)?;
+                let mut p = crate::pb::PartitionMetadata {
+                    error_code: r.i16().map_err(bad)? as i32,
+                    id: r.i32().map_err(bad)?,
+                    leader_id: r.i32().map_err(bad)?,
+                    leader_epoch: r.i32().map_err(bad)?,
+                    ..Default::default()
+                };
                 let nr = r.carr_len().map_err(bad)?;
                 for _ in 0..nr {
                     p.replicas.push(r.i32().map_err(bad)?);
@@ -884,7 +1072,7 @@ impl Broker {
             r.skip_tagged().map_err(bad)?;
             out.topics.push(t);
         }
-        Ok(out)
+        Ok((out, (by_name, by_id)))
     }
 
     pub async fn create_topics(
@@ -1621,74 +1809,39 @@ pub struct FetchOutcome {
     pub high_watermark: i64,
     /// Last stable offset (read_committed visibility bound).
     pub last_stable_offset: i64,
+    /// Resume here after consuming this page, even when control records,
+    /// compaction or aborted transactions left it empty.
+    pub next_offset: i64,
     /// Aborted transactions as (producer_id, first_offset).
     pub aborted: Vec<(i64, i64)>,
     pub error_code: i32,
     pub records: Vec<crate::pb::FetchedRecord>,
 }
 
-/// Build one control (transaction marker) batch. The marker
-/// is never returned to consumers, but its presence in the log
-/// distinguishes an aborted transaction's data batches: with
-/// read_committed the broker reports them in the aborted list.
-pub fn build_control_batch(
-    producer_id: i64,
-    producer_epoch: i16,
-    commit: bool,
-) -> Vec<u8> {
-    // Control record: version i16(0), type i16(0=ABORT,1=COMMIT),
-    // coordinator epoch i32(-1).
-    let mut rec_val = W::new();
-    rec_val.i16(0);
-    rec_val.i16(if commit { 1 } else { 0 });
-    rec_val.i32(-1);
-    // Empty (null-ish) key: control batches carry no key.
-    let mut rec = W::new();
-    rec.i8(0); // attributes
-    rec.varlong(0); // timestamp delta
-    rec.varint(0); // offset delta
-    // Control record key: i16 version(0) + i16 type(0=ABORT,1=COMMIT).
-    let mut rec_key = W::new();
-    rec_key.i16(0);
-    rec_key.i16(if commit { 1 } else { 0 });
-    rec.varint(rec_key.0.len() as i64);
-    rec.bytes(&rec_key.0);
-    rec.varint(rec_val.0.len() as i64);
-    rec.bytes(&rec_val.0);
-    rec.varint(0); // no headers
-    let mut payload = W::new();
-    payload.varint(rec.0.len() as i64);
-    payload.bytes(&rec.0);
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let mut attrs: i16 = 0;
-    attrs |= 1 << 5; // control flag
-    attrs |= 1 << 4; // transactional flag
-    let mut batch = W::new();
-    batch.i64(0); // base_offset (broker assigns)
-    let body_start = batch.0.len();
-    batch.i32(0); // batch_length placeholder
-    batch.i32(-1); // partition_leader_epoch
-    batch.i8(2); // magic v2
-    let crc_pos = batch.0.len();
-    batch.u32(0); // crc placeholder
-    batch.i16(attrs);
-    batch.i32(0); // last_offset_delta
-    batch.i64(now_ms);
-    batch.i64(now_ms);
-    batch.i64(producer_id);
-    batch.i16(producer_epoch);
-    batch.i32(-1); // base_sequence: none for control batches
-    batch.i32(1); // record count
-    batch.bytes(&payload.0);
-    let batch_len = (batch.0.len() - body_start - 4) as i32;
-    batch.0[body_start..body_start + 4].copy_from_slice(&batch_len.to_be_bytes());
-    let crc = crc32c(&batch.0[crc_pos + 4..]);
-    batch.0[crc_pos..crc_pos + 4].copy_from_slice(&crc.to_be_bytes());
-    batch.0
+impl FetchOutcome {
+    /// Bound a poll without skipping unread records in the last batch.
+    pub fn limit(&mut self, max_records: usize) {
+        if let Some(unread) = self.records.get(max_records) {
+            self.next_offset = unread.offset;
+            self.records.truncate(max_records);
+        }
+    }
 }
+
+/// Encode an offline transaction marker for fixtures and log tools.
+/// Only brokers append these. A producer finishes with EndTxn.
+pub fn build_control_batch(producer_id: i64, producer_epoch: i16, commit: bool) -> Vec<u8> {
+    let record = crate::pb::Record {
+        key: vec![0, 0, 0, u8::from(commit)], // version, ABORT or COMMIT
+        value: vec![0, 0, 255, 255, 255, 255], // version, coordinator epoch -1
+        ..Default::default()
+    };
+    encode_batch(&[record], 0, producer_id, producer_epoch, -1, TRANSACTIONAL | CONTROL)
+        .expect("uncompressed control batch")
+}
+
+const TRANSACTIONAL: i16 = 1 << 4;
+const CONTROL: i16 = 1 << 5;
 
 /// Build one v2 record batch. `base_sequence` is -1 for
 /// non-idempotent producers.
@@ -1699,6 +1852,18 @@ pub fn build_record_batch(
     producer_epoch: i16,
     base_sequence: i32,
     transactional: bool,
+) -> Result<Vec<u8>, String> {
+    let flags = if transactional { TRANSACTIONAL } else { 0 };
+    encode_batch(records, codec, producer_id, producer_epoch, base_sequence, flags)
+}
+
+fn encode_batch(
+    records: &[crate::pb::Record],
+    codec: u8,
+    producer_id: i64,
+    producer_epoch: i16,
+    base_sequence: i32,
+    flags: i16,
 ) -> Result<Vec<u8>, String> {
     let mut payload = W::new();
     let now_ms = std::time::SystemTime::now()
@@ -1738,10 +1903,7 @@ pub fn build_record_batch(
         payload.bytes(&rb.0);
     }
     let payload = codecs::compress(codec, &payload.0)?;
-    let mut attrs: i16 = (codec & 0x7) as i16;
-    if transactional {
-        attrs |= 1 << 4;
-    }
+    let attrs = i16::from(codec & 0x7) | flags;
     let mut batch = W::new();
     batch.i64(0); // base_offset (relative)
     let body_start = batch.0.len();
@@ -1766,8 +1928,59 @@ pub fn build_record_batch(
     Ok(batch.0)
 }
 
-fn read_offset_partition(r: &mut R<'_>) -> Result<(i64, i64, i32), Status> {
-    let _p = r.i32().map_err(bad)?;
+// These calls send exactly one topic and partition. Both flexible and
+// legacy responses must identify that pair before we accept an offset,
+// a successful write or a batch of records. OffsetFetch can return an
+// empty topic list with a group-level error.
+fn read_partition_key(
+    r: &mut R<'_>,
+    topic: &str,
+    partition: i32,
+    flexible: bool,
+) -> Result<bool, Status> {
+    let count = |r: &mut R<'_>| {
+        if flexible {
+            r.carr().map_err(bad)?.ok_or_else(|| bad("kafka: null response array"))
+        } else {
+            usize::try_from(r.arr32().map_err(bad)?).map_err(|_| bad("kafka: negative response count"))
+        }
+    };
+    match count(r)? {
+        0 => return Ok(false),
+        1 => {}
+        _ => return Err(bad("kafka: expected one response topic")),
+    }
+    let name = if flexible { r.cstr() } else { r.str16() }.map_err(bad)?;
+    if name != topic || count(r)? != 1 || r.i32().map_err(bad)? != partition {
+        return Err(bad("kafka: response does not match the requested topic and partition"));
+    }
+    Ok(true)
+}
+
+fn require_partition(
+    r: &mut R<'_>,
+    topic: &str,
+    partition: i32,
+    flexible: bool,
+) -> Result<(), Status> {
+    if !read_partition_key(r, topic, partition, flexible)? {
+        return Err(bad("kafka: response missing partition"));
+    }
+    Ok(())
+}
+
+// OffsetCommit and TxnOffsetCommit have the same response layout.
+fn committed_partition(resp: &[u8], topic: &str, partition: i32) -> Result<i32, Status> {
+    let mut r = R::new(resp);
+    let _throttle = r.i32().map_err(bad)?;
+    require_partition(&mut r, topic, partition, true)?;
+    let err = r.i16().map_err(bad)? as i32;
+    r.skip_tagged().map_err(bad)?;
+    Ok(err)
+}
+
+fn read_offset_partition(r: &mut R<'_>, topic: &str, partition: i32) -> Result<(i64, i64, i32), Status> {
+    require_partition(r, topic, partition, true)?;
     let err = r.i16().map_err(bad)? as i32;
     let ts = r.i64().map_err(bad)?;
     let off = r.i64().map_err(bad)?;
@@ -1780,6 +1993,9 @@ fn read_offset_partition(r: &mut R<'_>) -> Result<(i64, i64, i32), Status> {
 fn list_offsets_v6_preserves_partition_errors() {
     // The broker can return UNKNOWN_TOPIC_OR_PARTITION during topic creation.
     let mut body = W::new();
+    body.carr(1);
+    body.cstr("events");
+    body.carr(1);
     body.i32(0);
     body.i16(3);
     body.i64(-1);
@@ -1787,7 +2003,7 @@ fn list_offsets_v6_preserves_partition_errors() {
     body.i32(-1); // unknown leader epoch
     body.tagged_none();
     let mut reader = R::new(&body.0);
-    assert_eq!(read_offset_partition(&mut reader).unwrap(), (-1, -1, 3));
+    assert_eq!(read_offset_partition(&mut reader, "events", 0).unwrap(), (-1, -1, 3));
     assert_eq!(reader.remaining(), 0);
 }
 
@@ -1828,7 +2044,7 @@ impl Broker {
             let outcome = self
                 .produce_on(&leader, topic, partition, &batch, acks, timeout_ms, transactional_id)
                 .await?;
-            if !matches!(outcome.error_code, 3 | 5 | 6) || attempt == 9 {
+            if !topic_pending(outcome.error_code, false) || attempt == 9 {
                 return Ok(outcome);
             }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -1858,7 +2074,7 @@ impl Broker {
             body.cstr(topic);
             body.carr(1);
             body.i32(partition);
-            body.cbytes(&batch);
+            body.cbytes(batch);
             body.tagged_none(); // partition
             body.tagged_none(); // topic
             body.tagged_none(); // request
@@ -1871,59 +2087,39 @@ impl Broker {
             body.str16(topic);
             body.arr32(1);
             body.i32(partition);
-            body.bytes32(&batch);
+            body.bytes32(batch);
+        }
+        if acks == 0 {
+            // Kafka never replies to acks=0. Success here describes the local
+            // write only. There is no broker offset or append timestamp.
+            conn.prepare_request().await?;
+            conn.write_request(API_PRODUCE, ver, &body, flexible).await?;
+            conn.poisoned = false;
+            return Ok(ProduceOutcome {
+                partition, base_offset: -1, log_append_time_ms: -1, error_code: 0,
+            });
         }
         let resp = conn.request(API_PRODUCE, ver, body, flexible).await?;
-        if !flexible {
-            // Legacy ProduceResponse also puts throttle last.
-            let mut r = R::new(&resp);
-            let n = r.arr32().map_err(bad)?;
-            for _ in 0..n.max(0) {
-                let _name = r.str16().map_err(bad)?;
-                let np = r.arr32().map_err(bad)?;
-                for _ in 0..np.max(0) {
-                    let part = r.i32().map_err(bad)?;
-                    let err = r.i16().map_err(bad)? as i32;
-                    let base = r.i64().map_err(bad)?;
-                    let log_time = r.i64().map_err(bad)?;
-                    let _log_start = r.i64().map_err(bad)?;
-                    return Ok(ProduceOutcome { partition: part, base_offset: base, log_append_time_ms: log_time, error_code: err });
-                }
-            }
-            return Err(bad("kafka: produce response missing partition"));
-        }
-        // ProduceResponse is unusual: Responses first, throttle last.
-        if std::env::var("KAFKA_DEBUG").is_ok() {
-            let hex: String = resp.iter().map(|b| format!("{b:02x}")).collect();
-            eprintln!("produce resp ({} bytes): {hex}", resp.len());
-        }
+        // Both response versions put the throttle after the results.
         let mut r = R::new(&resp);
-        let n = r.carr_len().map_err(bad)?;
-        for _ in 0..n {
-            let _name = r.cstr().map_err(bad)?;
-            let np = r.carr_len().map_err(bad)?;
-            for _ in 0..np {
-                let part = r.i32().map_err(bad)?;
-                let err = r.i16().map_err(bad)? as i32;
-                let base = r.i64().map_err(bad)?;
-                let log_time = r.i64().map_err(bad)?;
-                let _log_start = r.i64().map_err(bad)?;
-                let nrec_errs = r.carr_len().map_err(bad)?;
-                for _ in 0..nrec_errs {
-                    let _batch_index = r.i32().map_err(bad)?;
-                    let _batch_msg = r.cstr_opt().map_err(bad)?;
-                    r.skip_tagged().map_err(bad)?;
-                }
-                let _msg = r.cstr_opt().map_err(bad)?;
+        require_partition(&mut r, topic, partition, flexible)?;
+        let error_code = r.i16().map_err(bad)? as i32;
+        let base_offset = r.i64().map_err(bad)?;
+        let log_append_time_ms = r.i64().map_err(bad)?;
+        let _log_start = r.i64().map_err(bad)?;
+        if flexible {
+            let nrec_errs = r.carr_len().map_err(bad)?;
+            for _ in 0..nrec_errs {
+                let _batch_index = r.i32().map_err(bad)?;
+                let _batch_msg = r.cstr_opt().map_err(bad)?;
                 r.skip_tagged().map_err(bad)?;
-                return Ok(ProduceOutcome { partition: part, base_offset: base, log_append_time_ms: log_time, error_code: err });
             }
+            let _msg = r.cstr_opt().map_err(bad)?;
             r.skip_tagged().map_err(bad)?;
         }
-        Err(bad("kafka: produce response missing partition"))
+        Ok(ProduceOutcome { partition, base_offset, log_append_time_ms, error_code })
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     pub async fn fetch_on(
         &self,
@@ -1963,69 +2159,51 @@ impl Broker {
         let resp = c.request(API_FETCH, ver, body, true).await?;
         let mut r = R::new(&resp);
         let _throttle = r.i32().map_err(bad)?;
-        let _err = r.i16().map_err(bad)?;
+        let error_code = r.i16().map_err(bad)? as i32;
         let _session = r.i32().map_err(bad)?;
-        let n = r.carr_len().map_err(bad)?;
-        for _ in 0..n {
-            let _name = r.cstr().map_err(bad)?;
-            let np = r.carr_len().map_err(bad)?;
-            for _ in 0..np {
-                let _part = r.i32().map_err(bad)?;
-                let err = r.i16().map_err(bad)? as i32;
-                let hw = r.i64().map_err(bad)?;
-                let lso = r.i64().map_err(bad)?;
-                let _log_start = r.i64().map_err(bad)?;
-                // v12: no diverging-epoch/current-leader/snapshot
-                // fields (those arrive in later versions).
-                let mut aborted: Vec<(i64, i64)> = Vec::new();
-                if let Some(count) = r.carr().map_err(bad)? {
-                    for _ in 0..count {
-                        let pid = r.i64().map_err(bad)?;
-                        let first = r.i64().map_err(bad)?;
-                        r.skip_tagged().map_err(bad)?;
-                        aborted.push((pid, first));
-                    }
-                }
-                let _preferred = r.i32().map_err(bad)?;
-                let records_bytes = r.cbytes_opt().map_err(bad)?.unwrap_or_default();
-                r.skip_tagged().map_err(bad)?;
-                let mut records = if err == 0 && !records_bytes.is_empty() {
-                    parse_record_batches_tagged(&records_bytes).map_err(bad)?
-                } else {
-                    Vec::new()
-                };
-                if read_committed {
-                    // Belt-and-braces isolation: some brokers
-                    // return open/aborted transactional batches
-                    // under read_committed without listing them
-                    // as aborted. Drop anything at/after the last
-                    // stable offset and anything from an aborted
-                    // producer (tagged at parse time). Control
-                    // records themselves are filtered separately
-                    // below, on both paths.
-                    records.retain(|rec| {
-                        rec.offset < lso
-                            && !aborted.iter().any(|(pid, first)| {
-                                rec.producer_id == *pid && rec.offset >= *first
-                            })
-                    });
-                }
-                // Control batches are transaction markers, never
-                // user data, under either isolation level.
-                records.retain(|rec| !rec.control);
-                let records: Vec<crate::pb::FetchedRecord> =
-                    records.into_iter().map(|t| t.record).collect();
-                return Ok(FetchOutcome {
-                    high_watermark: hw,
-                    last_stable_offset: lso,
-                    aborted,
-                    error_code: err,
-                    records,
-                });
-            }
-            r.skip_tagged().map_err(bad)?;
+        if error_code != 0 {
+            return Ok(FetchOutcome {
+                high_watermark: -1,
+                last_stable_offset: -1,
+                next_offset: offset,
+                aborted: Vec::new(),
+                error_code,
+                records: Vec::new(),
+            });
         }
-        Err(bad("kafka: fetch response missing partition"))
+        require_partition(&mut r, topic, partition, true)?;
+        let err = r.i16().map_err(bad)? as i32;
+        let hw = r.i64().map_err(bad)?;
+        let lso = r.i64().map_err(bad)?;
+        let _log_start = r.i64().map_err(bad)?;
+        // v12: no diverging-epoch/current-leader/snapshot
+        // fields (those arrive in later versions).
+        let mut aborted: Vec<(i64, i64)> = Vec::new();
+        if let Some(count) = r.carr().map_err(bad)? {
+            for _ in 0..count {
+                let pid = r.i64().map_err(bad)?;
+                let first = r.i64().map_err(bad)?;
+                r.skip_tagged().map_err(bad)?;
+                aborted.push((pid, first));
+            }
+        }
+        let _preferred = r.i32().map_err(bad)?;
+        let records_bytes = r.cbytes_opt().map_err(bad)?.unwrap_or_default();
+        r.skip_tagged().map_err(bad)?;
+        let (records, next_offset) = if err == 0 {
+            fetch_page(&records_bytes, offset, read_committed.then_some(lso), &aborted)
+                .map_err(bad)?
+        } else {
+            (Vec::new(), offset)
+        };
+        Ok(FetchOutcome {
+            high_watermark: hw,
+            last_stable_offset: lso,
+            next_offset,
+            aborted,
+            error_code: err,
+            records,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2096,16 +2274,7 @@ impl Broker {
         let resp = conn.request(API_LIST_OFFSETS, ver, body, true).await?;
         let mut r = R::new(&resp);
         let _throttle = r.i32().map_err(bad)?;
-        let n = r.carr_len().map_err(bad)?;
-        for _ in 0..n {
-            let _name = r.cstr().map_err(bad)?;
-            let np = r.carr_len().map_err(bad)?;
-            for _ in 0..np {
-                return read_offset_partition(&mut r);
-            }
-            r.skip_tagged().map_err(bad)?;
-        }
-        Err(bad("kafka: list_offsets response missing partition"))
+        read_offset_partition(&mut r, topic, partition)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2139,7 +2308,7 @@ impl Broker {
             .await
             {
                 Ok(code) => {
-                    if matches!(code, 14 | 15 | 16) && attempt < 11 {
+                    if coordinator_pending(code) && attempt < 11 {
                         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                         continue;
                     }
@@ -2192,21 +2361,7 @@ impl Broker {
         body.tagged_none();
         body.tagged_none();
         let resp = conn.request(API_OFFSET_COMMIT, ver, body, true).await?;
-        let mut r = R::new(&resp);
-        let _throttle = r.i32().map_err(bad)?;
-        let n = r.carr_len().map_err(bad)?;
-        for _ in 0..n {
-            let _name = r.cstr().map_err(bad)?;
-            let np = r.carr_len().map_err(bad)?;
-            for _ in 0..np {
-                let _p = r.i32().map_err(bad)?;
-                let err = r.i16().map_err(bad)? as i32;
-                r.skip_tagged().map_err(bad)?;
-                return Ok(err);
-            }
-            r.skip_tagged().map_err(bad)?;
-        }
-        Err(bad("kafka: offset_commit response missing partition"))
+        committed_partition(&resp, topic, partition)
     }
 
     pub async fn offset_fetch(&self, group: &str, topic: &str, partition: i32) -> Result<(i64, String, i32), Status> {
@@ -2225,23 +2380,22 @@ impl Broker {
         let resp = conn.request(API_OFFSET_FETCH, ver, body, true).await?;
         let mut r = R::new(&resp);
         let _throttle = r.i32().map_err(bad)?;
-        let n = r.carr_len().map_err(bad)?;
-        for _ in 0..n {
-            let _name = r.cstr().map_err(bad)?;
-            let np = r.carr_len().map_err(bad)?;
-            for _ in 0..np {
-                let _p = r.i32().map_err(bad)?;
-                let off = r.i64().map_err(bad)?;
-                let _epoch = r.i32().map_err(bad)?;
-                let meta = r.cstr_opt().map_err(bad)?.unwrap_or_default();
-                let err = r.i16().map_err(bad)? as i32;
-                r.skip_tagged().map_err(bad)?;
-                return Ok((off, meta, err));
-            }
-            r.skip_tagged().map_err(bad)?;
+        let (off, meta, partition_error) = if read_partition_key(&mut r, topic, partition, true)? {
+            let off = r.i64().map_err(bad)?;
+            let _epoch = r.i32().map_err(bad)?;
+            let meta = r.cstr_opt().map_err(bad)?.unwrap_or_default();
+            let err = r.i16().map_err(bad)? as i32;
+            r.skip_tagged().map_err(bad)?; // partition
+            r.skip_tagged().map_err(bad)?; // topic
+            (off, meta, err)
+        } else {
+            (-1, String::new(), 0)
+        };
+        let group_error = r.i16().map_err(bad)? as i32;
+        if group_error != 0 {
+            return Ok((-1, String::new(), group_error));
         }
-        let err = r.i16().map_err(bad)? as i32;
-        Ok((-1, String::new(), err))
+        Ok((off, meta, partition_error))
     }
 }
 
@@ -2268,13 +2422,58 @@ pub fn parse_record_batches(data: &[u8]) -> Result<Vec<crate::pb::FetchedRecord>
         .collect())
 }
 
+// Fetch can begin in the middle of a batch. Process all marker keys in
+// order, even before the requested offset. An abort covers only the
+// transactional records up to the corresponding marker for that producer.
+fn fetch_page(
+    data: &[u8],
+    offset: i64,
+    stable: Option<i64>,
+    aborted: &[(i64, i64)],
+) -> Result<(Vec<crate::pb::FetchedRecord>, i64), String> {
+    let (records, end) = decode_batches(data)?;
+    let limit = stable.unwrap_or(i64::MAX);
+    let mut pending = if stable.is_some() { aborted.to_vec() } else { Vec::new() };
+    pending.sort_unstable_by_key(|&(_, first)| first);
+    let mut starts = pending.into_iter().peekable();
+    let mut hidden = HashSet::new();
+    let visible = records.into_iter().filter_map(|r| {
+        while let Some((pid, _)) = starts.next_if(|&(_, first)| first <= r.offset) {
+            hidden.insert(pid);
+        }
+        if r.control {
+            if r.record.key == [0, 0, 0, 0] { // control version 0, ABORT
+                hidden.remove(&r.producer_id);
+            }
+            return None;
+        }
+        if r.offset < offset || r.offset >= limit
+            || (r.transactional && hidden.contains(&r.producer_id))
+        {
+            return None;
+        }
+        Some(r.record)
+    }).collect();
+    // Advance past fetched data only. Neither the high watermark nor the
+    // stable offset proves that we received the intermediate batches.
+    Ok((visible, end.min(limit).max(offset)))
+}
+
 pub fn parse_record_batches_tagged(data: &[u8]) -> Result<Vec<TaggedRecord>, String> {
+    decode_batches(data).map(|(records, _)| records)
+}
+
+fn decode_batches(data: &[u8]) -> Result<(Vec<TaggedRecord>, i64), String> {
+    let mut end = 0;
     let mut out = Vec::new();
     let mut pos = 0usize;
     while pos + 61 <= data.len() {
         let mut r = R::new(&data[pos..]);
         let base_offset = r.i64()?;
-        let batch_len = r.i32()? as usize;
+        let batch_len = r.i32()?;
+        if batch_len < 49 {
+            return Err("kafka: invalid batch length".into());
+        }
         let _epoch = r.i32()?;
         let magic = r.i8()?;
         if magic != 2 {
@@ -2282,7 +2481,7 @@ pub fn parse_record_batches_tagged(data: &[u8]) -> Result<Vec<TaggedRecord>, Str
         }
         let _crc = r.u32()?;
         let attrs = r.i16()?;
-        let _last_delta = r.i32()?;
+        let last_delta = r.i32()?;
         let base_ts = r.i64()?;
         let _max_ts = r.i64()?;
         let batch_pid = r.i64()?;
@@ -2290,14 +2489,20 @@ pub fn parse_record_batches_tagged(data: &[u8]) -> Result<Vec<TaggedRecord>, Str
         let _seq = r.i32()?;
         let count = r.i32()?;
         let header_len = 61usize;
-        let total = 8 + 4 + batch_len;
-        if pos + total > data.len() {
-            break;
+        let total = 12 + batch_len as usize;
+        if total > data.len() - pos {
+            break; // incomplete trailing batch
         }
+        if count < 0 || last_delta < 0 {
+            return Err("kafka: invalid batch record count or final offset".into());
+        }
+        let next = base_offset.checked_add(i64::from(last_delta) + 1)
+            .ok_or("kafka: batch offset overflow")?;
+        end = end.max(next);
         let records_end = pos + total;
         let payload_start = pos + header_len;
         let codec = (attrs & 0x7) as u8;
-        let control = attrs & (1 << 5) != 0;
+        let control = attrs & CONTROL != 0;
         let raw = &data[payload_start..records_end];
         let payload;
         let payload_ref: &[u8] = if codec != 0 {
@@ -2313,6 +2518,9 @@ pub fn parse_record_batches_tagged(data: &[u8]) -> Result<Vec<TaggedRecord>, Str
                 let _attr = rr.i8()?;
                 let ts_delta = rr.varint()?;
                 let off_delta = rr.varint()?;
+                if !(0..=i64::from(last_delta)).contains(&off_delta) {
+                    return Err("kafka: invalid record offset delta".into());
+                }
                 let klen = rr.varint()?;
                 let key_null = klen < 0;
                 let key = if key_null { Vec::new() } else { rr.take(klen as usize)?.to_vec() };
@@ -2335,7 +2543,7 @@ pub fn parse_record_batches_tagged(data: &[u8]) -> Result<Vec<TaggedRecord>, Str
                     offset: base_offset + off_delta,
                     producer_id: batch_pid,
                     control,
-                    transactional: attrs & (1 << 4) != 0,
+                    transactional: attrs & TRANSACTIONAL != 0,
                     record: crate::pb::FetchedRecord {
                         offset: base_offset + off_delta,
                         timestamp_ms: base_ts + ts_delta,
@@ -2349,9 +2557,8 @@ pub fn parse_record_batches_tagged(data: &[u8]) -> Result<Vec<TaggedRecord>, Str
             }
         }
         pos += total;
-        let _ = r;
     }
-    Ok(out)
+    Ok((out, end))
 }
 
 pub struct JoinOutcome {
@@ -2408,7 +2615,7 @@ impl Broker {
             let pid = r.i64().map_err(bad)?;
             let epoch = r.i16().map_err(bad)?;
             last = (pid, epoch, err);
-            if !matches!(err, 14 | 15 | 16) || attempt == 19 {
+            if (!coordinator_pending(err) && err != CONCURRENT_TRANSACTIONS) || attempt == 19 {
                 break;
             }
             drop(c);
@@ -2424,41 +2631,45 @@ impl Broker {
         producer_epoch: i16,
         topics: Vec<(String, Vec<i32>)>,
     ) -> Result<Vec<(String, i32, i32)>, Status> {
-        let conn = self.coordinator(transactional_id, 1).await?;
-        let mut c = conn.lock().await;
-        let ver = c.supports(API_ADD_PARTITIONS_TO_TXN, 3)?;
-        // v3 is the flat layout (per-transaction list is v4+).
-        let mut body = W::new();
-        body.cstr(transactional_id);
-        body.i64(producer_id);
-        body.i16(producer_epoch);
-        body.carr(topics.len());
-        for (name, parts) in &topics {
-            body.cstr(name);
-            body.carr(parts.len());
-            for p in parts {
-                body.i32(*p);
+        retry_pending(|| async {
+            let conn = self.coordinator(transactional_id, 1).await?;
+            let mut c = conn.lock().await;
+            let ver = c.supports(API_ADD_PARTITIONS_TO_TXN, 3)?;
+            // v3 is the flat layout (per-transaction list is v4+).
+            let mut body = W::new();
+            body.cstr(transactional_id);
+            body.i64(producer_id);
+            body.i16(producer_epoch);
+            body.carr(topics.len());
+            for (name, parts) in &topics {
+                body.cstr(name);
+                body.carr(parts.len());
+                for p in parts {
+                    body.i32(*p);
+                }
+                body.tagged_none();
             }
             body.tagged_none();
-        }
-        body.tagged_none();
-        let resp = c.request(API_ADD_PARTITIONS_TO_TXN, ver, body, true).await?;
-        let mut r = R::new(&resp);
-        let _throttle = r.i32().map_err(bad)?;
-        let n = r.carr_len().map_err(bad)?;
-        let mut out = Vec::new();
-        for _ in 0..n {
-            let name = r.cstr().map_err(bad)?;
-            let np = r.carr_len().map_err(bad)?;
-            for _ in 0..np {
-                let part = r.i32().map_err(bad)?;
-                let err = r.i16().map_err(bad)? as i32;
+            let resp = c.request(API_ADD_PARTITIONS_TO_TXN, ver, body, true).await?;
+            let mut r = R::new(&resp);
+            let _throttle = r.i32().map_err(bad)?;
+            let n = r.carr_len().map_err(bad)?;
+            let mut out = Vec::new();
+            for _ in 0..n {
+                let name = r.cstr().map_err(bad)?;
+                let np = r.carr_len().map_err(bad)?;
+                for _ in 0..np {
+                    let part = r.i32().map_err(bad)?;
+                    let err = r.i16().map_err(bad)? as i32;
+                    r.skip_tagged().map_err(bad)?;
+                    out.push((name.clone(), part, err));
+                }
                 r.skip_tagged().map_err(bad)?;
-                out.push((name.clone(), part, err));
             }
-            r.skip_tagged().map_err(bad)?;
-        }
-        Ok(out)
+            check_enrollment(&topics, &out)?;
+            let pending = transaction_pending(&out);
+            Ok((out, pending))
+        }).await
     }
 
     pub async fn add_offsets_to_txn(
@@ -2468,27 +2679,30 @@ impl Broker {
         producer_id: i64,
         producer_epoch: i16,
     ) -> Result<i32, Status> {
-        let conn = self.coordinator(transactional_id, 1).await?;
-        let mut c = conn.lock().await;
-        let (ver, flexible) = c.pick(API_ADD_OFFSETS_TO_TXN, 3, 1)?;
-        let mut body = W::new();
-        if flexible {
-            body.cstr(transactional_id);
-            body.i64(producer_id);
-            body.i16(producer_epoch);
-            body.cstr(group_id);
-            body.tagged_none();
-        } else {
-            // v1 (non-flexible), e.g. Redpanda.
-            body.str16(transactional_id);
-            body.i64(producer_id);
-            body.i16(producer_epoch);
-            body.str16(group_id);
-        }
-        let resp = c.request(API_ADD_OFFSETS_TO_TXN, ver, body, flexible).await?;
-        let mut r = R::new(&resp);
-        let _throttle = r.i32().map_err(bad)?;
-        Ok(r.i16().map_err(bad)? as i32)
+        retry_pending(|| async {
+            let conn = self.coordinator(transactional_id, 1).await?;
+            let mut c = conn.lock().await;
+            let (ver, flexible) = c.pick(API_ADD_OFFSETS_TO_TXN, 3, 1)?;
+            let mut body = W::new();
+            if flexible {
+                body.cstr(transactional_id);
+                body.i64(producer_id);
+                body.i16(producer_epoch);
+                body.cstr(group_id);
+                body.tagged_none();
+            } else {
+                // v1 (non-flexible), e.g. Redpanda.
+                body.str16(transactional_id);
+                body.i64(producer_id);
+                body.i16(producer_epoch);
+                body.str16(group_id);
+            }
+            let resp = c.request(API_ADD_OFFSETS_TO_TXN, ver, body, flexible).await?;
+            let mut r = R::new(&resp);
+            let _throttle = r.i32().map_err(bad)?;
+            let code = r.i16().map_err(bad)? as i32;
+            Ok((code, code == CONCURRENT_TRANSACTIONS))
+        }).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2528,54 +2742,26 @@ impl Broker {
         body.tagged_none();
         body.tagged_none();
         let resp = c.request(API_TXN_OFFSET_COMMIT, ver, body, true).await?;
-        let mut r = R::new(&resp);
-        let _throttle = r.i32().map_err(bad)?;
-        let n = r.carr_len().map_err(bad)?;
-        for _ in 0..n {
-            let _name = r.cstr().map_err(bad)?;
-            let np = r.carr_len().map_err(bad)?;
-            for _ in 0..np {
-                let _p = r.i32().map_err(bad)?;
-                let err = r.i16().map_err(bad)? as i32;
-                r.skip_tagged().map_err(bad)?;
-                return Ok(err);
-            }
-            r.skip_tagged().map_err(bad)?;
-        }
-        Err(bad("kafka: txn_offset_commit response missing partition"))
+        committed_partition(&resp, topic, partition)
     }
 
-    /// Write an ABORT/COMMIT control batch to each partition the
-    /// transaction touched. Brokers normally append these markers
-    /// themselves when EndTxn completes; Redpanda opens the txn
-    /// without markers, so the proxy appends them (idempotent on
-    /// Kafka: a duplicate abort marker hits the aborted list and
-    /// stays invisible either way) so read_committed hides
-    /// aborted data on both brokers.
+    /// Compatibility shim for callers which used to call this after EndTxn.
+    /// Brokers arrange transaction markers. Producers must never submit a
+    /// control batch through the Produce API.
+    #[deprecated(note = "end_txn is sufficient, transaction markers belong to the broker")]
     pub async fn write_txn_markers(
         &self,
-        partitions: &[(String, i32)],
-        producer_id: i64,
-        producer_epoch: i16,
-        commit: bool,
-        transactional_id: &str,
+        _partitions: &[(String, i32)],
+        _producer_id: i64,
+        _producer_epoch: i16,
+        _commit: bool,
+        _transactional_id: &str,
     ) -> Result<(), Status> {
-        let batch = build_control_batch(producer_id, producer_epoch, commit);
-        for (topic, partition) in partitions {
-            let conn = self.leader_conn(topic, *partition).await?;
-            let outcome = self
-                .produce_on(&conn, topic, *partition, &batch, -1, 30_000, Some(transactional_id))
-                .await?;
-            if outcome.error_code != 0 {
-                eprintln!(
-                    "kafka: txn marker write to {topic}:{partition} returned {}",
-                    outcome.error_code
-                );
-            }
-        }
         Ok(())
     }
 
+    /// Complete the transaction. Visibility advances when the coordinator's
+    /// markers reach each partition, which can happen after the response.
     pub async fn end_txn(
         &self,
         transactional_id: &str,
@@ -2737,88 +2923,22 @@ impl Broker {
     /// Topic name <-> id (UUID) maps from Metadata at v10+
     /// (KIP-516 topic ids). Empty maps when the broker's
     /// Metadata max version predates topic ids.
-    pub async fn topic_id_maps(
-        &self,
-        topics: &[String],
-    ) -> Result<
-        (
-            std::collections::HashMap<String, [u8; 16]>,
-            std::collections::HashMap<[u8; 16], String>,
-        ),
-        Status,
-    > {
-        let boot = self.bootstrap().await?;
-        let mut conn = boot.lock().await;
-        let ver = conn.negotiate(API_METADATA, 12)?;
-        let mut by_name = std::collections::HashMap::new();
-        let mut by_id = std::collections::HashMap::new();
-        if ver < 10 {
-            return Ok((by_name, by_id));
-        }
-        let mut body = W::new();
-        if topics.is_empty() {
-            body.uvarint(0);
-        } else {
-            body.carr(topics.len());
-            for t in topics {
-                body.bytes(&[0u8; 16]); // topic id: zero = by name
-                body.cstr_opt(Some(t));
-                body.tagged_none();
+    pub async fn topic_id_maps(&self, topics: &[String]) -> Result<TopicIds, Status> {
+        retry_pending(|| async {
+            let boot = self.bootstrap().await?;
+            let mut conn = boot.lock().await;
+            let ver = conn.negotiate(API_METADATA, 12)?;
+            if ver < 10 {
+                return Ok((TopicIds::default(), false));
             }
-        }
-        body.i8(0); // allow_auto_topic_creation
-        body.i8(0); // include_cluster_authorized_operations
-        body.i8(0); // include_topic_authorized_operations
-        body.tagged_none();
-        let resp = conn.request(API_METADATA, ver, body, true).await?;
-        let mut r = R::new(&resp);
-        let _throttle = r.i32().map_err(bad)?;
-        let nb = r.carr_len().map_err(bad)?;
-        for _ in 0..nb {
-            let _node = r.i32().map_err(bad)?;
-            let _host = r.cstr().map_err(bad)?;
-            let _port = r.i32().map_err(bad)?;
-            let _rack = r.cstr_opt().map_err(bad)?;
-            r.skip_tagged().map_err(bad)?;
-        }
-        let _cluster = r.cstr_opt().map_err(bad)?;
-        let _controller = r.i32().map_err(bad)?;
-        let nt = r.carr_len().map_err(bad)?;
-        for _ in 0..nt {
-            let _err = r.i16().map_err(bad)?;
-            let name = r.cstr_opt().map_err(bad)?.unwrap_or_default();
-            let id_bytes = r.take(16).map_err(bad)?;
-            let mut id = [0u8; 16];
-            id.copy_from_slice(id_bytes);
-            let _internal = r.i8().map_err(bad)?;
-            let np = r.carr_len().map_err(bad)?;
-            for _ in 0..np {
-                let _perr = r.i16().map_err(bad)?;
-                let _pid = r.i32().map_err(bad)?;
-                let _leader = r.i32().map_err(bad)?;
-                let _epoch = r.i32().map_err(bad)?;
-                let nr = r.carr_len().map_err(bad)?;
-                for _ in 0..nr {
-                    let _ = r.i32().map_err(bad)?;
-                }
-                let ni = r.carr_len().map_err(bad)?;
-                for _ in 0..ni {
-                    let _ = r.i32().map_err(bad)?;
-                }
-                let no = r.carr_len().map_err(bad)?;
-                for _ in 0..no {
-                    let _ = r.i32().map_err(bad)?;
-                }
-                r.skip_tagged().map_err(bad)?;
-            }
-            let _ops = r.i32().map_err(bad)?;
-            r.skip_tagged().map_err(bad)?;
-            if !name.is_empty() && id != [0u8; 16] {
-                by_name.insert(name.clone(), id);
-                by_id.insert(id, name);
-            }
-        }
-        Ok((by_name, by_id))
+            let (reply, ids) = Self::metadata_exchange(&mut conn, ver, topics, false).await?;
+            let pending = partitions_pending(topics, &reply)
+                || (!topics.is_empty() && reply.topics.iter().any(|t| {
+                    t.error_code == 0 && !ids.0.contains_key(&t.name)
+                }));
+            Ok((ids, pending))
+        })
+        .await
     }
 
     /// KIP-848 ConsumerGroupHeartbeat (API 68): one heartbeat
@@ -2914,6 +3034,41 @@ impl Broker {
         })
     }
 
+    // Both group protocols describe members using the same assignment
+    // layout. Resolve missing topic names in one metadata round, after
+    // releasing the coordinator connection.
+    async fn resolve_members<M>(
+        &self,
+        pending: Vec<(M, DescribedAssignment)>,
+        assign: impl Fn(&mut M, Vec<crate::pb::TopicPartition>),
+    ) -> Vec<M> {
+        let needs_names = pending.iter().any(|(_, topics)| {
+            topics.iter().any(|(_, name, _)| name.is_empty())
+        });
+        let names = if needs_names {
+            self.topic_id_maps(&[]).await.unwrap_or_default().1
+        } else {
+            HashMap::new()
+        };
+        pending.into_iter().map(|(mut member, assignments)| {
+            let mut resolved = Vec::new();
+            for (id, name, partitions) in assignments {
+                let topic = if name.is_empty() {
+                    names.get(&id).cloned().unwrap_or_default()
+                } else {
+                    name
+                };
+                resolved.extend(partitions.into_iter().map(|partition| crate::pb::TopicPartition {
+                    topic: topic.clone(),
+                    partition,
+                    ..Default::default()
+                }));
+            }
+            assign(&mut member, resolved);
+            member
+        }).collect()
+    }
+
     /// KIP-848 ConsumerGroupDescribe (API 69) for one group,
     /// mapped onto the classic DescribedGroup shape
     /// (protocol_type "consumer"). Used when classic
@@ -2944,10 +3099,7 @@ impl Broker {
             protocol_type: "consumer".to_string(),
             ..Default::default()
         };
-        // Topic ids encountered in assignments resolve through
-        // one Metadata round, made after this response parses.
-        let mut pending: Vec<(String, String, String, Vec<([u8; 16], String, Vec<i32>)>)> =
-            Vec::new();
+        let mut pending = Vec::new();
         for _ in 0..n {
             described.error_code = r.i16().map_err(bad)? as i32;
             let _msg = r.cstr_opt().map_err(bad)?;
@@ -2972,52 +3124,15 @@ impl Broker {
                 let assignment = read_describe_assignment(&mut r)?;
                 let _target = read_describe_assignment(&mut r)?;
                 r.skip_tagged().map_err(bad)?;
-                pending.push((member_id, client_id, client_host, assignment));
+                pending.push((crate::pb::GroupMember {
+                    member_id, client_id, client_host,
+                    ..Default::default()
+                }, assignment));
             }
             let _authorized = r.i32().map_err(bad)?;
             r.skip_tagged().map_err(bad)?;
         }
-        let names: Vec<String> = pending
-            .iter()
-            .flat_map(|(_, _, _, a)| a.iter().map(|(_, name, _)| name.clone()))
-            .filter(|name| !name.is_empty())
-            .collect();
-        let (by_name, by_id) = if names.iter().all(|name| !name.is_empty())
-            && pending
-                .iter()
-                .all(|(_, _, _, a)| a.iter().all(|(_, name, _)| !name.is_empty()))
-        {
-            (Default::default(), Default::default())
-        } else {
-            self.topic_id_maps(&[]).await.unwrap_or_default()
-        };
-        let _ = by_name;
-        for (member_id, client_id, client_host, assignment) in pending {
-            described.members.push(crate::pb::GroupMember {
-                member_id,
-                client_id,
-                client_host,
-                assignment: assignment
-                    .into_iter()
-                    .flat_map(|(id, name, partitions)| {
-                        let topic = if !name.is_empty() {
-                            name
-                        } else {
-                            by_id.get(&id).cloned().unwrap_or_default()
-                        };
-                        partitions
-                            .into_iter()
-                            .map(move |partition| crate::pb::TopicPartition {
-                                topic: topic.clone(),
-                                partition,
-                                ..Default::default()
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .collect(),
-                ..Default::default()
-            });
-        }
+        described.members = self.resolve_members(pending, |m, parts| m.assignment = parts).await;
         Ok(described)
     }
 
@@ -3028,7 +3143,7 @@ impl Broker {
         group_id: &str,
     ) -> Result<crate::pb::ShareGroupDescription, Status> {
         let mut c = conn.lock().await;
-        let ver = c.negotiate(API_SHARE_GROUP_DESCRIBE, 1)?;
+        let ver = share_version(&c.versions, API_SHARE_GROUP_DESCRIBE)?;
         let mut body = W::new();
         body.carr(1);
         body.cstr(group_id);
@@ -3045,15 +3160,7 @@ impl Broker {
             group_id: group_id.to_string(),
             ..Default::default()
         };
-        // (member_id, epoch, client_id, client_host, topics, assignment)
-        let mut pending: Vec<(
-            String,
-            i32,
-            String,
-            String,
-            Vec<String>,
-            Vec<([u8; 16], String, Vec<i32>)>,
-        )> = Vec::new();
+        let mut pending = Vec::new();
         for _ in 0..n {
             described.error_code = r.i16().map_err(bad)? as i32;
             let _msg = r.cstr_opt().map_err(bad)?;
@@ -3076,55 +3183,16 @@ impl Broker {
                 }
                 let assignment = read_describe_assignment(&mut r)?;
                 r.skip_tagged().map_err(bad)?;
-                pending.push((
-                    member_id,
-                    member_epoch,
-                    client_id,
-                    client_host,
-                    subscribed,
-                    assignment,
-                ));
+                pending.push((crate::pb::ShareGroupMember {
+                    member_id, member_epoch, client_id, client_host,
+                    subscribed_topics: subscribed,
+                    ..Default::default()
+                }, assignment));
             }
             let _authorized = r.i32().map_err(bad)?;
             r.skip_tagged().map_err(bad)?;
         }
-        let needs_names = pending
-            .iter()
-            .any(|(_, _, _, _, _, a)| a.iter().any(|(_, name, _)| name.is_empty()));
-        let (_by_name, by_id) = if needs_names {
-            self.topic_id_maps(&[]).await.unwrap_or_default()
-        } else {
-            (Default::default(), Default::default())
-        };
-        for (member_id, member_epoch, client_id, client_host, subscribed, assignment) in pending
-        {
-            described.members.push(crate::pb::ShareGroupMember {
-                member_id,
-                member_epoch,
-                client_id,
-                client_host,
-                subscribed_topics: subscribed,
-                assignment: assignment
-                    .into_iter()
-                    .flat_map(|(id, name, partitions)| {
-                        let topic = if !name.is_empty() {
-                            name
-                        } else {
-                            by_id.get(&id).cloned().unwrap_or_default()
-                        };
-                        partitions
-                            .into_iter()
-                            .map(move |partition| crate::pb::TopicPartition {
-                                topic: topic.clone(),
-                                partition,
-                                ..Default::default()
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .collect(),
-                ..Default::default()
-            });
-        }
+        described.members = self.resolve_members(pending, |m, parts| m.assignment = parts).await;
         Ok(described)
     }
 
@@ -3148,7 +3216,7 @@ impl Broker {
     ) -> Result<ConsumerHeartbeat, Status> {
         let _ = group_instance_id;
         let mut c = conn.lock().await;
-        let ver = c.negotiate(API_SHARE_GROUP_HEARTBEAT, 1)?;
+        let ver = share_version(&c.versions, API_SHARE_GROUP_HEARTBEAT)?;
         let generated;
         let member_id = if member_id.is_empty() && member_epoch == 0 {
             generated = make_share_member_id();
@@ -3180,27 +3248,24 @@ impl Broker {
         let epoch = r.i32().map_err(bad)?;
         let interval = r.i32().map_err(bad)?;
         let mut assignment = None;
-        // Assignment is v1+; at v0 the body ends here.
-        if ver >= 1 {
-            let present = r.i8().map_err(bad)?;
-            if present > 0 {
-                let n = r.carr_len().map_err(bad)?;
-                let mut entries = Vec::new();
-                for _ in 0..n {
-                    let id_bytes = r.take(16).map_err(bad)?;
-                    let mut id = [0u8; 16];
-                    id.copy_from_slice(id_bytes);
-                    let np = r.carr_len().map_err(bad)?;
-                    let mut partitions = Vec::new();
-                    for _ in 0..np {
-                        partitions.push(r.i32().map_err(bad)?);
-                    }
-                    r.skip_tagged().map_err(bad)?;
-                    entries.push((id, partitions));
+        let present = r.i8().map_err(bad)?;
+        if present > 0 {
+            let n = r.carr_len().map_err(bad)?;
+            let mut entries = Vec::new();
+            for _ in 0..n {
+                let id_bytes = r.take(16).map_err(bad)?;
+                let mut id = [0u8; 16];
+                id.copy_from_slice(id_bytes);
+                let np = r.carr_len().map_err(bad)?;
+                let mut partitions = Vec::new();
+                for _ in 0..np {
+                    partitions.push(r.i32().map_err(bad)?);
                 }
-                assignment = Some(entries);
                 r.skip_tagged().map_err(bad)?;
+                entries.push((id, partitions));
             }
+            assignment = Some(entries);
+            r.skip_tagged().map_err(bad)?;
         }
         Ok(ConsumerHeartbeat {
             error_code,
@@ -3226,10 +3291,10 @@ impl Broker {
         max_wait_ms: i32,
         max_records: i32,
         topics: &[([u8; 16], Vec<i32>)],
-        acks: &[([u8; 16], i32, Vec<ShareAckBatch>)],
+        acks: &[PartitionAcks],
     ) -> Result<(i32, Vec<SharePartitionData>), Status> {
         let mut c = conn.lock().await;
-        let ver = c.negotiate(API_SHARE_FETCH, 2)?;
+        let ver = share_version(&c.versions, API_SHARE_FETCH)?;
         let mut body = W::new();
         body.cstr(group_id);
         body.cstr(member_id);
@@ -3238,7 +3303,9 @@ impl Broker {
         body.i32(1); // min_bytes
         body.i32(4 * 1024 * 1024); // max_bytes
         body.i32(max_records);
-        body.i32(0); // batch_size
+        // Match KafkaShareConsumer's acquisition batch size. Zero can
+        // split a record batch into redundant acquisition timers.
+        body.i32(max_records);
         if ver >= 2 {
             body.i8(0); // share_acquire_mode
             body.i8(0); // is_renew_ack
@@ -3295,22 +3362,11 @@ impl Broker {
                     }
                 }
                 r.skip_tagged().map_err(bad)?;
-                let mut records = Vec::new();
-                if perr == 0 && !records_bytes.is_empty() {
-                    for tagged in parse_record_batches_tagged(&records_bytes).map_err(bad)? {
-                        if tagged.control {
-                            continue;
-                        }
-                        let delivery = acquired
-                            .iter()
-                            .find(|(first, last, _)| {
-                                tagged.offset >= *first && tagged.offset <= *last
-                            })
-                            .map(|(_, _, d)| *d)
-                            .unwrap_or(1);
-                        records.push((tagged.record, tagged.offset, delivery));
-                    }
-                }
+                let records = if perr == 0 {
+                    acquired_records(&records_bytes, &mut acquired)?
+                } else {
+                    Vec::new()
+                };
                 out.push(SharePartitionData {
                     topic_id,
                     partition,
@@ -3331,10 +3387,10 @@ impl Broker {
         group_id: &str,
         member_id: &str,
         session_epoch: i32,
-        acks: &[([u8; 16], i32, Vec<ShareAckBatch>)],
+        acks: &[PartitionAcks],
     ) -> Result<i32, Status> {
         let mut c = conn.lock().await;
-        let ver = c.negotiate(API_SHARE_ACKNOWLEDGE, 2)?;
+        let ver = share_version(&c.versions, API_SHARE_ACKNOWLEDGE)?;
         let mut body = W::new();
         body.cstr(group_id);
         body.cstr(member_id);
@@ -3343,8 +3399,7 @@ impl Broker {
             body.i8(0); // is_renew_ack
         }
         // Group ack entries by topic id.
-        let mut by_topic: Vec<([u8; 16], Vec<&([u8; 16], i32, Vec<ShareAckBatch>)>)> =
-            Vec::new();
+        let mut by_topic: Vec<([u8; 16], Vec<&PartitionAcks>)> = Vec::new();
         for entry in acks {
             match by_topic.iter_mut().find(|(id, _)| *id == entry.0) {
                 Some((_, parts)) => parts.push(entry),
@@ -3394,6 +3449,34 @@ impl Broker {
     }
 }
 
+// A broker can retransmit a complete batch when only a few of its
+// offsets were released. The acquisition ranges identify which records
+// belong to this member and carry their actual delivery counts.
+fn acquired_records(
+    bytes: &[u8],
+    acquired: &mut [(i64, i64, i32)],
+) -> Result<Vec<(crate::pb::FetchedRecord, i64, i32)>, Status> {
+    if acquired.is_empty() || bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    acquired.sort_unstable_by_key(|range| range.0);
+    let mut records = Vec::new();
+    let mut ranges = acquired.iter().peekable();
+    for tagged in parse_record_batches_tagged(bytes).map_err(bad)? {
+        if tagged.control {
+            continue;
+        }
+        while ranges.peek().is_some_and(|(_, last, _)| *last < tagged.offset) {
+            ranges.next();
+        }
+        let Some(&&(first, _, delivery)) = ranges.peek() else { break };
+        if first <= tagged.offset {
+            records.push((tagged.record, tagged.offset, delivery));
+        }
+    }
+    Ok(records)
+}
+
 /// KIP-932 ShareFetch result for one partition.
 pub struct SharePartitionData {
     pub topic_id: [u8; 16],
@@ -3402,6 +3485,9 @@ pub struct SharePartitionData {
     /// (record, offset, delivery_count)
     pub records: Vec<(crate::pb::FetchedRecord, i64, i32)>,
 }
+
+/// Topic ID, partition and the acknowledgement batches for that partition.
+pub type PartitionAcks = ([u8; 16], i32, Vec<ShareAckBatch>);
 
 /// One ShareAcknowledge batch: [first, last] offsets sharing
 /// an ack type (1 ACCEPT, 2 RELEASE, 3 REJECT).
@@ -3421,12 +3507,14 @@ fn write_ack_batches(body: &mut W, batches: &[ShareAckBatch]) {
     }
 }
 
+type DescribedAssignment = Vec<([u8; 16], String, Vec<i32>)>;
+
 /// One ConsumerGroupDescribe Assignment/TargetAssignment
 /// block: topic id (+ name where the broker sends it) ->
 /// partitions.
 fn read_describe_assignment(
     r: &mut R<'_>,
-) -> Result<Vec<([u8; 16], String, Vec<i32>)>, Status> {
+) -> Result<DescribedAssignment, Status> {
     // Plain struct: TopicPartitions array of
     // {TopicId, TopicName, Partitions[]}.
     let mut out = Vec::new();
@@ -3539,4 +3627,88 @@ pub fn decode_assignment(data: &[u8]) -> Vec<(String, i32)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+#[path = "transaction_tests.rs"]
+mod transaction_tests;
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+    use crate::pb::{MetadataResponse, PartitionMetadata, TopicMetadata};
+
+    #[test]
+    fn share_apis_need_an_advertised_compatible_version() {
+        let mut versions = HashMap::new();
+        for (api, latest) in [
+            (API_SHARE_GROUP_HEARTBEAT, 1), (API_SHARE_GROUP_DESCRIBE, 1),
+            (API_SHARE_FETCH, 2), (API_SHARE_ACKNOWLEDGE, 2),
+        ] {
+            let missing = share_version(&versions, api).unwrap_err();
+            assert_eq!(missing.code, grpc_dc::Code::Unimplemented);
+            assert_eq!(missing.message, format!("kafka: api {api} not advertised by broker"));
+            for ((min, max), expected) in [
+                ((0, 0), None), ((1, 1), Some(1)), ((0, 3), Some(latest)),
+                ((latest + 1, latest + 3), None), ((2, 1), None),
+            ] {
+                versions.insert(api, (min, max));
+                assert_eq!(share_version(&versions, api).ok(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn named_topics_need_partitions_and_a_leader() {
+        let topics = ["events".to_owned()];
+        let mut reply = MetadataResponse::default();
+        assert!(!partitions_pending(&[], &reply));
+        assert!(partitions_pending(&topics, &reply));
+        for err in [3, 5, 6, 0, 29] {
+            reply.topics = vec![TopicMetadata {
+                name: topics[0].clone(),
+                error_code: err,
+                ..Default::default()
+            }];
+            assert_eq!(partitions_pending(&topics, &reply), err != 29);
+        }
+        // A missing leader or transient partition error also needs a refresh.
+        reply.topics[0].error_code = 0;
+        let mut partition = PartitionMetadata {
+            leader_id: -1,
+            ..Default::default()
+        };
+        reply.topics[0].partitions.push(partition.clone());
+        assert!(partitions_pending(&topics, &reply));
+        partition.leader_id = 0;
+        for err in [0, 6, 29] {
+            partition.error_code = err;
+            reply.topics[0].partitions[0] = partition.clone();
+            assert_eq!(partitions_pending(&topics, &reply), err == 6);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_pending_metadata_is_retried_with_a_finite_budget() {
+        for limit in [0, 2, usize::MAX] {
+            let mut attempts = 0;
+            let value = retry_pending(|| {
+                attempts += 1;
+                std::future::ready(Ok((attempts, attempts <= limit)))
+            })
+            .await
+            .unwrap();
+            assert_eq!(value, limit.min(BROKER_BACKOFF_MS.len()) + 1);
+            assert_eq!(attempts, value);
+        }
+        let mut attempts = 0;
+        let err = retry_pending::<(), _, _>(|| {
+            attempts += 1;
+            std::future::ready(Err(Status::unavailable("offline")))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.message, "offline");
+        assert_eq!(attempts, 1);
+    }
 }

@@ -1,10 +1,11 @@
 import {readFileSync} from "node:fs";
 import {timingSafeEqual} from "node:crypto";
-import {application,dispatcher} from "./core.mjs";
+import {application,prepareBackend,dispatcher} from "./core.mjs";
 
 export const read=path=>readFileSync(new URL("../"+path,import.meta.url));
 export const config=JSON.parse(read("app.json"));
 export const app=application(config,read("schema.bin"));
+if ([config.client,config.server].includes("node")) await prepareBackend(app);
 export const base=process.env.RPC_URL || "http://127.0.0.1:"+(process.env.PORT||8090);
 export const events=[];
 export const ice=()=>config.ice ? JSON.parse(process.env.TURN_SERVERS || "[]") : [];
@@ -48,7 +49,7 @@ export async function service() {
   if (config.forward) {
     if (!trusted(UPSTREAM)) throw Error("Set UPSTREAM to a trusted Connect service.");
     const {webClient}=await import("./core.mjs");
-    const call=webClient({...app,config:{...config,transport:"connect"}},UPSTREAM);
+    const call=webClient({...app,config:{...config,transport:"connect",codec:"protobuf"}},UPSTREAM);
     for (const path of app.methods.keys()) handlers[path]=(input,ctx)=>call(path,input,{
       signal:ctx.signal,headers:ctx.metadata.traceparent ? {traceparent:ctx.metadata.traceparent} : {},
       timeoutMs:config.timeoutMs,

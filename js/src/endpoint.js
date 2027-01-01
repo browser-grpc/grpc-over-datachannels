@@ -8,7 +8,6 @@ import {
   FrameType,
   StatusCode,
   StatusError,
-  asUint8Array,
   decodeFrame,
   encodeFrame,
   headersFrame,
@@ -17,59 +16,21 @@ import {
   statusFrame,
 } from "./codec.js";
 
-/** Async queue of stream events with terminal-error semantics. */
-export class StreamInput {
-  #items = [];
-  #waiters = [];
-  #error = null;
-  #ended = false;
-  #cleanup = [];
+import { ACTIVE_STREAMS, FrameBudget, FrameQueue, MESSAGE_BYTES, binaryBytes, listenDataChannel, readU32BE } from "./flow.js";
 
-  get ended() { return this.#ended; }
+// Independent transport streams (HTTP/2) can be reset out of band.
+// A reset must be able to release backpressure on a stalled upload.
+export const resetTransportStream = Symbol("resetTransportStream");
 
-  onEnd(fn) {
-    if (this.#ended) fn();
-    else this.#cleanup.push(fn);
-  }
+// A typed call consumes successful trailers internally. Keep this marker
+// per stream because a raw reader can share the same endpoint.
+export const channelCall = Symbol("channelCall");
+const OK_STATUS = Object.freeze({code:StatusCode.OK, statusMessage:""});
 
-  push(item) {
-    if (this.#ended) return;
-    const waiter = this.#waiters.shift();
-    if (waiter) waiter({ value: item, done: false });
-    else this.#items.push(item);
-  }
+export class StreamInput extends FrameQueue {}
 
-  end() {
-    if (this.#ended) return;
-    this.#ended = true;
-    for (const fn of this.#cleanup.splice(0)) fn();
-    for (const w of this.#waiters.splice(0)) w({ error: this.#error, done: true });
-  }
-
-  fail(error) {
-    if (this.#ended) return;
-    this.#items.length = 0;
-    this.#error = error;
-    this.end();
-  }
-
-  [Symbol.asyncIterator]() {
-    return {
-      next: () => {
-        if (this.#items.length) {
-          return Promise.resolve({ value: this.#items.shift(), done: false });
-        }
-        if (this.#error) return Promise.reject(this.#error);
-        if (this.#ended) return Promise.resolve({ value: undefined, done: true });
-        return new Promise((resolve) => {
-          this.#waiters.push((r) => {
-            if (r.error) resolve(Promise.reject(r.error));
-            else resolve(r);
-          });
-        }).then((r) => r);
-      },
-    };
-  }
+function exhausted() {
+  return new StatusError(StatusCode.RESOURCE_EXHAUSTED,"channel capacity exceeded");
 }
 
 const DRAIN_THRESHOLD = 1 << 20; // 1 MiB of bufferedAmount before pausing
@@ -78,10 +39,16 @@ export class Endpoint {
   #dc;
   #streams = new Map();
   #nextId;
-  #sendChain = Promise.resolve();
+  #sendChain = null;
+  #writing = false;
   #closed = false;
   #dispatcher = null;
-  #pendingCalls = new Map(); // streamId -> frames arrived before dispatcher attach
+  #pendingCalls = new Map(); // headers waiting for dispatcher attachment
+  #incoming = new WeakSet();
+  #receive = new FrameBudget();
+  #outbound = new FrameBudget();
+  #detach;
+  #drained;
 
   // async (path, headers, input, sink) => void, set by Server.
   // Calls that arrive before the dispatcher is installed (a
@@ -98,19 +65,9 @@ export class Endpoint {
   }
 
   #flushPendingCalls() {
-    const pending = [...this.#pendingCalls.entries()];
-    this.#pendingCalls.clear();
-    for (const [streamId, frames] of pending) {
-      const headers = frames.shift();
-      // #onHeaders registers the stream synchronously before
-      // its first await, so queued frames can follow it.
-      this.#onHeaders(streamId, headers.payload);
-      for (const f of frames) {
-        if (f.type === FrameType.DATA) this.#push(streamId, { kind: "data", payload: f.payload });
-        else if (f.type === FrameType.HALF_CLOSE) this.#push(streamId, { kind: "half-close" });
-        else if (f.type === FrameType.TRAILERS) this.#terminal(streamId, f.payload, "trailers");
-        else if (f.type === FrameType.RST) this.#terminal(streamId, f.payload, "rst");
-      }
+    for (const [id,headers] of this.#pendingCalls) {
+      this.#pendingCalls.delete(id);
+      void this.#dispatch(id,headers,this.#streams.get(id));
     }
   }
 
@@ -128,32 +85,15 @@ export class Endpoint {
       /* structural channels may not expose binaryType */
     }
     const onClose = () => this.closeAll();
-    const onMessage = (event) => {
-      const data = event?.data ?? event;
-      if (data instanceof Blob) {
-        data.arrayBuffer().then((b) => this.#onBytes(new Uint8Array(b)));
-      } else {
-        try {
-          this.#onBytes(asUint8Array(data));
-        } catch {
-          /* ignore non-binary messages */
-        }
-      }
-    };
-    if (typeof dc.addEventListener === "function") {
-      dc.addEventListener("message", onMessage);
-      dc.addEventListener("close", onClose);
-      dc.addEventListener("error", onClose);
-    } else {
-      dc.onmessage = onMessage;
-      for (const name of ["onclose", "onerror"]) {
-        const previous = dc[name];
-        dc[name] = (event) => {
-          onClose();
-          previous?.call(dc, event);
-        };
-      }
-    }
+    this.#detach = listenDataChannel(dc, {
+      message: data => {
+        const bytes = binaryBytes(data);
+        if (bytes) this.#onBytes(bytes);
+      },
+      close: onClose,
+      error: onClose,
+    }, onClose, this.#receive);
+    if (this.#closed) this.#detach();
   }
 
   get dataChannel() {
@@ -163,9 +103,10 @@ export class Endpoint {
   /** Allocate a locally-initiated stream. Returns [id, input]. */
   openStream() {
     if (this.#closed) throw StatusError.unavailable("data channel closed");
+    if (this.#streams.size >= ACTIVE_STREAMS || this.#nextId > 0xffffffff) throw exhausted();
     const id = this.#nextId;
     this.#nextId += 2;
-    const input = new StreamInput();
+    const input = new StreamInput(this.#receive);
     this.#streams.set(id, input);
     return [id, input];
   }
@@ -173,8 +114,9 @@ export class Endpoint {
   closeStream(id) {
     const input = this.#streams.get(id);
     if (input) {
-      input.end();
       this.#streams.delete(id);
+      input.discard();
+      input.end();
     }
   }
 
@@ -185,44 +127,66 @@ export class Endpoint {
     if (!input) return;
     this.#streams.delete(id);
     input.fail(status);
-    this.sendFrame(statusFrame(FrameType.RST, id, status)).catch(() => {});
+    if (!input.headersPending) this.#reject(id,status);
+  }
+
+  #write(bytes) {
+    if (this.#closed || (this.#dc.readyState && this.#dc.readyState !== "open"))
+      throw StatusError.unavailable("data channel is not open");
+    this.#writing = true;
+    try { this.#dc.send(bytes); }
+    finally { this.#writing = false; }
   }
 
   async sendFrame(frameBytes, input = null) {
-    // Serialize sends so HEADERS never overtakes a previous frame on the
-    // wire, and pause while the SCTP send buffer is above the threshold.
+    if (input?.ended) return;
+    // The synchronous DataChannel write is already ordered if the queue
+    // is empty. Reentrant writes, including a synchronous host reply,
+    // always join the queue behind it.
+    if (!this.#sendChain && !this.#writing && !(this.#dc.bufferedAmount > DRAIN_THRESHOLD))
+      return this.#write(frameBytes);
+
+    if (!this.#outbound.reserve(frameBytes.byteLength)) throw exhausted();
+    const opening = input && frameBytes[0] === FrameType.HEADERS && !this.#incoming.has(input);
+    if (opening) input.headersPending = true;
     const run = async () => {
-      await this.#waitForDrain(input);
-      if (input?.ended) return;
-      if (this.#closed || (this.#dc.readyState && this.#dc.readyState !== "open")) {
-        throw StatusError.unavailable("data channel is not open");
+      try {
+        await this.#waitForDrain(input);
+        if (input?.ended) return;
+        if (opening) input.headersPending = false;
+        this.#write(frameBytes);
+      } finally {
+        this.#outbound.release(frameBytes.byteLength);
+        if (this.#sendChain === pending) this.#sendChain = null;
       }
-      this.#dc.send(frameBytes);
     };
-    this.#sendChain = this.#sendChain.then(run, run);
-    return this.#sendChain;
+    const pending = this.#sendChain = (this.#sendChain ?? Promise.resolve()).then(run,run);
+    if (!input) return pending;
+    // An earlier stream may still be blocked on bufferedAmount. A lost
+    // call stops waiting immediately and its queued write is skipped.
+    let off;
+    try {
+      return await Promise.race([pending, new Promise(resolve => { off = input.onEnd(() => resolve()); })]);
+    } finally { off?.(); }
   }
 
   async #waitForDrain(input) {
     const dc = this.#dc;
     while (!this.#closed && !input?.ended && dc.bufferedAmount > DRAIN_THRESHOLD) {
       await new Promise((resolve) => {
-        if (typeof dc.addEventListener !== "function") {
-          setTimeout(resolve, 10);
-          return;
-        }
-        try {
-          dc.bufferedAmountLowThreshold = DRAIN_THRESHOLD / 2;
-        } catch {
-          /* optional */
-        }
+        try { dc.bufferedAmountLowThreshold = DRAIN_THRESHOLD / 2; } catch {}
+        let off;
         const done = () => {
           clearTimeout(timer);
+          off?.();
           dc.removeEventListener?.("bufferedamountlow", done);
+          this.#drained = null;
           resolve();
         };
-        const timer = setTimeout(done, 50); // fallback poll for structural channels
-        dc.addEventListener("bufferedamountlow", done);
+        this.#drained = done;
+        const timer = setTimeout(done, 50); // fallback for structural channels
+        dc.addEventListener?.("bufferedamountlow", done);
+        off = input?.onEnd(done);
       });
     }
   }
@@ -234,22 +198,15 @@ export class Endpoint {
       frame = decodeFrame(bytes);
     } catch (err) {
       if (err.code === StatusCode.RESOURCE_EXHAUSTED) {
-        const id = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(1);
-        if (this.#pendingCalls.delete(id)) {
-          this.sendFrame(statusFrame(FrameType.RST, id, err)).catch(() => {});
-        } else {
-          this.cancelStream(id, err);
-        }
+        const id = readU32BE(bytes, 1);
+        this.cancelStream(id,err);
       }
       return; // malformed frame: drop, keep the channel up
     }
     const { type, streamId, payload } = frame;
-    if (type !== FrameType.HEADERS && this.#pendingCalls.has(streamId)) {
-      if (type === FrameType.RST) {
-        this.#pendingCalls.delete(streamId); // aborted before dispatch
-      } else {
-        this.#pendingCalls.get(streamId).push({ type, payload });
-      }
+    if (payload.length > MESSAGE_BYTES) {
+      if (this.#streams.has(streamId)) this.cancelStream(streamId,exhausted());
+      else if (type === FrameType.HEADERS) this.#reject(streamId,exhausted());
       return;
     }
     switch (type) {
@@ -273,67 +230,83 @@ export class Endpoint {
     }
   }
 
-  #push(streamId, event) {
-    this.#streams.get(streamId)?.push(event);
+  #push(streamId, event, size) {
+    const input = this.#streams.get(streamId);
+    if (input && !input.push(event,size)) this.cancelStream(streamId,exhausted());
   }
 
   #terminal(streamId, payload, kind) {
-    const status = parseStatus(payload);
     const input = this.#streams.get(streamId);
+    if (!input) return;
+    const status = parseStatus(payload, kind === "trailers" && input[channelCall]);
     this.#streams.delete(streamId);
-    input?.push({ kind, status, trailers: status.trailers ?? {} });
-    input?.end();
-  }
-
-  async #onHeaders(streamId, payload) {
-    let headers;
-    try {
-      headers = parseHeaders(payload);
-    } catch (e) {
-      this.sendFrame(statusFrame(FrameType.RST, streamId, e)).catch(() => {});
+    if (this.#incoming.has(input)) {
+      input.fail(status.code ? status : new StatusError(StatusCode.CANCELLED,"peer cancelled"));
       return;
     }
+    input.status = status;
+    if (input.push({kind,status,trailers:status.trailers ?? {}},payload.length)) input.end();
+    else input.fail(exhausted());
+  }
+
+  #reject(id, error) {
+    if (this.#dc[resetTransportStream]) {
+      this.#dc[resetTransportStream](id);
+      return;
+    }
+    this.sendFrame(statusFrame(FrameType.RST,id,error)).catch(() => {});
+  }
+
+  #onHeaders(streamId, payload) {
+    let headers;
+    try { headers = parseHeaders(payload); }
+    catch (error) { this.#reject(streamId,error); return; }
     if (headers.path === null) {
-      // Server initial metadata for one of our outbound streams.
-      this.#streams.get(streamId)?.push({ kind: "headers", headers });
+      this.#push(streamId,{kind:"headers",headers},payload.length);
       return;
     }
     if (this.#streams.has(streamId)) {
-      this.sendFrame(
-        statusFrame(
-          FrameType.RST,
-          streamId,
-          StatusError.internal("HEADERS for stream already in use"),
-        ),
-      ).catch(() => {});
+      this.#reject(streamId,StatusError.internal("HEADERS for stream already in use"));
       return;
     }
-    if (!this.dispatcher) {
-      // No dispatcher yet: queue the call (see the dispatcher
-      // setter); it dispatches when Server.serve attaches.
-      this.#pendingCalls.set(streamId, [{ type: FrameType.HEADERS, payload }]);
+    if (this.#streams.size >= ACTIVE_STREAMS || !this.#receive.retain(payload.length)) {
+      this.#reject(streamId,exhausted());
       return;
     }
-    const input = new StreamInput();
-    this.#streams.set(streamId, input);
+    const input = new StreamInput(this.#receive);
+    this.#streams.set(streamId,input);
+    this.#incoming.add(input);
+    const size = payload.length;
+    input.onEnd(() => {
+      this.#receive.forget(size);
+      this.#pendingCalls.delete(streamId);
+    });
+    // Register immediately so data uses the same bounded queue whether
+    // the dispatcher attaches before or after the first packet batch.
+    if (!this.dispatcher) this.#pendingCalls.set(streamId,headers);
+    else void this.#dispatch(streamId,headers,input);
+  }
+
+  async #dispatch(streamId, headers, input) {
+    const active = () => this.#streams.get(streamId) === input;
     const sink = {
       // A stream dropped from the map was RST by the peer (or
       // the channel went away): fail the send so a producing
       // handler stops instead of streaming into the void.
       sendData: (payload) => {
-        if (!this.#streams.has(streamId)) {
+        if (!active()) {
           throw new StatusError(StatusCode.CANCELLED, "call cancelled");
         }
-        return this.sendFrame(encodeFrame(FrameType.DATA, streamId, payload));
+        return this.sendFrame(encodeFrame(FrameType.DATA, streamId, payload),input);
       },
       sendHeaders: (metadata = {}) => {
-        if (!this.#streams.has(streamId)) {
+        if (!active()) {
           throw new StatusError(StatusCode.CANCELLED, "call cancelled");
         }
-        return this.sendFrame(headersFrame(streamId, null, metadata));
+        return this.sendFrame(headersFrame(streamId, null, metadata),input);
       },
       sendTrailers: (status, trailers) =>
-        this.sendFrame(statusFrame(FrameType.TRAILERS, streamId, status, trailers)),
+        active() ? this.sendFrame(statusFrame(FrameType.TRAILERS, streamId, status, trailers),input) : Promise.resolve(),
     };
     try {
       // No eager HEADERS: the dispatcher sends initial metadata
@@ -341,19 +314,22 @@ export class Endpoint {
       // first DATA). A dispatcher may return {trailers} to have
       // them ride the OK status frame.
       const extra = await this.dispatcher(headers.path, headers, input, sink);
-      await sink.sendTrailers(StatusError.ok(), extra?.trailers);
+      await sink.sendTrailers(OK_STATUS, extra?.trailers);
     } catch (e) {
       const status =
         e instanceof StatusError ? e : StatusError.internal(e?.message ?? String(e));
       await sink.sendTrailers(status).catch(() => {});
     } finally {
-      this.#streams.delete(streamId);
+      if (active()) this.closeStream(streamId);
     }
   }
 
   /** Fail every live stream (channel teardown). */
   closeAll() {
+    if (this.#closed) return;
     this.#closed = true;
+    this.#detach?.();
+    this.#drained?.();
     for (const input of this.#streams.values()) {
       input.fail(StatusError.unavailable("data channel closed"));
     }

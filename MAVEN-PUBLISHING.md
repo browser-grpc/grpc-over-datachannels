@@ -14,7 +14,7 @@ batched weekly slot, not on every release.
 ## GitHub-hosted Maven repo (every release)
 
 `.github/workflows/publish-maven-github.yml` (manual
-dispatch) commits a static Maven repository under
+dispatch from the matching release tag) commits a static Maven repository under
 `docs/maven/`; GitHub Pages serves it at
 `https://browser-grpc.github.io/grpc-over-datachannels/maven/`.
 No deployment-count limit and no credentials, so this

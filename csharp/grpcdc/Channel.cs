@@ -235,8 +235,9 @@ public class Channel
             }
             if (timeout != null)
             {
-                deadline = System.Diagnostics.Stopwatch.GetTimestamp()
-                    + (long)(timeout.Value.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                double ticks = Math.Max(0, timeout.Value.TotalSeconds) * System.Diagnostics.Stopwatch.Frequency;
+                deadline = ticks >= long.MaxValue - now ? long.MaxValue : now + (long)ticks;
                 merged["grpc-timeout"] = Codec.EncodeTimeout(timeout.Value);
             }
             if (Tracing.Enabled)

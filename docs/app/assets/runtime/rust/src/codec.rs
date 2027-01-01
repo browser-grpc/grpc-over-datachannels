@@ -6,11 +6,10 @@
 
 use crate::status::{Metadata, Status};
 use crate::wire_gen::frame_type;
-use bytes::{BufMut, Bytes, BytesMut};
-use serde::{Deserialize, Serialize};
+use bytes::{Bytes, BytesMut};
+use crate::control_json;
 
-pub const HEADER_LEN: usize = 9;
-pub const MAX_DATA_PAYLOAD: usize = 16 * 1024 * 1024;
+pub use crate::wire_gen::{FRAME_HEADER_BYTES as HEADER_LEN, MAX_PAYLOAD as MAX_DATA_PAYLOAD};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
@@ -25,54 +24,63 @@ impl Frame {
     }
 
     pub fn headers(stream_id: u32, headers: &Headers) -> Result<Self, Status> {
-        Ok(Self::new(frame_type::HEADERS, stream_id, serde_json::to_vec(headers)?))
+        Ok(Self::new(frame_type::HEADERS, stream_id, control_json::write_headers(headers)?))
     }
 
     pub fn data(stream_id: u32, payload: impl Into<Bytes>) -> Self {
         Self::new(frame_type::DATA, stream_id, payload)
     }
 
+    fn status_frame(kind: u8, stream_id: u32, status: &Status) -> Result<Self, Status> {
+        let metadata = (!status.trailers.is_empty()).then_some(&status.trailers);
+        let payload = control_json::write_status(status.code as u8, &status.message, metadata, &[])?;
+        Ok(Self::new(kind, stream_id, payload))
+    }
+
     pub fn trailers(stream_id: u32, status: &Status) -> Result<Self, Status> {
-        let payload = Trailers {
-            code: status.code as u32,
-            message: status.message.clone(),
-            metadata: status.trailers.clone(),
-        };
-        Ok(Self::new(frame_type::TRAILERS, stream_id, serde_json::to_vec(&payload)?))
+        Self::status_frame(frame_type::TRAILERS, stream_id, status)
     }
 
     pub fn rst(stream_id: u32, status: &Status) -> Result<Self, Status> {
-        let payload = Trailers {
-            code: status.code as u32,
-            message: status.message.clone(),
-            metadata: status.trailers.clone(),
-        };
-        Ok(Self::new(frame_type::RST, stream_id, serde_json::to_vec(&payload)?))
+        Self::status_frame(frame_type::RST, stream_id, status)
     }
 
     pub fn half_close(stream_id: u32) -> Self {
         Self::new(frame_type::HALF_CLOSE, stream_id, Bytes::new())
     }
 
+    fn header(&self) -> Result<[u8; HEADER_LEN], Status> {
+        crate::frame::encode(self.frame_type.into(), self.stream_id.into(), self.payload.len() as u64)
+            .map_err(|e| Self::header_error(e, HEADER_LEN))
+    }
+
+    fn header_error(err: crate::frame::Error, available: usize) -> Status {
+        use crate::frame::Error::*;
+        match err {
+            Truncated => Status::invalid_argument(format!("frame shorter than 9-byte header: {available} bytes")),
+            Length { declared, total } => Status::invalid_argument(format!(
+                "payload length {declared} does not match message size {total}"
+            )),
+            DataLimit => Status::new(crate::wire_gen::Code::ResourceExhausted, "DATA payload exceeds 16 MiB"),
+            Unknown(kind) => Status::invalid_argument(format!("unknown frame type {kind}")),
+            Range => Status::invalid_argument("payload length exceeds wire range"),
+        }
+    }
+
+    /// Return the wire header and original payload without coalescing them.
+    pub fn into_parts(self) -> Result<([u8; HEADER_LEN], Bytes), Status> {
+        Ok((self.header()?, self.payload))
+    }
+
     pub fn encode(&self) -> Result<Bytes, Status> {
-        if !matches!(
-            self.frame_type,
-            frame_type::HEADERS | frame_type::DATA | frame_type::TRAILERS | frame_type::HALF_CLOSE | frame_type::RST
-        ) {
-            return Err(Status::invalid_argument(format!("unknown frame type {}", self.frame_type)));
-        }
-        if self.frame_type == frame_type::DATA && self.payload.len() > MAX_DATA_PAYLOAD {
-            return Err(Status::new(
-                crate::wire_gen::Code::ResourceExhausted,
-                "DATA payload exceeds 16 MiB",
-            ));
-        }
-        let mut out = BytesMut::with_capacity(HEADER_LEN + self.payload.len());
-        out.put_u8(self.frame_type);
-        out.put_u32(self.stream_id);
-        out.put_u32(self.payload.len() as u32);
-        out.extend_from_slice(&self.payload);
-        Ok(out.freeze())
+        Ok(Self::join_parts(self.header()?, &self.payload))
+    }
+
+    pub(crate) fn join_parts(header: [u8; HEADER_LEN], payload: &[u8]) -> Bytes {
+        let mut out = BytesMut::with_capacity(HEADER_LEN + payload.len());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(payload);
+        out.freeze()
     }
 
     pub fn decode(msg: &[u8]) -> Result<Self, Status> {
@@ -89,97 +97,35 @@ impl Frame {
         Ok(Self { frame_type, stream_id, payload })
     }
 
-    fn decode_header(msg: &[u8]) -> Result<(u8, u32), Status> {
-        if msg.len() < HEADER_LEN {
-            return Err(Status::invalid_argument(format!(
-                "frame shorter than 9-byte header: {} bytes",
-                msg.len()
-            )));
-        }
-        let frame_type = msg[0];
-        let stream_id = u32::from_be_bytes([msg[1], msg[2], msg[3], msg[4]]);
-        let len = u32::from_be_bytes([msg[5], msg[6], msg[7], msg[8]]) as usize;
-        if len != msg.len() - HEADER_LEN {
-            return Err(Status::invalid_argument(format!(
-                "payload length {len} does not match message size {}",
-                msg.len()
-            )));
-        }
-        if frame_type == frame_type::DATA && len > MAX_DATA_PAYLOAD {
-            return Err(Status::new(
-                crate::wire_gen::Code::ResourceExhausted,
-                "DATA payload exceeds 16 MiB",
-            ));
-        }
-        Ok((frame_type, stream_id))
+    pub(crate) fn decode_header(msg: &[u8]) -> Result<(u8, u32), Status> {
+        crate::frame::decode(msg, msg.len() as u64)
+            .map(|h| (h.kind, h.id))
+            .map_err(|e| Self::header_error(e, msg.len()))
+    }
+
+    #[cfg(any(not(target_arch = "wasm32"), feature = "connect"))]
+    pub(crate) fn checked_header(msg: &[u8], total: usize) -> Result<(u8, u32, usize), Status> {
+        crate::frame::split(msg, total as u64)
+            .map(|h| (h.kind, h.id, h.len as usize))
+            .map_err(|e| Self::header_error(e, msg.len()))
     }
 
     pub fn parse_headers(&self) -> Result<Headers, Status> {
-        Ok(serde_json::from_slice(&self.payload)?)
+        Ok(control_json::read_headers(&self.payload)?)
     }
 
     pub fn parse_status(&self) -> Result<Status, Status> {
-        let t: Trailers = serde_json::from_slice(&self.payload)?;
-        let mut status = Status::from_code_u32(t.code, t.message);
+        let t = control_json::read_status(&self.payload)?;
+        let mut status = Status::from_code_u32(u32::from(t.code), t.message);
         status.trailers = t.metadata;
         Ok(status)
     }
 }
 
-/// gRPC timeout grammar (grpc-timeout metadata): `<digits><unit>`,
-/// units H/M/S/m/u/n (at most 8 digits). Encoding uses
-/// milliseconds, seconds, minutes or hours, rounded up so a
-/// deadline never shrinks in propagation.
-pub fn encode_timeout(timeout: std::time::Duration) -> String {
-    let mut value = timeout.as_nanos().div_ceil(1_000_000);
-    for (unit, scale) in [('m', 1), ('S', 1000), ('M', 60), ('H', 60)] {
-        value = value.div_ceil(scale);
-        if value <= 99_999_999 {
-            return format!("{value}{unit}");
-        }
-    }
-    "99999999H".into()
-}
+pub use crate::control::{encode_timeout, parse_timeout};
 
-/// Decode a grpc-timeout value; None when malformed.
-pub fn parse_timeout(text: &str) -> Option<std::time::Duration> {
-    if !text.is_ascii() {
-        return None;
-    }
-    let (digits, unit) = text.split_at(text.len().checked_sub(1)?);
-    if digits.is_empty() || digits.len() > 8 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let n: u64 = digits.parse().ok()?;
-    let d = match unit {
-        "H" => std::time::Duration::from_secs(n * 3600),
-        "M" => std::time::Duration::from_secs(n * 60),
-        "S" => std::time::Duration::from_secs(n),
-        "m" => std::time::Duration::from_millis(n),
-        "u" => std::time::Duration::from_micros(n),
-        "n" => std::time::Duration::from_nanos(n),
-        _ => return None,
-    };
-    Some(d)
-}
-
-/// HEADERS payload. The client sends `path` + `metadata`; the server's
-/// initial-metadata HEADERS carries an empty object.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Headers {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "Metadata::is_empty")]
-    pub metadata: Metadata,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Trailers {
-    code: u32,
-    message: String,
-    #[serde(default, skip_serializing_if = "Metadata::is_empty")]
-    metadata: Metadata,
-}
+/// HEADERS payload with this SDK's metadata map.
+pub type Headers = control_json::Headers<Metadata>;
 
 impl From<serde_json::Error> for Status {
     fn from(e: serde_json::Error) -> Self {

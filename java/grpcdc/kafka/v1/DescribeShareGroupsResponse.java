@@ -17,8 +17,7 @@ public final class DescribeShareGroupsResponse implements grpcdc.Marshaler, grpc
         KafkaPb.Writer pbW = new KafkaPb.Writer();
         if (groups != null) for (ShareGroupDescription pbX : groups) pbW.bytesField(1, pbX.marshalDc());
         if (errorCode != 0) { pbW.tag(2, 0); pbW.varint(errorCode); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,20 +25,19 @@ public final class DescribeShareGroupsResponse implements grpcdc.Marshaler, grpc
         unknownFields = new byte[0];
         groups = new java.util.ArrayList<>();
         errorCode = 0;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     ShareGroupDescription pbItem = new ShareGroupDescription();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     groups.add(pbItem);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     errorCode = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

@@ -23,8 +23,7 @@ public final class OpenShareGroupRequest implements grpcdc.Marshaler, grpcdc.Unm
         if (topics != null) for (String pbX : topics) pbW.bytesField(2, pbX.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         pbW.stringField(3, groupInstanceId);
         if (sessionTimeoutMs != 0) { pbW.tag(4, 0); pbW.varint(sessionTimeoutMs); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -34,24 +33,23 @@ public final class OpenShareGroupRequest implements grpcdc.Marshaler, grpcdc.Unm
         topics = new java.util.ArrayList<>();
         groupInstanceId = "";
         sessionTimeoutMs = 0;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     groupId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     topics.add(new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8));
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     groupInstanceId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 4 -> {
+                case (4 << 3) | 0 -> {
                     sessionTimeoutMs = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

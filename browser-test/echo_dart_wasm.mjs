@@ -73,23 +73,17 @@ class CompiledApp {
 
     // Imports
     const dart2wasm = {
-            AB: o => {
+            AB: (x0,x1) => x0.test(x1),
+      B: s => printToConsole(s),
+      BB: o => o,
+      C: Function.prototype.call.bind(Number.prototype.toString),
+      CB: o => {
         if (o === undefined || o === null) return 0;
         if (typeof o === 'boolean') return 1;
         return 2;
       },
-      B: s => printToConsole(s),
-      BB: x0 => x0.flags,
-      C: Function.prototype.call.bind(Number.prototype.toString),
-      CB: (s, m) => {
-        try {
-          return new RegExp(s, m);
-        } catch (e) {
-          return String(e);
-        }
-      },
       D: Function.prototype.call.bind(BigInt.prototype.toString),
-      DB: o => o instanceof RegExp,
+      DB: x0 => x0.flags,
       E: (exn) => {
         let stackString = exn.toString();
         let frames = stackString.split('\n');
@@ -99,15 +93,21 @@ class CompiledApp {
         }
         return frames.slice(drop).join('\n');
       },
-      EB: (string, token) => string.split(token),
+      EB: (s, m) => {
+        try {
+          return new RegExp(s, m);
+        } catch (e) {
+          return String(e);
+        }
+      },
       F: () => new Error().stack,
-      FB: o => o instanceof Array,
+      FB: o => o instanceof RegExp,
       G: s => JSON.stringify(s),
-      GB: (a, i) => a[i],
+      GB: (string, token) => string.split(token),
       H: Function.prototype.call.bind(Number.prototype.toString),
-      HB: a => a.length,
+      HB: o => o instanceof Array,
       I: Function.prototype.call.bind(String.prototype.indexOf),
-      IB: (s) => +s,
+      IB: (a, i) => a[i],
       J: (exn) => {
         if (exn instanceof Error) {
           return exn.stack;
@@ -115,27 +115,29 @@ class CompiledApp {
           return null;
         }
       },
-      JB: s => {
+      JB: a => a.length,
+      K: o => o === undefined,
+      KB: (s) => +s,
+      L: o => String(o),
+      LB: s => {
         if (!/^\s*[+-]?(?:Infinity|NaN|(?:\.\d+|\d+(?:\.\d*)?)(?:[eE][+-]?\d+)?)\s*$/.test(s)) {
           return NaN;
         }
         return parseFloat(s);
       },
-      K: o => o === undefined,
-      KB: s => s.trim(),
-      L: o => String(o),
-      LB: o => o.byteOffset,
       M: (wasmFunction,f) => finalizeWrapper(f, function(x0,x1,x2) { return wasmFunction(f,arguments.length,x0,x1,x2) }),
-      MB: (wasmFunction,f) => finalizeWrapper(f, function(x0) { return wasmFunction(f,arguments.length,x0) }),
+      MB: s => s.trim(),
       N: (wasmFunction,f) => finalizeWrapper(f, function(x0,x1,x2) { return wasmFunction(f,arguments.length,x0,x1,x2) }),
-      NB: (x0,x1) => x0.setOnMessage(x1),
+      NB: (wasmFunction,f) => finalizeWrapper(f, function(x0) { return wasmFunction(f,arguments.length,x0) }),
       O: (c) =>
       queueMicrotask(() => dartInstance.exports.$invokeCallback(c)),
-      OB: (o, p, v) => o[p] = v,
+      OB: (x0,x1) => x0.setOnMessage(x1),
       P: (x0,x1,x2) => x0.call(x1,x2),
-      PB: () => globalThis,
+      PB: (o, p, v) => o[p] = v,
       Q: (l, r) => l === r,
+      QB: () => globalThis,
       R: x0 => x0.random(),
+      RB: () => globalThis.grpcDcRust,
       S: o => o,
       T: o => {
         if (o === undefined || o === null) return 0;
@@ -144,51 +146,51 @@ class CompiledApp {
       },
       U: () => globalThis.Math,
       V: (s, p, i) => s.lastIndexOf(p, i),
-      W: () => typeof dartUseDateNowForTicks !== "undefined",
-      X: () => Date.now(),
-      Y: () => 1000 * performance.now(),
-      Z: (string, times) => string.repeat(times),
-      a: (decoder, codeUnits) => decoder.decode(codeUnits),
-      b: (o, start, length) => new Uint8Array(o.buffer, o.byteOffset + start, length),
-      c: () => new TextDecoder("utf-8", {fatal: true}),
-      d: () => new TextDecoder("utf-8", {fatal: false}),
-      e: (jsArray, jsArrayOffset, wasmArray, wasmArrayOffset, length) => {
+      W: (jsArray, jsArrayOffset, wasmArray, wasmArrayOffset, length) => {
         const setValue = dartInstance.exports.$wasmI8ArraySet;
         for (let i = 0; i < length; i++) {
           setValue(wasmArray, wasmArrayOffset + i, jsArray[jsArrayOffset + i]);
         }
       },
-      f: (x0,x1) => x0.send(x1),
-      g: x0 => new Uint8Array(x0),
-      h: (jsArray, jsArrayOffset, wasmArray, wasmArrayOffset, length) => {
+      X: (o, start, length) => new Uint8Array(o.buffer, o.byteOffset + start, length),
+      Y: (string, times) => string.repeat(times),
+      Z: (decoder, codeUnits) => decoder.decode(codeUnits),
+      a: () => new TextDecoder("utf-8", {fatal: true}),
+      b: () => new TextDecoder("utf-8", {fatal: false}),
+      c: (x0,x1,x2,x3,x4,x5) => x0.invoke(x1,x2,x3,x4,x5),
+      d: o => o,
+      e: (x0,x1) => x0.send(x1),
+      f: x0 => new Uint8Array(x0),
+      g: (jsArray, jsArrayOffset, wasmArray, wasmArrayOffset, length) => {
         const getValue = dartInstance.exports.$wasmI8ArrayGet;
         for (let i = 0; i < length; i++) {
           jsArray[jsArrayOffset + i] = getValue(wasmArray, wasmArrayOffset + i);
         }
       },
-      i: Function.prototype.call.bind(DataView.prototype.setUint8),
-      j: (t, s) => t.set(s),
-      k: (o) => new DataView(o.buffer, o.byteOffset, o.byteLength),
-      l: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get),
+      h: Function.prototype.call.bind(DataView.prototype.setUint8),
+      i: (t, s) => t.set(s),
+      j: (o) => new DataView(o.buffer, o.byteOffset, o.byteLength),
+      k: Function.prototype.call.bind(Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get),
+      l: o => o.byteOffset,
       m: o => o.buffer,
-      n: Function.prototype.call.bind(DataView.prototype.getUint8),
-      o: o => {
+      n: (b, o, l) => new DataView(b, o, l),
+      o: Function.prototype.call.bind(DataView.prototype.getUint8),
+      p: o => {
         if (o === null || o === undefined) return 0;
         if (o instanceof Uint8Array) return 1;
         return 2;
       },
-      p: o => o,
-      q: (handle) => clearTimeout(handle),
-      r: (ms, c) =>
+      q: () => typeof dartUseDateNowForTicks !== "undefined",
+      r: () => Date.now(),
+      s: () => 1000 * performance.now(),
+      t: (handle) => clearTimeout(handle),
+      u: (ms, c) =>
       setTimeout(() => dartInstance.exports.$invokeCallback(c),ms),
-      s: s => new Date(s * 1000).getTimezoneOffset() * 60,
-      t: Date.now,
-      u: (x0,x1) => x0.getRandomValues(x1),
-      v: () => globalThis.crypto,
-      w: (b, o, l) => new DataView(b, o, l),
-      x: l => new DataView(new ArrayBuffer(l)),
-      y: (x0,x1) => x0.test(x1),
-      z: o => o,
+      v: s => new Date(s * 1000).getTimezoneOffset() * 60,
+      w: Date.now,
+      x: (x0,x1) => x0.getRandomValues(x1),
+      y: () => globalThis.crypto,
+      z: l => new DataView(new ArrayBuffer(l)),
 
     };
 

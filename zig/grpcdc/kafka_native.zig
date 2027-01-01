@@ -89,7 +89,7 @@ pub const KafkaNativeClient = struct {
         if (rc != 0) return KafkaNativeError.KafkaNative;
         defer if (out) |o| self.f_bytes_free(o, out_len);
         var resp: RespT = .{};
-        if (out) |o| resp.unmarshalDc(self.alloc, o[0..out_len]);
+        if (out) |o| try @import("codec.zig").unmarshalForCodecChecked(false, self.alloc, o[0..out_len], &resp);
         return resp;
     }
 
@@ -110,7 +110,7 @@ pub const KafkaNativeClient = struct {
             if (rc < 0) return KafkaNativeError.KafkaNative;
             defer if (out) |o| self.client.f_bytes_free(o, out_len);
             var resp: RespT = .{};
-            if (out) |o| resp.unmarshalDc(self.client.alloc, o[0..out_len]);
+            if (out) |o| try @import("codec.zig").unmarshalForCodecChecked(false, self.client.alloc, o[0..out_len], &resp);
             return resp;
         }
 

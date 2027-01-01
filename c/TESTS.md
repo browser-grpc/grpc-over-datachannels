@@ -18,12 +18,14 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`common_messages.h`](tests/common_messages.h) — Generated suite/example
 - [`features_grpc_dc.h`](tests/features_grpc_dc.h) — Generated suite/example
 - [`features_messages.h`](tests/features_messages.h) — Generated suite/example
+- [`grpc_dc_protobuf.h`](tests/grpc_dc_protobuf.h) — Generated suite/example
 - [`interop_cases.h`](tests/interop_cases.h) — Cross-language interop
 - [`kitchen_grpc_dc.h`](tests/kitchen_grpc_dc.h) — Generated suite/example
 - [`kitchen_messages.h`](tests/kitchen_messages.h) — Generated suite/example
 - [`main.c`](tests/main.c) — Generated suite/example
 - [`oracle_scenarios.h`](tests/oracle_scenarios.h) — Official-implementation oracle, via the proxy
 - [`test_client_interceptors.h`](tests/test_client_interceptors.h) — Generated suite/example
+- [`test_concurrent.c`](tests/test_concurrent.c) — Generated suite/example
 - [`test_connectmux.c`](tests/test_connectmux.c) — Generated suite/example
 - [`test_connectmux_parity.c`](tests/test_connectmux_parity.c) — Generated suite/example
 - [`test_connectserver_generated.c`](tests/test_connectserver_generated.c) — Generated suite/example
@@ -42,6 +44,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`eventbus_demo.c`](examples/eventbus_demo.c) — Event bus end-to-end
 - [`empty_grpc_dc.h`](examples/interop/empty_grpc_dc.h) — Generated suite/example
 - [`empty_messages.h`](examples/interop/empty_messages.h) — Generated suite/example
+- [`grpc_dc_protobuf.h`](examples/interop/grpc_dc_protobuf.h) — Generated suite/example
 - [`interop_service_impl.h`](examples/interop/interop_service_impl.h) — Cross-language interop
 - [`messages_grpc_dc.h`](examples/interop/messages_grpc_dc.h) — Generated suite/example
 - [`messages_messages.h`](examples/interop/messages_messages.h) — Generated suite/example
@@ -59,7 +62,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

@@ -9,12 +9,21 @@ private func WaitReadyHttp2(_ reader: LineReader, _ needle: String) -> Bool {
 
 /// HTTP/2 oracle: the generated grpcdc.Http2Transport dials the
 /// official grpc-java OracleServer directly over TCP (no bridge).
-/// Skips when the oracle is unavailable. Mirrors
-/// java/tests/TestHttp2Oracle.java, except the TLS leg: the
-/// generated Swift transport has no stdlib TLS on this platform,
-/// so that leg reports a clear SKIP (DialTls throws
-/// CodeUnimplemented; it never silently dials cleartext).
+/// The optional rustls fixture also exercises all four modes over TLS.
 func TestHttp2Oracle() throws {
+    try CheckHttp2Tls()
+    if let resets = ProcessInfo.processInfo.environment["GRPC_DC_HTTP2_RESETS"] {
+        let cases = resets.components(separatedBy: ",")
+        let transport = try Http2Transport.Dial(cases[0])
+        defer { transport.Close() }
+        let client = EchoGrpcDc.EchoClient(Channel(transport))
+        for want in cases.dropFirst() {
+            var code = 0
+            do { _ = try client.Unary(EchoRequest("reset", 0)) }
+            catch let err as StatusException { code = err.code }
+            try Check(code == Int(want), "reset: \(code), want \(want)")
+        }
+    }
     let root = Root()
     guard let cp = JavaClasspath(root) else {
         print("TestHttp2Oracle SKIP (oracle not built)")
@@ -68,7 +77,5 @@ func TestHttp2Oracle() throws {
     expected.append(contentsOf: (0..<256).map { UInt8($0) })
     expected.append(contentsOf: [UInt8](String(repeating: "grpc-over-datachannels gzip vector ", count: 25).utf8))
     try Check(inflated == expected, "gunzip zlib vector: got \(inflated.count) bytes, want \(expected.count)")
-    // TLS leg: unavailable in the generated Swift transport.
-    print("TestHttp2Oracle TLS SKIP (no stdlib TLS for generated Swift transport)")
     print("TestHttp2Oracle OK")
 }

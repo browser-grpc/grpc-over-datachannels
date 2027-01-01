@@ -1,7 +1,7 @@
 //! One-way binary filter for native endpoints using stdio transports.
 //! Length prefixes apply only to the pipes. A DataChannel carries the inner
 //! message unchanged. Use one encoder and one decoder per endpoint.
-use dc_connect::adapter::{Adapter, MAX_PAYLOAD};
+use dc_connect::adapter::{Adapter, FRAME_HEADER_BYTES, MAX_PAYLOAD};
 use std::io::{self, Read, Write};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while input.read(&mut prefix[..1])? != 0 {
         input.read_exact(&mut prefix[1..])?;
         let size = u32::from_be_bytes(prefix) as usize;
-        if !(9..=MAX_PAYLOAD + 9).contains(&size) {
+        if !(FRAME_HEADER_BYTES..=MAX_PAYLOAD + FRAME_HEADER_BYTES).contains(&size) {
             return Err("invalid frame size".into());
         }
         bytes.resize(size, 0);

@@ -12,7 +12,7 @@
 
 pub use kafka_native::pb;
 
-mod pb_message_impl;
+mod subscription;
 
 #[path = "../../../rust/gen/kafka_grpc_dc.rs"]
 pub mod stub;

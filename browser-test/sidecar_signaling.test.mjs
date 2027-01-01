@@ -12,7 +12,7 @@ import { createServer, request } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium, firefox, webkit } from "playwright";
+import { launchBrowser, runEngines } from "./harness.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SIDECAR = join(ROOT, "webrtc/rust/target/debug/examples/direct_sidecar");
@@ -95,13 +95,8 @@ const server = createServer(async (req, res) => {
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const pageUrl = `http://127.0.0.1:${server.address().port}/browser-test/signaling_page.html`;
 
-async function runBrowser(name, engine) {
-  const launchOptions = { args: ["--no-sandbox", "--disable-dev-shm-usage"] };
-  if (name === "firefox") {
-    launchOptions.firefoxUserPrefs = { "media.peerconnection.ice.obfuscate_host_addresses": false };
-  }
-  if (name === "webkit") delete launchOptions.args;
-  const browser = await engine.launch(launchOptions);
+async function runBrowser(name) {
+  const browser = await launchBrowser(name);
   try {
     const page = await browser.newPage();
     page.on("pageerror", (err) => console.log(`[${name} pageerror] ${err.message}`));
@@ -117,9 +112,7 @@ async function runBrowser(name, engine) {
 
 try {
   const which = process.argv[2] ?? "chromium";
-  if (which === "chromium" || which === "all") await runBrowser("chromium", chromium);
-  if (which === "firefox" || which === "all") await runBrowser("firefox", firefox);
-  if (which === "webkit" || which === "all") await runBrowser("webkit", webkit);
+  await runEngines(which, runBrowser);
   console.log("sidecar signaling browser test passed");
 } finally {
   server.close();

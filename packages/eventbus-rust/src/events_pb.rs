@@ -4,124 +4,9 @@
 // Cross-file message types resolve to crate::<base>_pb modules.
 #![allow(dead_code, clippy::all)]
 
-fn pb_append_varint(out: &mut Vec<u8>, value: u64) {
-    let mut v = value;
-    while v > 0x7f {
-        out.push(((v & 0x7f) as u8) | 0x80);
-        v >>= 7;
-    }
-    out.push(v as u8);
-}
+use ::grpc_dc::protobuf::*;
 
-fn pb_append_tag(out: &mut Vec<u8>, field: u32, wire: u32) {
-    pb_append_varint(out, ((field << 3) | wire) as u64);
-}
-
-fn pb_append_bytes_field(out: &mut Vec<u8>, field: u32, payload: &[u8]) {
-    pb_append_tag(out, field, 2);
-    pb_append_varint(out, payload.len() as u64);
-    out.extend_from_slice(payload);
-}
-
-fn pb_append_string_field(out: &mut Vec<u8>, field: u32, value: &str) {
-    if !value.is_empty() {
-        pb_append_bytes_field(out, field, value.as_bytes());
-    }
-}
-
-fn pb_append_fixed32(out: &mut Vec<u8>, value: u32) {
-    out.extend_from_slice(&value.to_le_bytes());
-}
-
-fn pb_append_fixed64(out: &mut Vec<u8>, value: u64) {
-    out.extend_from_slice(&value.to_le_bytes());
-}
-
-#[derive(Clone, Debug, Default)]
-struct PbField {
-    number: u32,
-    wire: u32,
-    varint_value: u64,
-    bytes_value: Vec<u8>,
-    fixed_value: u64,
-    raw_value: Vec<u8>,
-}
-
-struct PbReader<'a> {
-    buf: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> PbReader<'a> {
-    fn new(buf: &'a [u8]) -> Self {
-        PbReader { buf, pos: 0 }
-    }
-
-    fn done(&self) -> bool {
-        self.pos >= self.buf.len()
-    }
-
-    fn varint(&mut self) -> Result<u64, String> {
-        let mut result: u64 = 0;
-        let mut shift = 0;
-        loop {
-            if self.pos >= self.buf.len() {
-                return Err("truncated varint".to_string());
-            }
-            let b = self.buf[self.pos];
-            self.pos += 1;
-            result |= ((b & 0x7f) as u64) << shift;
-            if b & 0x80 == 0 {
-                return Ok(result);
-            }
-            shift += 7;
-            if shift >= 70 {
-                return Err("varint too long".to_string());
-            }
-        }
-    }
-
-    fn take(&mut self, n: usize) -> Result<Vec<u8>, String> {
-        if self.pos + n > self.buf.len() {
-            return Err("truncated field".to_string());
-        }
-        let v = self.buf[self.pos..self.pos + n].to_vec();
-        self.pos += n;
-        Ok(v)
-    }
-
-    fn next(&mut self) -> Result<Option<PbField>, String> {
-        if self.done() {
-            return Ok(None);
-        }
-        let start = self.pos;
-        let tag = self.varint()?;
-        let mut field = PbField {
-            number: (tag >> 3) as u32,
-            wire: (tag & 7) as u32,
-            ..Default::default()
-        };
-        match field.wire {
-            0 => field.varint_value = self.varint()?,
-            2 => {
-                let n = self.varint()? as usize;
-                field.bytes_value = self.take(n)?;
-            }
-            1 => {
-                field.bytes_value = self.take(8)?;
-                field.fixed_value = u64::from_le_bytes(field.bytes_value[..8].try_into().unwrap());
-            }
-            5 => {
-                field.bytes_value = self.take(4)?;
-                field.fixed_value = u32::from_le_bytes(field.bytes_value[..4].try_into().unwrap()) as u64;
-            }
-            _ => return Err("bad wire type".to_string()),
-        }
-        field.raw_value = self.buf[start..self.pos].to_vec();
-        Ok(Some(field))
-    }
-}
-
+#[allow(non_camel_case_types)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum Tag {
@@ -154,6 +39,7 @@ impl Tag {
     }
 }
 
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct TagValue {
     pub tag: Tag,
@@ -182,20 +68,20 @@ impl Default for TagValue {
 impl TagValue {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        if self.tag != Tag::TagUnspecified { pb_append_tag(&mut out, 1, 0); pb_append_varint(&mut out, (self.tag.to_i32() as u64)); }
+        if self.tag != Tag::TagUnspecified { pb_append_tag(&mut out, 1, 0); pb_append_varint(&mut out, self.tag.to_i32() as u64); }
         if !(self.int_value != 0 || self.double_value != 0.0 || self.bool_value || self.enum_value != 0) {
         pb_append_string_field(&mut out, 2, &self.string_value);
         }
         if !(self.double_value != 0.0 || self.bool_value || self.enum_value != 0) {
-        if self.int_value != 0 { pb_append_tag(&mut out, 3, 0); pb_append_varint(&mut out, (self.int_value as u64)); }
+        if self.int_value != 0 { pb_append_tag(&mut out, 3, 0); pb_append_varint(&mut out, self.int_value as u64); }
         }
         if !(self.bool_value || self.enum_value != 0) {
         if self.double_value != 0.0 { pb_append_tag(&mut out, 4, 1); pb_append_fixed64(&mut out, self.double_value.to_bits()); }
         }
         if !(self.enum_value != 0) {
-        if self.bool_value { pb_append_tag(&mut out, 5, 0); pb_append_varint(&mut out, (if self.bool_value { 1u64 } else { 0u64 })); }
+        if self.bool_value { pb_append_tag(&mut out, 5, 0); pb_append_varint(&mut out, if self.bool_value { 1u64 } else { 0u64 }); }
         }
-        if self.enum_value != 0 { pb_append_tag(&mut out, 6, 0); pb_append_varint(&mut out, (self.enum_value as u64)); }
+        if self.enum_value != 0 { pb_append_tag(&mut out, 6, 0); pb_append_varint(&mut out, self.enum_value as u64); }
         out.extend_from_slice(&self.unknown_fields);
         out
     }
@@ -204,47 +90,47 @@ impl TagValue {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
+            match (field.number << 3) | field.wire {
+                8 => {
                     msg.tag = Tag::from_i32(field.varint_value as i32);
                 }
-                2 => {
+                18 => {
                     msg.int_value = 0;
                     msg.double_value = 0.0;
                     msg.bool_value = false;
                     msg.enum_value = 0;
-                    msg.string_value = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                    msg.string_value = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                3 => {
+                24 => {
                     msg.string_value = String::new();
                     msg.double_value = 0.0;
                     msg.bool_value = false;
                     msg.enum_value = 0;
-                    msg.int_value = (field.varint_value as i64);
+                    msg.int_value = field.varint_value as i64;
                 }
-                4 => {
+                33 => {
                     msg.string_value = String::new();
                     msg.int_value = 0;
                     msg.bool_value = false;
                     msg.enum_value = 0;
                     msg.double_value = f64::from_bits(field.fixed_value);
                 }
-                5 => {
+                40 => {
                     msg.string_value = String::new();
                     msg.int_value = 0;
                     msg.double_value = 0.0;
                     msg.enum_value = 0;
-                    msg.bool_value = (field.varint_value != 0);
+                    msg.bool_value = field.varint_value != 0;
                 }
-                6 => {
+                48 => {
                     msg.string_value = String::new();
                     msg.int_value = 0;
                     msg.double_value = 0.0;
                     msg.bool_value = false;
-                    msg.enum_value = (field.varint_value as u32 as i32);
+                    msg.enum_value = field.varint_value as u32 as i32;
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -252,6 +138,9 @@ impl TagValue {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(TagValue);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PublishRequest {
     pub tags: Vec<TagValue>,
@@ -285,18 +174,18 @@ impl PublishRequest {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.tags.push(TagValue::decode(&field.bytes_value)?);
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.tags.push(TagValue::decode(field.bytes_value)?);
                 }
-                2 => {
-                    msg.payload = field.bytes_value;
+                18 => {
+                    msg.payload = field.bytes_value.to_vec();
                 }
-                3 => {
-                    msg.publisher_id = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                26 => {
+                    msg.publisher_id = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -304,6 +193,9 @@ impl PublishRequest {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(PublishRequest);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PublishReply {
     pub seq: u64,
@@ -322,7 +214,7 @@ impl Default for PublishReply {
 impl PublishReply {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        if self.seq != 0 { pb_append_tag(&mut out, 1, 0); pb_append_varint(&mut out, (self.seq as u64)); }
+        if self.seq != 0 { pb_append_tag(&mut out, 1, 0); pb_append_varint(&mut out, self.seq as u64); }
         out.extend_from_slice(&self.unknown_fields);
         out
     }
@@ -331,12 +223,12 @@ impl PublishReply {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.seq = (field.varint_value as u64);
+            match (field.number << 3) | field.wire {
+                8 => {
+                    msg.seq = field.varint_value as u64;
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -344,6 +236,9 @@ impl PublishReply {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(PublishReply);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubscribeRequest {
     pub filter: Vec<TagValue>,
@@ -371,12 +266,12 @@ impl SubscribeRequest {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.filter.push(TagValue::decode(&field.bytes_value)?);
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.filter.push(TagValue::decode(field.bytes_value)?);
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -384,6 +279,9 @@ impl SubscribeRequest {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(SubscribeRequest);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
     pub tags: Vec<TagValue>,
@@ -412,9 +310,9 @@ impl Event {
         let mut out = Vec::new();
         for x in &self.tags { pb_append_bytes_field(&mut out, 1, &x.encode()); }
         if !self.payload.is_empty() { pb_append_bytes_field(&mut out, 2, &self.payload); }
-        if self.seq != 0 { pb_append_tag(&mut out, 3, 0); pb_append_varint(&mut out, (self.seq as u64)); }
+        if self.seq != 0 { pb_append_tag(&mut out, 3, 0); pb_append_varint(&mut out, self.seq as u64); }
         pb_append_string_field(&mut out, 4, &self.publisher_id);
-        if self.timestamp_unix_ms != 0 { pb_append_tag(&mut out, 5, 0); pb_append_varint(&mut out, (self.timestamp_unix_ms as u64)); }
+        if self.timestamp_unix_ms != 0 { pb_append_tag(&mut out, 5, 0); pb_append_varint(&mut out, self.timestamp_unix_ms as u64); }
         out.extend_from_slice(&self.unknown_fields);
         out
     }
@@ -423,28 +321,30 @@ impl Event {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.tags.push(TagValue::decode(&field.bytes_value)?);
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.tags.push(TagValue::decode(field.bytes_value)?);
                 }
-                2 => {
-                    msg.payload = field.bytes_value;
+                18 => {
+                    msg.payload = field.bytes_value.to_vec();
                 }
-                3 => {
-                    msg.seq = (field.varint_value as u64);
+                24 => {
+                    msg.seq = field.varint_value as u64;
                 }
-                4 => {
-                    msg.publisher_id = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                34 => {
+                    msg.publisher_id = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                5 => {
-                    msg.timestamp_unix_ms = (field.varint_value as i64);
+                40 => {
+                    msg.timestamp_unix_ms = field.varint_value as i64;
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
         Ok(msg)
     }
 }
+
+::grpc_dc::impl_message_via_pb!(Event);
 

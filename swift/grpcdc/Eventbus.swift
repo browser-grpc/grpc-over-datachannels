@@ -22,7 +22,7 @@ import Foundation
 public let subscriberQueueCapacity = 128
 
 private func doubleBits(_ value: Double) -> String {
-    var bits = value.bitPattern
+    let bits = value.bitPattern
     // bitPattern is host-order; emit big-endian hex.
     return String(format: "%016x", bits)
 }

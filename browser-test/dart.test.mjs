@@ -52,10 +52,6 @@ const handlers = {
 
 async function runBrowser(name) {
   const answerer = await Peer.create();
-    // Playwright's Firefox answers no mDNS queries for its obfuscated
-  // .local candidates and will not initiate checks to same-IP pairs,
-  // so legs where our stack must reach it need raw IP candidates.
-  // Chromium needs no equivalent (it answers mDNS queries itself).
   const browser = await launchBrowser(name);
   try {
     const grpcServer = new Server();

@@ -6,147 +6,33 @@ package v1
 
 import (
 	"encoding/binary"
-	"errors"
-	"math"
+	pbwire "github.com/browser-grpc/grpc-over-datachannels/go/protobuf"
 )
 
-func EventsPbBoolToUint64(b bool) uint64 {
-	if b {
-		return 1
-	}
-	return 0
-}
+type EventsPbReader = pbwire.Reader
+type EventsPbValue = pbwire.Value
 
-func EventsPbFixed32Bytes(v uint32) []byte {
-	var b [4]byte
-	binary.LittleEndian.PutUint32(b[:], v)
-	return b[:]
-}
-
-func EventsPbFixed64Bytes(v uint64) []byte {
-	var b [8]byte
-	binary.LittleEndian.PutUint64(b[:], v)
-	return b[:]
-}
-
-func EventsPbFloat32Bits(f float32) uint32 { return math.Float32bits(f) }
-
-func EventsPbFloat32FromBits(u uint32) float32 { return math.Float32frombits(u) }
-
-func EventsPbFloat64Bits(f float64) uint64 { return math.Float64bits(f) }
-
-func EventsPbFloat64FromBits(u uint64) float64 { return math.Float64frombits(u) }
-
-func EventsPbAppendVarint(out []byte, v uint64) []byte {
-	for v > 0x7f {
-		out = append(out, byte(v&0x7f)|0x80)
-		v >>= 7
-	}
-	return append(out, byte(v))
-}
-
+func EventsPbBoolToUint64(b bool) uint64               { return pbwire.BoolToUint64(b) }
+func EventsPbFixed32Bytes(v uint32) []byte             { return pbwire.Fixed32Bytes(v) }
+func EventsPbFixed64Bytes(v uint64) []byte             { return pbwire.Fixed64Bytes(v) }
+func EventsPbFloat32Bits(f float32) uint32             { return pbwire.Float32Bits(f) }
+func EventsPbFloat32FromBits(u uint32) float32         { return pbwire.Float32FromBits(u) }
+func EventsPbFloat64Bits(f float64) uint64             { return pbwire.Float64Bits(f) }
+func EventsPbFloat64FromBits(u uint64) float64         { return pbwire.Float64FromBits(u) }
+func EventsPbAppendVarint(out []byte, v uint64) []byte { return pbwire.AppendVarint(out, v) }
 func EventsPbAppendTag(out []byte, field int, wire int) []byte {
-	return EventsPbAppendVarint(out, uint64(field<<3|wire))
+	return pbwire.AppendTag(out, field, wire)
 }
-
 func EventsPbAppendBytesField(out []byte, field int, payload []byte) []byte {
-	out = EventsPbAppendTag(out, field, 2)
-	out = EventsPbAppendVarint(out, uint64(len(payload)))
-	return append(out, payload...)
+	return pbwire.AppendBytesField(out, field, payload)
 }
-
 func EventsPbAppendStringField(out []byte, field int, value string) []byte {
-	if value == "" {
-		return out
-	}
-	return EventsPbAppendBytesField(out, field, []byte(value))
+	return pbwire.AppendStringField(out, field, value)
 }
-
-func EventsPbZz32(v int32) uint64 { return uint64(uint32((v << 1) ^ (v >> 31))) }
-
-func EventsPbZz64(v int64) uint64 { return uint64((v << 1) ^ (v >> 63)) }
-
-func EventsPbUnzz32(v uint64) int32 { return int32(uint32(v>>1) ^ uint32(-int32(v&1))) }
-
-func EventsPbUnzz64(v uint64) int64 { return int64(v>>1) ^ -int64(v&1) }
-
-type EventsPbReader struct {
-	buf []byte
-	pos int
-}
-
-func (r *EventsPbReader) varint() (uint64, error) {
-	var result uint64
-	var shift uint
-	for {
-		if r.pos >= len(r.buf) {
-			return 0, errors.New("truncated varint")
-		}
-		b := r.buf[r.pos]
-		r.pos++
-		if shift == 63 && b > 1 {
-			return 0, errors.New("varint overflow")
-		}
-		result |= uint64(b&0x7f) << shift
-		if b&0x80 == 0 {
-			return result, nil
-		}
-		shift += 7
-		if shift >= 64 {
-			return 0, errors.New("varint too long")
-		}
-	}
-}
-
-func (r *EventsPbReader) take(n int) ([]byte, error) {
-	if n < 0 || n > len(r.buf)-r.pos {
-		return nil, errors.New("truncated field")
-	}
-	v := r.buf[r.pos : r.pos+n]
-	r.pos += n
-	return v, nil
-}
-
-// field returns (number, value, done, error); value is uint64 for
-// varints and []byte for length-delimited/fixed fields.
-type EventsPbValue struct {
-	integer uint64
-	data    []byte
-}
-
-func (r *EventsPbReader) field() (int, int, EventsPbValue, []byte, bool, error) {
-	var value EventsPbValue
-	if r.pos >= len(r.buf) {
-		return 0, 0, value, nil, true, nil
-	}
-	start := r.pos
-	tag, err := r.varint()
-	if err != nil {
-		return 0, 0, value, nil, false, err
-	}
-	num := int(tag >> 3)
-	wire := int(tag & 7)
-	switch wire {
-	case 0:
-		value.integer, err = r.varint()
-	case 2:
-		var n uint64
-		n, err = r.varint()
-		if err == nil {
-			if n > uint64(len(r.buf)-r.pos) {
-				return 0, 0, value, nil, false, errors.New("truncated field")
-			}
-			value.data, err = r.take(int(n))
-		}
-	case 1:
-		value.data, err = r.take(8)
-	case 5:
-		value.data, err = r.take(4)
-	default:
-		err = errors.New("bad wire type")
-	}
-	return num, wire, value, r.buf[start:r.pos], false, err
-}
+func EventsPbZz32(v int32) uint64   { return pbwire.Zz32(v) }
+func EventsPbZz64(v int64) uint64   { return pbwire.Zz64(v) }
+func EventsPbUnzz32(v uint64) int32 { return pbwire.Unzz32(v) }
+func EventsPbUnzz64(v uint64) int64 { return pbwire.Unzz64(v) }
 
 type Tag int32
 
@@ -210,64 +96,48 @@ func (m *TagValue) MarshalDC() []byte {
 
 func (m *TagValue) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &EventsPbReader{buf: data}
+	r := &EventsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.Tag = Tag(int32(v))
-			}
-		case 2:
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.Tag = Tag(int32(value.Integer))
+		case 18:
 			m.IntValue = 0
 			m.DoubleValue = 0
 			m.BoolValue = false
 			m.EnumValue = 0
-			if b := value.data; wire != 0 {
-				m.StringValue = string(b)
-			}
-		case 3:
+			m.StringValue = string(value.Data)
+		case 24:
 			m.StringValue = ""
 			m.DoubleValue = 0
 			m.BoolValue = false
 			m.EnumValue = 0
-			if v := value.integer; wire == 0 {
-				m.IntValue = int64(v)
-			}
-		case 4:
+			m.IntValue = int64(value.Integer)
+		case 33:
 			m.StringValue = ""
 			m.IntValue = 0
 			m.BoolValue = false
 			m.EnumValue = 0
-			if b := value.data; wire != 0 {
-				if len(b) != 8 {
-					err := errors.New("invalid fixed field length")
-					return err
-				}
-				m.DoubleValue = EventsPbFloat64FromBits(binary.LittleEndian.Uint64(b))
-			}
-		case 5:
+			m.DoubleValue = EventsPbFloat64FromBits(binary.LittleEndian.Uint64(value.Data))
+		case 40:
 			m.StringValue = ""
 			m.IntValue = 0
 			m.DoubleValue = 0
 			m.EnumValue = 0
-			if v := value.integer; wire == 0 {
-				m.BoolValue = v != 0
-			}
-		case 6:
+			m.BoolValue = value.Integer != 0
+		case 48:
 			m.StringValue = ""
 			m.IntValue = 0
 			m.DoubleValue = 0
 			m.BoolValue = false
-			if v := value.integer; wire == 0 {
-				m.EnumValue = int32(v)
-			}
+			m.EnumValue = int32(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -302,34 +172,28 @@ func (m *PublishRequest) MarshalDC() []byte {
 
 func (m *PublishRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &EventsPbReader{buf: data}
+	r := &EventsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *TagValue
-				tmp1 := new(TagValue)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Tags = append(m.Tags, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *TagValue
+			tmp1 := new(TagValue)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Payload = b
-			}
-		case 3:
-			if b := value.data; wire != 0 {
-				m.PublisherId = string(b)
-			}
+			tmpv = tmp1
+			m.Tags = append(m.Tags, tmpv)
+		case 18:
+			m.Payload = value.Data
+		case 26:
+			m.PublisherId = string(value.Data)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -359,20 +223,18 @@ func (m *PublishReply) MarshalDC() []byte {
 
 func (m *PublishReply) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &EventsPbReader{buf: data}
+	r := &EventsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if v := value.integer; wire == 0 {
-				m.Seq = v
-			}
+		switch uint32(num)<<3 | uint32(wire) {
+		case 8:
+			m.Seq = value.Integer
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -401,26 +263,24 @@ func (m *SubscribeRequest) MarshalDC() []byte {
 
 func (m *SubscribeRequest) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &EventsPbReader{buf: data}
+	r := &EventsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *TagValue
-				tmp1 := new(TagValue)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Filter = append(m.Filter, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *TagValue
+			tmp1 := new(TagValue)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
+			tmpv = tmp1
+			m.Filter = append(m.Filter, tmpv)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}
@@ -465,42 +325,32 @@ func (m *Event) MarshalDC() []byte {
 
 func (m *Event) UnmarshalDC(data []byte) error {
 	m.UnknownFields = nil
-	r := &EventsPbReader{buf: data}
+	r := &EventsPbReader{Buf: data}
 	for {
-		num, wire, value, raw, done, err := r.field()
+		num, wire, value, raw, done, err := r.Field()
 		if err != nil {
 			return err
 		}
 		if done {
 			return nil
 		}
-		switch num {
-		case 1:
-			if b := value.data; wire != 0 {
-				var tmpv *TagValue
-				tmp1 := new(TagValue)
-				if err := tmp1.UnmarshalDC(b); err != nil {
-					return err
-				}
-				tmpv = tmp1
-				m.Tags = append(m.Tags, tmpv)
+		switch uint32(num)<<3 | uint32(wire) {
+		case 10:
+			var tmpv *TagValue
+			tmp1 := new(TagValue)
+			if err := tmp1.UnmarshalDC(value.Data); err != nil {
+				return err
 			}
-		case 2:
-			if b := value.data; wire != 0 {
-				m.Payload = b
-			}
-		case 3:
-			if v := value.integer; wire == 0 {
-				m.Seq = v
-			}
-		case 4:
-			if b := value.data; wire != 0 {
-				m.PublisherId = string(b)
-			}
-		case 5:
-			if v := value.integer; wire == 0 {
-				m.TimestampUnixMs = int64(v)
-			}
+			tmpv = tmp1
+			m.Tags = append(m.Tags, tmpv)
+		case 18:
+			m.Payload = value.Data
+		case 24:
+			m.Seq = value.Integer
+		case 34:
+			m.PublisherId = string(value.Data)
+		case 40:
+			m.TimestampUnixMs = int64(value.Integer)
 		default:
 			m.UnknownFields = append(m.UnknownFields, raw...)
 		}

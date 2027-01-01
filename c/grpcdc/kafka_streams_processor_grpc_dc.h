@@ -15,7 +15,7 @@ static inline grpcdc_status StreamsProcessorClient_process(StreamsProcessorClien
     Kafka_streams_processorPbBytes rb = ProcessRecord_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpcdc.kafka.streams.processor.v1.StreamsProcessor/Process", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); ProcessResult_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(ProcessResult_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -26,10 +26,13 @@ typedef struct {
 
 static grpcdc_status StreamsProcessor_process_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     StreamsProcessorServerImpl *impl_ = (StreamsProcessorServerImpl *)impl;
-    ProcessRecord req; memset(&req, 0, sizeof(req)); ProcessRecord_unmarshal(&req, reqb.data, reqb.len);
+    ProcessRecord req; memset(&req, 0, sizeof(req)); if (!(ProcessRecord_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     ProcessResult resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->process(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { Kafka_streams_processorPbBytes rb = ProcessResult_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    ProcessRecord_clear_decoded(&req);
+#endif
     return st;
 }
 
@@ -47,7 +50,7 @@ static inline grpcdc_status ProcessorContextClient_get_state(ProcessorContextCli
     Kafka_streams_processorPbBytes rb = GetStateRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpcdc.kafka.streams.processor.v1.ProcessorContext/GetState", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); GetStateResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(GetStateResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -55,7 +58,7 @@ static inline grpcdc_status ProcessorContextClient_put_state(ProcessorContextCli
     Kafka_streams_processorPbBytes rb = PutStateRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpcdc.kafka.streams.processor.v1.ProcessorContext/PutState", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); PutStateResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(PutStateResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -67,19 +70,25 @@ typedef struct {
 
 static grpcdc_status ProcessorContext_get_state_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     ProcessorContextServerImpl *impl_ = (ProcessorContextServerImpl *)impl;
-    GetStateRequest req; memset(&req, 0, sizeof(req)); GetStateRequest_unmarshal(&req, reqb.data, reqb.len);
+    GetStateRequest req; memset(&req, 0, sizeof(req)); if (!(GetStateRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     GetStateResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->get_state(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { Kafka_streams_processorPbBytes rb = GetStateResponse_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    GetStateRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status ProcessorContext_put_state_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     ProcessorContextServerImpl *impl_ = (ProcessorContextServerImpl *)impl;
-    PutStateRequest req; memset(&req, 0, sizeof(req)); PutStateRequest_unmarshal(&req, reqb.data, reqb.len);
+    PutStateRequest req; memset(&req, 0, sizeof(req)); if (!(PutStateRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     PutStateResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->put_state(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { Kafka_streams_processorPbBytes rb = PutStateResponse_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    PutStateRequest_clear_decoded(&req);
+#endif
     return st;
 }
 

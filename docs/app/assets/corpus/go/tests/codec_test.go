@@ -103,7 +103,7 @@ func TestInboundDataLimit(t *testing.T) {
 	select {
 	case rst := <-b.(*memoryTransport).in:
 		kind, got, payload, err := DecodeFrame(rst)
-		if err != nil || kind != FrameRst || got != id || parseStatus(payload).Code != CodeResourceExhausted {
+		if err != nil || kind != FrameRst || got != id || ParseStatus(payload).Code != CodeResourceExhausted {
 			t.Fatalf("unexpected reset %x", rst)
 		}
 	default:

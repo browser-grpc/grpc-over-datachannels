@@ -4,10 +4,15 @@ version = "0.1.0"
 edition = "2021"
 description = "Connect protocol over WebRTC DataChannels: envelope codec, stream multiplexer, and status mapping (shared Rust core for generated language shims)"
 license = "Apache-2.0"
+repository = "https://github.com/browser-grpc/dc-connect"
 
 [lib]
 name = "dc_connect"
 path = "src/lib.rs"
+
+[features]
+# Per-instance evidence for linked browser test binaries only.
+wasm-coverage = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

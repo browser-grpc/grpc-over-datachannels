@@ -1,6 +1,6 @@
 // Cross-language interop matrix: every language's stdio Echo
-// client against every language's stdio Echo server (15 x 15
-// ordered pairs), connected by a raw byte pump. Both harnesses
+// client against every language's stdio Echo server
+// connected by a relay of complete IPC records. Both harnesses
 // speak the same length-prefixed stdio transport and print one
 // stderr line per call shape (stdout carries frames), so a pair
 // passes when the client exits 0 with the canonical lines:
@@ -14,128 +14,21 @@
 // test-interop-matrix`.
 
 import assert from "node:assert/strict";
-import { Duplex } from "node:stream";
-import { Channel, setTracer } from "../index.js";
-import { EchoClient } from "../examples/echo_grpc_dc.js";
+import { Channel, Server, memoryDataChannelPair, setTracer } from "../index.js";
+import { handlers } from "../examples/echo_interop.js";
+import { EchoClient, createEchoService } from "../examples/echo_grpc_dc.js";
 import { EchoRequest, EchoResponse } from "../examples/echo_pb.js";
-import { StreamDataChannel } from "../src/stdio.js";
+import { childChannel } from "./child-channel.mjs";
 import { FrameType, MAX_DATA_PAYLOAD, StatusCode, decodeFrame, encodeFrame, headersFrame, statusFrame } from "../src/codec.js";
-import { execSync, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { endpoints, runPair, buildNative, selectEndpoints } from "./connect-native.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
-import { LANGS } from "./interop-languages.mjs";
-
-const EXPECTED = [
-  "unary=echo: hello",
-  "server_stream=tick#0,tick#1,tick#2",
-  "client_stream=a+b+c",
-  "bidi=x,y",
-  "metadata=echo: hello [meta]",
-];
-
-// Deadline waiver: the Lua and PHP clients' stdio transports
-// block inside recvMessage, and their deadlines are only
-// checked between messages (the documented cooperative-
-// transport caveat in SPEC.md), so a slow-call deadline cannot
-// fire mid-wait over stdio. Lua and PHP clients may report
-// "deadline=no error"; every other client must report 4.
-const DEADLINE_WAIVED = new Set(["lua", "php"]);
-
-function hasDeadline(lines, clientLang) {
-  if (lines.includes("deadline=4")) return true;
-  return DEADLINE_WAIVED.has(clientLang) && lines.includes("deadline=no error");
-}
-
-// The fail call's line format varies per language (status
-// name vs exception text); any error_case line carrying the
-// INVALID_ARGUMENT name or the canonical message counts.
-function hasErrorCase(lines) {
-  return lines.some(
-    (line) =>
-      line.startsWith("error_case=") &&
-      (line.includes("INVALID") || line.includes("asked to fail")),
-  );
-}
-
-function runPair(clientLang, serverLang) {
-  return new Promise((resolve) => {
-    const clientCmd = LANGS[clientLang].client;
-    const serverCmd = LANGS[serverLang].server;
-    const server = spawn(serverCmd[0], serverCmd.slice(1), { cwd: ROOT });
-    const client = spawn(clientCmd[0], clientCmd.slice(1), { cwd: ROOT });
-    let stderr = "";
-    let finishing = false;
-    const linesComplete = () => {
-      const lines = stderr.split("\n").map((s) => s.trim());
-      return EXPECTED.every((line) => lines.includes(line)) && hasErrorCase(lines) && hasDeadline(lines, clientLang);
-    };
-    client.stderr.on("data", (d) => {
-      stderr += d;
-      // Once every call shape has reported, EOF both pipes so
-      // the harnesses' reader threads can shut down.
-      if (!finishing && linesComplete()) {
-        finishing = true;
-        client.stdout.unpipe(server.stdin);
-        server.stdout.unpipe(client.stdin);
-        client.stdin.end();
-        server.stdin.end();
-        setTimeout(() => { client.kill("SIGKILL"); server.kill("SIGKILL"); }, 5000).unref();
-      }
-    });
-    server.stderr.on("data", () => {});
-    client.stdout.pipe(server.stdin);
-    server.stdout.pipe(client.stdin);
-    const timer = setTimeout(() => {
-      client.kill("SIGKILL");
-      server.kill("SIGKILL");
-      resolve({ ok: false, why: "timeout" });
-    }, 60000);
-    client.on("error", (err) => {
-      clearTimeout(timer);
-      server.kill("SIGKILL");
-      resolve({ ok: false, why: String(err) });
-    });
-    // Wait for stderr to drain and require a clean exit even after the
-    // last expected line. A shutdown crash or forced kill is a failure.
-    client.on("close", (code, signal) => {
-      clearTimeout(timer);
-      server.kill("SIGKILL");
-      const lines = stderr.split("\n").map((s) => s.trim()).filter(Boolean);
-      const missing = EXPECTED.filter((line) => !lines.includes(line));
-      if (!hasErrorCase(lines)) missing.push("error_case=<INVALID_ARGUMENT>");
-      if (!hasDeadline(lines, clientLang)) missing.push("deadline=4");
-      if (missing.length) resolve({ ok: false, why: `missing ${missing.join(", ")} in: ${lines.join(" | ")}` });
-      else if (code !== 0) resolve({ ok: false, why: `client exit ${code ?? signal}: ${lines.join(" | ")}` });
-      else resolve({ ok: true });
-    });
-  });
-}
-
-function pick(env, all) {
-  if (!env) return all;
-  const selected = env.split(",").map((s) => s.trim());
-  for (const lang of selected) {
-    if (!all.includes(lang)) throw new Error(`Unknown matrix language: ${JSON.stringify(lang)}`);
-  }
-  return selected;
-}
-const names = Object.keys(LANGS);
-const clients = pick(process.env.MATRIX_CLIENTS, names);
-const servers = pick(process.env.MATRIX_SERVERS, names);
-
-for (const name of new Set([...clients, ...servers])) {
-  const { build } = LANGS[name];
-  if (build) {
-    console.log(`building ${name} stdio harnesses`);
-    execSync(build, { cwd: ROOT, stdio: "inherit", shell: "/bin/bash" });
-  }
-  const exe = LANGS[name].client[0];
-  if (!exe.includes("/") || existsSync(resolve(ROOT, exe))) continue;
-  throw new Error(`${name} client binary missing after build: ${exe}`);
-}
+process.chdir(ROOT);
+const clients = selectEndpoints(process.env.MATRIX_CLIENTS);
+const servers = selectEndpoints(process.env.MATRIX_SERVERS);
+buildNative([...clients, ...servers]);
 
 // Verify actual span ancestry and sampling across two runtimes. The
 // Python service echoes the context seen by its handler and observer.
@@ -143,7 +36,7 @@ async function checkTracePropagation() {
   const server = spawn("python3", ["python/tests/trace_stdio.py"], {
     cwd: ROOT, stdio: ["pipe", "pipe", "inherit"],
   });
-  const dc = new StreamDataChannel(Duplex.from({ readable: server.stdout, writable: server.stdin }));
+  const dc = childChannel(server);
   const client = new EchoClient(new Channel(dc));
   const starts = [];
   setTracer({ onStart: (_, method, trace, span, parent) => starts.push({ trace, span, parent }) });
@@ -178,17 +71,40 @@ if (servers.includes("python")) {
 
 // Exercise the receive limit independently of the client's outbound guard.
 // Wait for the reset before HALF_CLOSE so a dropped DATA cannot pass.
+// The sending IPC codec rejects oversized records. Exercise Node over a
+// message channel and inject this record directly into each native harness.
+// A complete oversized DATA must reset its RPC and leave the next one usable.
+function recoveryPeer(name) {
+  if (name === "js") {
+    const [dc, peer] = memoryDataChannelPair();
+    const server = new Server();
+    server.addService(createEchoService(handlers));
+    server.serve(peer);
+    return { dc, inject: data => dc.send(data), stop: () => dc.close() };
+  }
+  const [exe, ...args] = endpoints[name].server;
+  const proc = spawn(exe, args, { cwd: ROOT, stdio: ["pipe", "pipe", "inherit"] });
+  const dc = childChannel(proc);
+  function inject(data) {
+    const prefix = Buffer.alloc(4);
+    prefix.writeUInt32BE(data.length);
+    proc.stdin.write(prefix);
+    proc.stdin.write(data);
+  }
+  return { dc, proc, inject, stop: () => proc.kill() };
+}
+
 async function checkStreamRecovery(name) {
-  const [exe, ...args] = LANGS[name].server;
-  const server = spawn(exe, args, { cwd: ROOT, stdio: ["pipe", "pipe", "inherit"] });
-  const dc = new StreamDataChannel(Duplex.from({ readable: server.stdout, writable: server.stdin }));
+  const {dc, proc, inject, stop} = recoveryPeer(name);
   const path = "/echo.Echo/Unary";
   try {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(name + " recovery timed out")), 15000);
       timer.unref();
-      server.once("exit", () => reject(new Error(name + " exited during receive limit check")));
-      server.once("error", reject);
+      proc?.once("exit", (code, signal) => reject(new Error(
+        name + " exited during receive limit check (" + (signal ?? "code " + code) + ")",
+      )));
+      proc?.once("error", reject);
       let reset = false;
       let response = false;
       let current = 5;
@@ -254,10 +170,10 @@ async function checkStreamRecovery(name) {
       data[0] = FrameType.DATA;
       data.writeUInt32BE(1, 1);
       data.writeUInt32BE(MAX_DATA_PAYLOAD + 1, 5);
-      dc.send(data);
+      inject(data);
     });
   } finally {
-    server.kill();
+    stop();
   }
 }
 
@@ -269,12 +185,12 @@ for (const name of servers) {
 let failures = 0;
 for (const clientLang of clients) {
   for (const serverLang of servers) {
-    const result = await runPair(clientLang, serverLang);
+    const result = await runPair(clientLang, serverLang, true);
     if (result.ok) {
       console.log(`ok ${clientLang} -> ${serverLang}`);
     } else {
       failures++;
-      console.log(`FAIL ${clientLang} -> ${serverLang}: ${result.why}`);
+      console.log(`FAIL ${clientLang} -> ${serverLang}: ${JSON.stringify(result)}`);
     }
   }
 }

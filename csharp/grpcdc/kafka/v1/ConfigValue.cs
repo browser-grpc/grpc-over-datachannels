@@ -27,8 +27,7 @@ public sealed class ConfigValue : IMarshaler, IUnmarshaler {
         if (ReadOnly) { w.Tag(3, 0); w.Varint((ReadOnly ? 1 : 0)); }
         if (Source != 0) { w.Tag(4, 0); w.Varint(Source); }
         if (IsSensitive) { w.Tag(5, 0); w.Varint((IsSensitive ? 1 : 0)); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
@@ -37,32 +36,31 @@ public sealed class ConfigValue : IMarshaler, IUnmarshaler {
         ReadOnly = false;
         Source = 0;
         IsSensitive = false;
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Name = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     Value = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 0: {
                     ReadOnly = field.VarintValue != 0;
                     break;
                 }
-                case 4: {
+                case (4 << 3) | 0: {
                     Source = (int) field.VarintValue;
                     break;
                 }
-                case 5: {
+                case (5 << 3) | 0: {
                     IsSensitive = field.VarintValue != 0;
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

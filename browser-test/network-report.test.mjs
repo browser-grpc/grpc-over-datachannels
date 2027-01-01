@@ -24,7 +24,7 @@ try {
     const metric={medianMs:i,setupMs:50,payloadMbps:18,maxMs:10,private:"private-value"};
     writeFileSync(join(run,"exit"),String(i-1));
     writeFileSync(join(run,"commit"),String(i).repeat(40));
-    writeFileSync(join(run,"stages"),"faults pass\ninvitations pass\nprivate-value fail\n");
+    writeFileSync(join(run,"stages"),"faults pass\ntun pass\ninvitations pass\nprivate-value fail\n");
     writeFileSync(join(run,"paths.jsonl"),JSON.stringify({scope:"fixture",mode:"tcp",metrics:[metric,metric]})+"\n");
     writeFileSync(join(run,"faults.log"),"private-value\nRPC recovery tls 8201ms\n");
     const row=JSON.stringify({scope:"relay",mode:"udp",metrics:[metric,metric]});
@@ -42,6 +42,7 @@ try {
   assert.match(await page.innerText("#trend"),/100.0%/);
   await page.locator("#bars button").first().click();
   assert.equal(await page.innerText("#result"),"Passed");
+  assert.match(await page.innerText("#stages"),/tun pass/);
   await page.selectOption("#path","carrier reset · TLS");
   assert.match(await page.innerText("#trend"),/8201/);
   for(const path of ["isolated WAN · UDP","tunneled NAT · UDP"]) {

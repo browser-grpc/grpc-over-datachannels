@@ -6,7 +6,7 @@
 import {
   StatusCode,
   StatusError,
-  StatusName,
+  traceStatusName,
   parseTimeout,
   parseTraceparent,
   traceEnd,
@@ -14,6 +14,8 @@ import {
   checkAnonymousMetadata,
   traceStart,
 } from "./codec.js";
+import { grpcKinds } from "./rpc_kinds.js";
+import { guardedSteps, pullSource, withinBudget } from "./flow.js";
 import { Endpoint } from "./endpoint.js";
 import {
   STRUCT_CODEC_HEADER,
@@ -41,6 +43,26 @@ async function firstRequest(requests) {
     throw StatusError.invalidArgument("missing request message");
   }
   return first.value;
+}
+
+// A local call without a deadline has an abortable stream queue. Reuse
+// that lifetime and avoid installing a second controller per request.
+async function runHandler(input, timeoutMs, operation) {
+  if (timeoutMs !== null || !input.onEnd) {
+    return withinBudget({
+      signals:[input.signal], timeoutMs,
+      timeout:() => new StatusError(StatusCode.DEADLINE_EXCEEDED,"deadline exceeded"),
+    },operation);
+  }
+  const {signal} = input;
+  const check = () => signal.throwIfAborted();
+  const step = guardedSteps(check);
+  check();
+  let off;
+  try {
+    const closed = new Promise((_,reject) => { off = input.onEnd(reject); });
+    return await Promise.race([closed,operation({signal,step,check})]);
+  } finally { off(); }
 }
 
 let nextMonitorId = 0;
@@ -135,12 +157,13 @@ export class Server {
 
   /** Attach to an endpoint (or raw channel, wrapped with even parity). */
   serve(dcOrEndpoint, options) {
+    const dispatch = (path, headers, input, sink) => this.#dispatch(path, headers, input, sink);
+    if (options?.backend) return options.backend.serve(dcOrEndpoint, this.#methods, dispatch, this.#structCodec);
     const endpoint =
       dcOrEndpoint instanceof Endpoint
         ? dcOrEndpoint
         : new Endpoint(dcOrEndpoint, { parity: "even", ...options });
-    endpoint.dispatcher = (path, headers, input, sink) =>
-      this.#dispatch(path, headers, input, sink);
+    endpoint.dispatcher = dispatch;
     return endpoint;
   }
 
@@ -151,6 +174,91 @@ export class Server {
     }
     const metadata = headers.metadata ?? {};
     const anonymous = checkAnonymousMetadata(path, metadata);
+    const timeoutMs = parseTimeout(metadata["grpc-timeout"]);
+    const deadline = timeoutMs === null ? null : Date.now() + timeoutMs;
+    const responseTrailers = {};
+    let finish, traceCtx;
+    let traceStatus = "OK";
+    try {
+      return await runHandler(input,timeoutMs,async ({step,signal,check}) => {
+        const claims = this.#authVerifier !== null || this.#interceptors.length
+          ? await this.#authorize(path,metadata,step,signal,check) : null;
+        check();
+        // Struct codec negotiation: an explicit dc-codec marker
+        // must be struct-v1 and enabled here, else UNIMPLEMENTED.
+        let useStruct = false;
+        const codecMarker = metadata[STRUCT_CODEC_HEADER];
+        if (codecMarker !== undefined) {
+          if (codecMarker !== STRUCT_CODEC_V1 || !this.#structCodec) {
+            throw StatusError.unimplemented("struct codec not enabled");
+          }
+          useStruct = true;
+        }
+        // Initial/trailing metadata the handler accumulates via
+        // ctx.setHeaders/ctx.setTrailers. Initial metadata flushes
+        // lazily, right before the first response DATA (or at the
+        // end of a call that produced none); trailers ride the
+        // terminal status frame.
+        const responseHeaders = {};
+        let headersSent = false;
+        const flushHeaders = async () => {
+          if (!headersSent) {
+            headersSent = true;
+            check();
+            await sink.sendHeaders(responseHeaders);
+          }
+        };
+        const callSink = {
+          sendHeaders: flushHeaders,
+          sendData: async (payload) => {
+            await flushHeaders();
+            check();
+            await sink.sendData(payload);
+          },
+          sendTrailers: sink.sendTrailers,
+        };
+        const ctx = {
+          path,
+          metadata,
+          claims,
+          signal,
+          structCodec: useStruct,
+          encodeMessage: (resp) => marshalForCodec(useStruct, method.responseType, resp),
+          service: method.service,
+          method: method.method,
+          deadline,
+          timeRemaining: () => (deadline === null ? null : deadline - Date.now()),
+          setHeaders: (md) => Object.assign(responseHeaders, md),
+          setTrailers: (md) => Object.assign(responseTrailers, md),
+        };
+        try { finish = this.monitor?.(path); } catch { /* optional observer */ }
+        traceCtx = anonymous ? null : traceStart("server",path,parseTraceparent(metadata.traceparent));
+        ctx.traceContext = traceCtx;
+        await this.#dispatchTraced(method,ctx,input,callSink,check);
+        check();
+        await flushHeaders();
+        return {trailers:responseTrailers};
+      });
+    } catch (e) {
+      if (e?.name === "AbortError") e = new StatusError(StatusCode.CANCELLED,"call cancelled");
+      traceStatus =
+        e instanceof StatusError
+          ? (traceStatusName(e.code) ?? `CODE_${e.code}`)
+          : "INTERNAL";
+      // Trailers set before the failure still ride the status
+      // frame (statusFrame reads status.trailers).
+      if (e instanceof StatusError) e.trailers = { ...responseTrailers, ...(e.trailers ?? {}) };
+      throw e;
+    } finally {
+      try {
+        if (finish) finish(traceStatus, traceCtx?.sampled
+          ? { traceId: traceCtx.traceId, spanId: traceCtx.spanId } : null);
+      } catch { /* optional observer */ }
+      traceEnd("server", path, traceCtx, traceStatus);
+    }
+  }
+
+  async #authorize(path, metadata, step, signal, check) {
     let claims = null;
     if (this.#authVerifier !== null) {
       const header = metadata.authorization ?? "";
@@ -159,8 +267,9 @@ export class Server {
         throw new StatusError(StatusCode.UNAUTHENTICATED, "missing bearer token");
       }
       try {
-        claims = await this.#authVerifier(match[1]);
+        claims = await step(() => this.#authVerifier(match[1]));
       } catch (e) {
+        check();
         throw new StatusError(
           StatusCode.UNAUTHENTICATED,
           e instanceof Error ? e.message : "invalid bearer token",
@@ -178,117 +287,33 @@ export class Server {
       }
     }
     for (const interceptor of this.#interceptors) {
-      const extra = await interceptor({ path, metadata });
+      const extra = await step(() => interceptor({ path, metadata, signal }));
       if (claims === null && extra !== null && typeof extra === "object") {
         claims = extra;
       }
     }
-    // Struct codec negotiation: an explicit dc-codec marker
-    // must be struct-v1 and enabled here, else UNIMPLEMENTED.
-    let useStruct = false;
-    const codecMarker = metadata[STRUCT_CODEC_HEADER];
-    if (codecMarker !== undefined) {
-      if (codecMarker !== STRUCT_CODEC_V1 || !this.#structCodec) {
-        throw StatusError.unimplemented("struct codec not enabled");
-      }
-      useStruct = true;
-    }
-    const timeoutMs = parseTimeout(metadata["grpc-timeout"]);
-    const deadline = timeoutMs === null ? null : Date.now() + timeoutMs;
-    // Initial/trailing metadata the handler accumulates via
-    // ctx.setHeaders/ctx.setTrailers. Initial metadata flushes
-    // lazily, right before the first response DATA (or at the
-    // end of a call that produced none); trailers ride the
-    // terminal status frame.
-    const responseHeaders = {};
-    const responseTrailers = {};
-    let headersSent = false;
-    const flushHeaders = async () => {
-      if (!headersSent) {
-        headersSent = true;
-        await sink.sendHeaders(responseHeaders);
-      }
-    };
-    const callSink = {
-      sendHeaders: flushHeaders,
-      sendData: async (payload) => {
-        await flushHeaders();
-        await sink.sendData(payload);
-      },
-      sendTrailers: sink.sendTrailers,
-    };
-    const ctx = {
-      path,
-      metadata,
-      claims,
-      structCodec: useStruct,
-      encodeMessage: (resp) => marshalForCodec(useStruct, method.responseType, resp),
-      service: method.service,
-      method: method.method,
-      deadline,
-      timeRemaining: () => (deadline === null ? null : deadline - Date.now()),
-      setHeaders: (md) => Object.assign(responseHeaders, md),
-      setTrailers: (md) => Object.assign(responseTrailers, md),
-    };
-    let finish;
-    try { finish = this.monitor?.(path); } catch { /* optional observer */ }
-    const traceCtx = anonymous ? null : traceStart("server", path, parseTraceparent(metadata.traceparent));
-    ctx.traceContext = traceCtx;
-    let traceStatus = "OK";
-    try {
-      await this.#dispatchTraced(path, method, ctx, input, callSink);
-      await flushHeaders();
-      return { trailers: responseTrailers };
-    } catch (e) {
-      traceStatus =
-        e instanceof StatusError
-          ? (StatusName[e.code] ?? `CODE_${e.code}`)
-          : "INTERNAL";
-      // Trailers set before the failure still ride the status
-      // frame (statusFrame reads status.trailers).
-      if (e instanceof StatusError) e.trailers = { ...responseTrailers, ...(e.trailers ?? {}) };
-      throw e;
-    } finally {
-      try {
-        if (finish) finish(traceStatus, traceCtx?.sampled
-          ? { traceId: traceCtx.traceId, spanId: traceCtx.spanId } : null);
-      } catch { /* optional observer */ }
-      traceEnd("server", path, traceCtx, traceStatus);
-    }
+    return claims;
   }
 
-  async #dispatchTraced(path, method, ctx, input, sink) {
-    const requests = typedRequests(input, method.requestType, ctx.structCodec);
-    const encode = (resp) => ctx.encodeMessage(resp);
-    switch (method.kind) {
-      case "unary": {
-        const req = await firstRequest(requests);
-        const resp = await method.handler(req, ctx);
-        await sink.sendData(encode(resp));
-        return;
+  async #dispatchTraced(method, ctx, input, sink, check) {
+    const requests = typedRequests(input,method.requestType,ctx.structCodec);
+    const shape = grpcKinds[method.kind];
+    if (!shape) throw StatusError.unimplemented(`unknown method kind ${method.kind}`);
+    const request = shape.input ? requests : await firstRequest(requests);
+    check();
+    const result = await method.handler(request,ctx);
+    check();
+    if (!shape.output) return sink.sendData(ctx.encodeMessage(result));
+    const output = pullSource(result);
+    ctx.signal.addEventListener("abort",output.stop,{once:true});
+    try {
+      for await (const response of output) {
+        check();
+        await sink.sendData(ctx.encodeMessage(response));
       }
-      case "server-streaming": {
-        const req = await firstRequest(requests);
-        const out = await method.handler(req, ctx);
-        for await (const resp of out) {
-          await sink.sendData(encode(resp));
-        }
-        return;
-      }
-      case "client-streaming": {
-        const resp = await method.handler(requests, ctx);
-        await sink.sendData(encode(resp));
-        return;
-      }
-      case "bidi": {
-        const out = await method.handler(requests, ctx);
-        for await (const resp of out) {
-          await sink.sendData(encode(resp));
-        }
-        return;
-      }
-      default:
-        throw StatusError.unimplemented(`unknown method kind ${method.kind}`);
+    } finally {
+      ctx.signal.removeEventListener("abort",output.stop);
+      output.stop();
     }
   }
 }

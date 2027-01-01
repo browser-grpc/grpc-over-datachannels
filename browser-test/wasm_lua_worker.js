@@ -1,3 +1,5 @@
+import { fillWasmRandom, sendWasmFrame } from "./worker-mailbox.mjs";
+
 // Worker host for the native Lua gRPC client (Lua 5.4 VM
 // compiled to wasm32-wasi with EH-based setjmp). Same
 // SharedArrayBuffer mailbox as the Zig native worker, plus
@@ -49,6 +51,7 @@ function wasiStubs() {
       memView().setBigUint64(resultPtr, BigInt(Date.now()) * 1000000n, true);
       return ERRNO_SUCCESS;
     },
+    random_get: (ptr, len) => fillWasmRandom(mem(), ptr, len),
     proc_exit(code) {
       throw { exitCode: code };
     },
@@ -71,7 +74,7 @@ function wasiStubs() {
 
 const env = {
   js_dc_send(ptr, len) {
-    postMessage({ t: "send", bytes: mem().slice(ptr, ptr + len) });
+    sendWasmFrame(instance, ptr, len);
   },
   // Returns message length, -1 on timeout, -2 when closed.
   js_dc_recv(ptr, cap, timeoutMs) {
@@ -121,6 +124,6 @@ onmessage = async (event) => {
       }
       return;
     }
-    postMessage({ t: "error", message: String(err?.message ?? err) });
+    postMessage({ t: "error", message: String(err?.stack ?? err?.message ?? err) });
   }
 };

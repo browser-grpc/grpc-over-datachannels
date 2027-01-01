@@ -10,17 +10,12 @@ public sealed class PutStateResponse : IMarshaler, IUnmarshaler {
     public PutStateResponse() {}
     public byte[] MarshalDc() {
         var w = new Kafka_streams_processorPb.Writer();
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
-        var r = new Kafka_streams_processorPb.Reader(data);
-        Kafka_streams_processorPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                default: UnknownFields = Kafka_streams_processorPb.ConcatBytes(UnknownFields, field.RawValue); break;
-            }
-        }
+        UnknownFields = Kafka_streams_processorPb.ReadFields(data, field => {
+            return false;
+        });
     }
 }

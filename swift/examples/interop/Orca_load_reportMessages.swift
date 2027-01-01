@@ -5,52 +5,12 @@ import Foundation
 #endif
 
 public enum Orca_load_reportPb {
-    public struct BadWireType: Error {}
-    public final class Writer {
-        private var out: [UInt8] = []
-        public func Varint(_ value: UInt64) { var v = value; while v > 0x7f { out.append(UInt8((v & 0x7f) | 0x80)); v >>= 7 }; out.append(UInt8(v)) }
-        public func Varint(_ value: Int64) { Varint(UInt64(bitPattern: value)) }
-        public func Tag(_ field: Int, _ wire: Int) { Varint(UInt64((field << 3) | wire)) }
-        public func BytesField(_ field: Int, _ payload: [UInt8]) { Tag(field, 2); Varint(UInt64(payload.count)); out += payload }
-        public func StringField(_ field: Int, _ value: String) { if value.isEmpty { return }; BytesField(field, [UInt8](value.utf8)) }
-        public func FixedInt32(_ value: Int32) { FixedUInt32(UInt32(bitPattern: value)) }
-        public func FixedUInt32(_ value: UInt32) { for i in 0..<4 { out.append(UInt8((value >> (8 * i)) & 0xff)) } }
-        public func FixedInt64(_ value: Int64) { FixedUInt64(UInt64(bitPattern: value)) }
-        public func FixedUInt64(_ value: UInt64) { for i in 0..<8 { out.append(UInt8((value >> (8 * i)) & 0xff)) } }
-        public func FixedFloat(_ value: Float) { FixedUInt32(value.bitPattern) }
-        public func FixedDouble(_ value: Double) { FixedUInt64(value.bitPattern) }
-        public func Raw(_ payload: [UInt8]) { out += payload }
-        public func ToBytes() -> [UInt8] { out }
-    }
-
-    public static func BitsToFloat(_ u: UInt32) -> Float { Float(bitPattern: u) }
-    public static func BitsToDouble(_ u: UInt64) -> Double { Double(bitPattern: u) }
-
-    public struct Field {
-        public var number: Int; var wire: Int; var varintValue: UInt64; var bytesValue: [UInt8]; var fixedValue: UInt64; var rawValue: [UInt8]
-    }
-
-    public final class Reader {
-        private let buf: [UInt8]; private var pos = 0
-        public init(_ buf: [UInt8]) { self.buf = buf }
-        public func Done() -> Bool { pos >= buf.count }
-        public func Varint() -> UInt64 { var result: UInt64 = 0; var shift: UInt64 = 0; while true { precondition(pos < buf.count, "truncated varint"); let b = buf[pos]; pos += 1; result |= UInt64(b & 0x7f) << shift; if (b & 0x80) == 0 { return result }; shift += 7; precondition(shift < 64, "varint too long") } }
-        public func Take(_ n: Int) -> [UInt8] { precondition(pos + n <= buf.count, "truncated field"); let v = [UInt8](buf[pos..<(pos + n)]); pos += n; return v }
-        public func Fixed32() -> UInt32 { let b = Take(4); return UInt32(b[0]) | (UInt32(b[1]) << 8) | (UInt32(b[2]) << 16) | (UInt32(b[3]) << 24) }
-        public func Fixed64() -> UInt64 { let b = Take(8); var v: UInt64 = 0; for i in 0..<8 { v |= UInt64(b[i]) << (8 * i) }; return v }
-        public func Next() throws -> Field? {
-            if pos >= buf.count { return nil }
-            let start = pos
-            let tag = Varint(); let number = Int(tag >> 3); let wire = Int(tag & 7)
-            switch wire {
-            case 0: let v = Varint(); return Field(number: number, wire: wire, varintValue: v, bytesValue: [], fixedValue: 0, rawValue: [UInt8](buf[start..<pos]))
-            case 2: let n = Int(Varint()); let b = Take(n); return Field(number: number, wire: wire, varintValue: 0, bytesValue: b, fixedValue: 0, rawValue: [UInt8](buf[start..<pos]))
-            case 1: let b = Take(8); var v: UInt64 = 0; for i in 0..<8 { v |= UInt64(b[i]) << (8 * i) }; return Field(number: number, wire: wire, varintValue: 0, bytesValue: b, fixedValue: v, rawValue: [UInt8](buf[start..<pos]))
-            case 5: let b = Take(4); let v = UInt64(UInt32(b[0]) | (UInt32(b[1]) << 8) | (UInt32(b[2]) << 16) | (UInt32(b[3]) << 24)); return Field(number: number, wire: wire, varintValue: 0, bytesValue: b, fixedValue: v, rawValue: [UInt8](buf[start..<pos]))
-            default: throw BadWireType()
-            }
-        }
-    }
+    public typealias Writer = GrpcDcProtobuf.Writer
+    public typealias Reader = GrpcDcProtobuf.Reader
+    public typealias Field = GrpcDcProtobuf.Field
+    public typealias BadWireType = GrpcDcProtobuf.BadWireType
+    public static func BitsToFloat(_ u: UInt32) -> Float { GrpcDcProtobuf.BitsToFloat(u) }
+    public static func BitsToDouble(_ u: UInt64) -> Double { GrpcDcProtobuf.BitsToDouble(u) }
 
     public static func OrcaLoadReportRequestCostEntryEncode(_ key: String, _ value: Double) -> [UInt8] {
         let pbW = Writer()
@@ -59,17 +19,14 @@ public enum Orca_load_reportPb {
         return pbW.ToBytes()
     }
 
-    public static func OrcaLoadReportRequestCostEntryDecode(_ bytes: [UInt8]) -> (String, Double) {
+    public static func OrcaLoadReportRequestCostEntryDecode(_ bytes: [UInt8]) throws -> (String, Double) {
         var key: String = ""
         var value: Double = 0
         let pbR = Reader(bytes)
-        while true {
-            let next: Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1: key = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2: value = Orca_load_reportPb.BitsToDouble(pbField.fixedValue)
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10: key = String(decoding: pbField.bytesValue, as: UTF8.self)
+            case 17: value = Orca_load_reportPb.BitsToDouble(pbField.fixedValue)
             default: break
             }
         }
@@ -83,17 +40,14 @@ public enum Orca_load_reportPb {
         return pbW.ToBytes()
     }
 
-    public static func OrcaLoadReportUtilizationEntryDecode(_ bytes: [UInt8]) -> (String, Double) {
+    public static func OrcaLoadReportUtilizationEntryDecode(_ bytes: [UInt8]) throws -> (String, Double) {
         var key: String = ""
         var value: Double = 0
         let pbR = Reader(bytes)
-        while true {
-            let next: Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1: key = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2: value = Orca_load_reportPb.BitsToDouble(pbField.fixedValue)
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10: key = String(decoding: pbField.bytesValue, as: UTF8.self)
+            case 17: value = Orca_load_reportPb.BitsToDouble(pbField.fixedValue)
             default: break
             }
         }
@@ -127,7 +81,8 @@ public final class OrcaLoadReport: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         cpuUtilization = 0
         memUtilization = 0
@@ -135,22 +90,19 @@ public final class OrcaLoadReport: Marshaler, Unmarshaler {
         requestCost = [:]
         utilization = [:]
         let pbR = Orca_load_reportPb.Reader(data)
-        while true {
-            let next: Orca_load_reportPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 9:
                 cpuUtilization = Orca_load_reportPb.BitsToDouble(pbField.fixedValue)
-            case 2:
+            case 17:
                 memUtilization = Orca_load_reportPb.BitsToDouble(pbField.fixedValue)
-            case 3:
+            case 25:
                 rpsFractional = Orca_load_reportPb.BitsToDouble(pbField.fixedValue)
-            case 4:
-                let pbKv = Orca_load_reportPb.OrcaLoadReportRequestCostEntryDecode(pbField.bytesValue)
+            case 34:
+                let pbKv = try Orca_load_reportPb.OrcaLoadReportRequestCostEntryDecode(pbField.bytesValue)
                 requestCost[pbKv.0] = pbKv.1
-            case 5:
-                let pbKv = Orca_load_reportPb.OrcaLoadReportUtilizationEntryDecode(pbField.bytesValue)
+            case 42:
+                let pbKv = try Orca_load_reportPb.OrcaLoadReportUtilizationEntryDecode(pbField.bytesValue)
                 utilization[pbKv.0] = pbKv.1
             default: unknownFields += pbField.rawValue
             }
@@ -172,19 +124,17 @@ public final class OrcaLoadReport: Marshaler, Unmarshaler {
             pbW.Raw(unknownFields)
             return pbW.ToBytes()
         }
-        public func UnmarshalDc(_ data: [UInt8]) {
+        public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+        public func UnmarshalDcChecked(_ data: [UInt8]) throws {
             unknownFields = []
             key = ""
             value = 0
             let pbR = Orca_load_reportPb.Reader(data)
-            while true {
-                let next: Orca_load_reportPb.Field?
-                do { next = try pbR.Next() } catch { break }
-                guard let pbField = next else { break }
-                switch pbField.number {
-            case 1:
+            while let pbField = try pbR.Next() {
+                switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 key = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 17:
                 value = Orca_load_reportPb.BitsToDouble(pbField.fixedValue)
                 default: unknownFields += pbField.rawValue
                 }
@@ -207,19 +157,17 @@ public final class OrcaLoadReport: Marshaler, Unmarshaler {
             pbW.Raw(unknownFields)
             return pbW.ToBytes()
         }
-        public func UnmarshalDc(_ data: [UInt8]) {
+        public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+        public func UnmarshalDcChecked(_ data: [UInt8]) throws {
             unknownFields = []
             key = ""
             value = 0
             let pbR = Orca_load_reportPb.Reader(data)
-            while true {
-                let next: Orca_load_reportPb.Field?
-                do { next = try pbR.Next() } catch { break }
-                guard let pbField = next else { break }
-                switch pbField.number {
-            case 1:
+            while let pbField = try pbR.Next() {
+                switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 key = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 17:
                 value = Orca_load_reportPb.BitsToDouble(pbField.fixedValue)
                 default: unknownFields += pbField.rawValue
                 }

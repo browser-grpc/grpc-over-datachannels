@@ -2,6 +2,7 @@
 <meta charset="utf-8">
 <title>grpc-dc rendezvous-over-STUN browser test</title>
 <script type="module">
+import { gather, selectedPair } from "./rtc-fixtures.generated.mjs";
 import { rendezvousChannel } from "/js/index.js";
 import { EchoRequest } from "/js/examples/echo_pb.js";
 import { EchoClient } from "/js/examples/echo_grpc_dc.js";
@@ -18,38 +19,18 @@ window.__runRendezvousStun = async () => {
   try {
     // A local host pair can open before a browser starts its STUN check.
     const pc = channel.peerConnection;
-    if (pc.iceGatheringState !== "complete") {
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(Error("ICE gathering timed out")), 10000);
-        pc.onicegatheringstatechange = () => {
-          if (pc.iceGatheringState === "complete") {
-            clearTimeout(timer);
-            resolve();
-          }
-        };
-      });
-    }
+    await gather(pc);
     const stats = await pc.getStats();
-    let pair = null;
-    const byId = {};
-    const gathered = new Set();
-    for (const [, s] of stats) {
-      if (s.type === "local-candidate") {
-        byId[s.id] = s;
-        gathered.add(s.candidateType);
-      }
-      if (s.type === "remote-candidate") byId[s.id] = s;
-      if (s.type === "candidate-pair" && s.nominated) {
-        pair = { local: s.localCandidateId, remote: s.remoteCandidateId, state: s.state };
-      }
-    }
+    const gathered = new Set([...stats.values()].filter(report =>
+      report.type === "local-candidate").map(report => report.candidateType));
+    const pair = await selectedPair(pc);
     const client = new EchoClient(channel);
     const unary = await client.unary(new EchoRequest({ message: "hello-stun", count: 0 }));
     return {
       unary: unary.message,
       gathered: [...gathered],
-      localType: pair ? byId[pair.local]?.candidateType : null,
-      remoteType: pair ? byId[pair.remote]?.candidateType : null,
+      localType: pair?.local,
+      remoteType: pair?.remote,
     };
   } finally {
     channel.closeRendezvous();

@@ -152,8 +152,8 @@ impl RvEndpoint {
 }
 
 impl DatagramIo for RvEndpoint {
-    fn send_to(&self, buf: &[u8], dest: SocketAddr) -> io::Result<usize> {
-        self.socket.send_to(buf, dest)
+    fn write_socket(&self) -> &UdpSocket {
+        &self.socket
     }
 
     fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {

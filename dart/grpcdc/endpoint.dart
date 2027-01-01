@@ -90,10 +90,12 @@ class CallContext {
   /// Deadline propagated via grpc-timeout, when the client set one.
   final DateTime? deadline;
 
-  CallContext(this.metadata)
-      : deadline = Codec.parseTimeout(metadata['grpc-timeout']) == null
-            ? null
-            : DateTime.now().add(Codec.parseTimeout(metadata['grpc-timeout'])!);
+  CallContext(this.metadata) : deadline = _deadlineFor(metadata['grpc-timeout']);
+
+  static DateTime? _deadlineFor(String? text) {
+    final timeout = Codec.parseTimeout(text);
+    return timeout == null ? null : DateTime.now().add(timeout);
+  }
 
   /// Time left before the deadline, or null when unbounded.
   Duration? timeRemaining() {

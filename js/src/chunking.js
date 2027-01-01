@@ -19,125 +19,162 @@
 // The native WebRTC stacks (webrtc/rust, webrtc/go,
 // webrtc/js) implement the same format behind an opt-in flag.
 
-export const DC_CHUNK_MAGIC = 0xf0;
-export const DC_CHUNK_FINAL = 0x01;
+import { binaryBytes, listenDataChannel, MESSAGE_BYTES, QUEUED_FRAMES } from "./flow.js";
+
+export const DC_CHUNK_MAGIC = 240;
+export const DC_CHUNK_FINAL = 1;
 export const MAX_DC_CHUNK_PAYLOAD = 65536;
+const MAX_FRAME = MESSAGE_BYTES + 9;
+
+function checkSize(size) {
+  if (!Number.isSafeInteger(size) || size <= 0)
+    throw new RangeError("maxPayload must be a positive safe integer");
+}
+
+function dataBytes(bytes) {
+  const data = binaryBytes(bytes);
+  if (!data) throw new TypeError("chunking requires a binary message");
+  return data;
+}
+
+function* pieces(data, maxPayload) {
+  if (data.length > MAX_FRAME) throw new RangeError("DataChannel frame too large");
+  if (data.length <= maxPayload) {
+    yield data;
+    return;
+  }
+  for (let off = 0; off < data.length; off += maxPayload) {
+    const end = Math.min(off + maxPayload, data.length);
+    const chunk = new Uint8Array(2 + end - off);
+    chunk[0] = DC_CHUNK_MAGIC;
+    chunk[1] = end === data.length ? DC_CHUNK_FINAL : 0;
+    chunk.set(data.subarray(off, end), 2);
+    yield chunk;
+  }
+}
 
 /** Split one DC message into wire messages (raw if small). */
 export function splitDcMessage(bytes, maxPayload = MAX_DC_CHUNK_PAYLOAD) {
-  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  if (data.length <= maxPayload) return [data];
-  const out = [];
-  for (let off = 0; off < data.length; off += maxPayload) {
-    const last = off + maxPayload >= data.length;
-    const chunk = new Uint8Array(2 + Math.min(maxPayload, data.length - off));
-    chunk[0] = DC_CHUNK_MAGIC;
-    chunk[1] = last ? DC_CHUNK_FINAL : 0;
-    chunk.set(data.subarray(off, off + Math.min(maxPayload, data.length - off)), 2);
-    out.push(chunk);
-  }
-  return out;
+  checkSize(maxPayload);
+  const data = dataBytes(bytes);
+  if (Math.ceil(data.length / maxPayload) > QUEUED_FRAMES)
+    throw new RangeError("too many chunks for one array");
+  return [...pieces(data, maxPayload)];
 }
 
-/** Stateful reassembler: push one wire message, get the
- * complete logical message or null while chunks accumulate.
- * Non-chunk messages pass through untouched. */
+/** One bounded assembly per ordered stream. A discarded frame stays
+ * discarded until FINAL, even after releasing its backing storage. */
 export class DcChunkReassembler {
-  #parts = null;
+  #buffer;
+  #length = 0;
+  #dropping = false;
+
+  #reset(dropping = false) {
+    this.#buffer = undefined;
+    this.#length = 0;
+    this.#dropping = dropping;
+  }
 
   push(bytes) {
-    const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    if (this.#parts === null && (data.length < 2 || data[0] !== DC_CHUNK_MAGIC)) {
-      return data;
-    }
+    const data = dataBytes(bytes);
     if (data.length < 2 || data[0] !== DC_CHUNK_MAGIC) {
-      // Raw message interleaved mid-reassembly (should not
-      // happen on an ordered channel): drop the partial.
-      this.#parts = null;
+      this.#reset();
       return data;
     }
-    if (this.#parts === null) this.#parts = [];
-    this.#parts.push(data.subarray(2));
-    if ((data[1] & DC_CHUNK_FINAL) === 0) return null;
-    const total = this.#parts.reduce((n, p) => n + p.length, 0);
-    const out = new Uint8Array(total);
-    let off = 0;
-    for (const part of this.#parts) {
-      out.set(part, off);
-      off += part.length;
+    const final = (data[1] & DC_CHUNK_FINAL) !== 0;
+    const size = this.#length + data.length - 2;
+    if (this.#dropping || data.length === 2 || size > MAX_FRAME) {
+      this.#reset(!final);
+      return null;
     }
-    this.#parts = null;
+    const capacity = this.#buffer?.length ?? 0;
+    if (capacity < size) {
+      const next = new Uint8Array(final ? size : Math.min(MAX_FRAME, Math.max(size, capacity * 2)));
+      if (this.#length) next.set(this.#buffer.subarray(0, this.#length));
+      this.#buffer = next;
+    }
+    this.#buffer.set(data.subarray(2), this.#length);
+    this.#length = size;
+    if (!final) return null;
+    const out = this.#buffer.length === size ? this.#buffer : this.#buffer.slice(0, size);
+    this.#reset();
     return out;
   }
 }
 
-/** Wrap a DataChannel-shaped object (send + message events)
- * with chunk-split sends and reassembling receives. The
- * Endpoint-facing interface is preserved. */
+// Browser and legacy Node adapters share the same policy. Structural
+// channels without RTC attributes retain their original ordered contract.
+export function canChunkDataChannel(dc) {
+  return dc.ordered !== false && dc.maxRetransmits == null && dc.maxPacketLifeTime == null;
+}
+
+/** Wrap a DataChannel-shaped object with chunk-split sends and
+ * reassembling receives. FINAL alone requires reliable, ordered delivery. */
 export function chunkedDataChannel(dc, { maxPayload = MAX_DC_CHUNK_PAYLOAD } = {}) {
-  const reassembler = new DcChunkReassembler();
+  checkSize(maxPayload);
+  if (!canChunkDataChannel(dc))
+    throw new TypeError("chunking requires a reliable ordered DataChannel");
+  let decoder = new DcChunkReassembler(), detach;
   const listeners = new Map();
   const emit = (name, event) => {
-    for (const fn of listeners.get(name) ?? []) fn(event);
+    for (const fn of [...(listeners.get(name) ?? [])]) fn(event);
+    wrapper["on" + name]?.call(wrapper,event);
   };
-  const onRawMessage = (event) => {
-    let data = event?.data ?? event;
-    const done = (bytes) => {
-      const whole = reassembler.push(bytes);
-      if (whole !== null) emit("message", { data: whole });
-    };
-    if (typeof Blob !== "undefined" && data instanceof Blob) {
-      data.arrayBuffer().then((b) => done(new Uint8Array(b)));
-    } else if (data instanceof ArrayBuffer) {
-      done(new Uint8Array(data));
-    } else if (ArrayBuffer.isView(data)) {
-      done(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-    } else {
-      emit("message", event);
-    }
+  const close = event => {
+    if (!decoder) return;
+    decoder = null;
+    detach?.();
+    try { emit("close", event); } finally { listeners.clear(); }
   };
-  if (typeof dc.addEventListener === "function") dc.addEventListener("message", onRawMessage);
-  else dc.onmessage = onRawMessage;
-  for (const name of ["open", "close", "error", "bufferedamountlow"]) {
-    if (typeof dc.addEventListener === "function") {
-      dc.addEventListener(name, (e) => emit(name, e));
-    }
-  }
-  return {
-    get readyState() {
-      return dc.readyState;
-    },
-    get bufferedAmount() {
-      return dc.bufferedAmount ?? 0;
-    },
+  const wrapper = {
+    get readyState() { return decoder ? dc.readyState : "closed"; },
+    get ordered() { return dc.ordered; },
+    get maxRetransmits() { return dc.maxRetransmits; },
+    get maxPacketLifeTime() { return dc.maxPacketLifeTime; },
+    get bufferedAmount() { return dc.bufferedAmount ?? 0; },
+    get bufferedAmountLowThreshold() { return dc.bufferedAmountLowThreshold ?? 0; },
     set bufferedAmountLowThreshold(v) {
-      try {
-        dc.bufferedAmountLowThreshold = v;
-      } catch {
-        /* structural channels may not expose it */
-      }
+      try { dc.bufferedAmountLowThreshold = v; } catch { /* structural channel */ }
     },
+    get binaryType() { return dc.binaryType; },
     set binaryType(v) {
-      try {
-        dc.binaryType = v;
-      } catch {
-        /* ignore */
-      }
+      try { dc.binaryType = v; } catch { /* structural channel */ }
     },
     send(bytes) {
-      for (const chunk of splitDcMessage(bytes, maxPayload)) dc.send(chunk);
+      if (!decoder) throw new Error("data channel closed");
+      for (const chunk of pieces(dataBytes(bytes),maxPayload)) dc.send(chunk);
     },
     addEventListener(name, fn) {
-      if (!listeners.has(name)) listeners.set(name, []);
-      listeners.get(name).push(fn);
+      if (!decoder) return;
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name).add(fn);
     },
     removeEventListener(name, fn) {
-      const list = listeners.get(name) ?? [];
-      const i = list.indexOf(fn);
-      if (i >= 0) list.splice(i, 1);
+      listeners.get(name)?.delete(fn);
     },
     close() {
-      dc.close?.();
+      if (!decoder) return;
+      try { dc.close?.(); } finally { close({type:"close"}); }
     },
   };
+  const fail = event => {
+    try { emit("error",event); } finally { wrapper.close(); }
+  };
+  detach = listenDataChannel(dc, {
+    message: data => {
+      const bytes = binaryBytes(data);
+      if (!bytes) {
+        decoder = new DcChunkReassembler();
+        emit("message",{data});
+        return;
+      }
+      const whole = decoder.push(bytes);
+      if (whole !== null) emit("message",{data:whole});
+    },
+    close, error: fail,
+    open: event => emit("open",event),
+    bufferedamountlow: event => emit("bufferedamountlow",event),
+  }, error => fail({type:"error",error}));
+  if (!decoder) detach();
+  return wrapper;
 }

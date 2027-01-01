@@ -10,17 +10,12 @@ public sealed class Empty : IMarshaler, IUnmarshaler {
     public Empty() {}
     public byte[] MarshalDc() {
         var w = new EmptyPb.Writer();
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
-        var r = new EmptyPb.Reader(data);
-        EmptyPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                default: UnknownFields = EmptyPb.ConcatBytes(UnknownFields, field.RawValue); break;
-            }
-        }
+        UnknownFields = EmptyPb.ReadFields(data, field => {
+            return false;
+        });
     }
 }

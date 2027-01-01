@@ -3,61 +3,38 @@
 #ifndef GRPCDC_EVENTS_MESSAGES_H
 #define GRPCDC_EVENTS_MESSAGES_H
 
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+#include "grpc_dc_protobuf.h"
 
-typedef struct { uint8_t *data; size_t len; } EventsPbBytes;
-
-static inline EventsPbBytes EventsPb_bytes_empty(void) { EventsPbBytes b; b.data = NULL; b.len = 0; return b; }
-static inline EventsPbBytes EventsPb_bytes_copy(const uint8_t *data, size_t len) { EventsPbBytes b; b.data = (uint8_t *)malloc(len ? len : 1); if (len) memcpy(b.data, data, len); b.len = len; return b; }
-static inline char *EventsPb_strdup_bytes(const uint8_t *data, size_t len) { char *s = (char *)malloc(len + 1); if (len) memcpy(s, data, len); s[len] = 0; return s; }
-
-typedef struct { uint8_t *data; size_t len; size_t cap; } EventsPbWriter;
-
-static inline void EventsPb_writer_init(EventsPbWriter *w) { w->data = NULL; w->len = 0; w->cap = 0; }
-static inline void EventsPb_writer_free(EventsPbWriter *w) { free(w->data); w->data = NULL; w->len = w->cap = 0; }
-static inline void EventsPb_writer_reserve(EventsPbWriter *w, size_t n) { if (w->len + n > w->cap) { size_t cap = w->cap ? w->cap * 2 : 64; while (cap < w->len + n) cap *= 2; w->data = (uint8_t *)realloc(w->data, cap); w->cap = cap; } }
-static inline void EventsPb_writer_varint(EventsPbWriter *w, uint64_t v) { EventsPb_writer_reserve(w, 10); while (v > 0x7f) { w->data[w->len++] = (uint8_t)((v & 0x7f) | 0x80); v >>= 7; } w->data[w->len++] = (uint8_t)v; }
-static inline void EventsPb_writer_tag(EventsPbWriter *w, int field, int wire) { EventsPb_writer_varint(w, (uint64_t)((field << 3) | wire)); }
-static inline void EventsPb_writer_bytes_field(EventsPbWriter *w, int field, const uint8_t *payload, size_t len) { EventsPb_writer_tag(w, field, 2); EventsPb_writer_varint(w, (uint64_t)len); EventsPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void EventsPb_writer_string_field(EventsPbWriter *w, int field, const char *value) { if (!value || !value[0]) return; EventsPb_writer_bytes_field(w, field, (const uint8_t *)value, strlen(value)); }
-static inline void EventsPb_writer_raw(EventsPbWriter *w, const uint8_t *payload, size_t len) { EventsPb_writer_reserve(w, len); if (len) memcpy(w->data + w->len, payload, len); w->len += len; }
-static inline void EventsPb_writer_fixed_u32(EventsPbWriter *w, uint32_t v) { EventsPb_writer_reserve(w, 4); for (int i = 0; i < 4; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void EventsPb_writer_fixed_u64(EventsPbWriter *w, uint64_t v) { EventsPb_writer_reserve(w, 8); for (int i = 0; i < 8; i++) w->data[w->len++] = (uint8_t)((v >> (8 * i)) & 0xff); }
-static inline void EventsPb_writer_fixed_i32(EventsPbWriter *w, int32_t v) { EventsPb_writer_fixed_u32(w, (uint32_t)v); }
-static inline void EventsPb_writer_fixed_i64(EventsPbWriter *w, int64_t v) { EventsPb_writer_fixed_u64(w, (uint64_t)v); }
-static inline void EventsPb_writer_fixed_f32(EventsPbWriter *w, float v) { uint32_t u; memcpy(&u, &v, 4); EventsPb_writer_fixed_u32(w, u); }
-static inline void EventsPb_writer_fixed_f64(EventsPbWriter *w, double v) { uint64_t u; memcpy(&u, &v, 8); EventsPb_writer_fixed_u64(w, u); }
-static inline float EventsPb_fixed_to_f32(uint32_t u) { float v; memcpy(&v, &u, 4); return v; }
-static inline double EventsPb_fixed_to_f64(uint64_t u) { double v; memcpy(&v, &u, 8); return v; }
-static inline EventsPbBytes EventsPb_writer_to_bytes(EventsPbWriter *w) { EventsPbBytes b; b.data = w->data; b.len = w->len; w->data = NULL; w->len = w->cap = 0; return b; }
-
-typedef struct { int number; int wire; uint64_t varint_value; EventsPbBytes bytes_value; uint64_t fixed_value; EventsPbBytes raw_value; } EventsPbField;
-
-typedef struct { const uint8_t *buf; size_t len; size_t pos; } EventsPbReader;
-
-static inline void EventsPb_reader_init(EventsPbReader *r, const uint8_t *buf, size_t len) { r->buf = buf; r->len = len; r->pos = 0; }
-static inline bool EventsPb_reader_done(const EventsPbReader *r) { return r->pos >= r->len; }
-static inline uint64_t EventsPb_reader_varint(EventsPbReader *r) { uint64_t result = 0; int shift = 0; while (1) { if (r->pos >= r->len) return result; uint8_t b = r->buf[r->pos++]; result |= (uint64_t)(b & 0x7f) << shift; if ((b & 0x80) == 0) return result; shift += 7; if (shift >= 64) return result; } }
-static inline uint32_t EventsPb_reader_fixed_u32(EventsPbReader *r) { uint32_t v = 0; for (int i = 0; i < 4; i++) { if (r->pos < r->len) v |= (uint32_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline uint64_t EventsPb_reader_fixed_u64(EventsPbReader *r) { uint64_t v = 0; for (int i = 0; i < 8; i++) { if (r->pos < r->len) v |= (uint64_t)r->buf[r->pos++] << (8 * i); } return v; }
-static inline bool EventsPb_reader_next(EventsPbReader *r, EventsPbField *field) {
-    if (r->pos >= r->len) return false;
-    size_t start = r->pos;
-    uint64_t tag = EventsPb_reader_varint(r); field->number = (int)(tag >> 3); field->wire = (int)(tag & 7);
-    field->varint_value = 0; field->fixed_value = 0; field->bytes_value.data = NULL; field->bytes_value.len = 0;
-    switch (field->wire) {
-        case 0: field->varint_value = EventsPb_reader_varint(r); break;
-        case 2: { uint64_t n = EventsPb_reader_varint(r); if (r->pos + (size_t)n > r->len) n = r->len - r->pos; field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = (size_t)n; r->pos += (size_t)n; break; }
-        case 1: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 8 <= r->len - r->pos ? 8 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        case 5: field->bytes_value.data = (uint8_t *)(r->buf + r->pos); field->bytes_value.len = 4 <= r->len - r->pos ? 4 : r->len - r->pos; field->fixed_value = 0; for (size_t i = 0; i < field->bytes_value.len; i++) field->fixed_value |= (uint64_t)r->buf[r->pos + i] << (8 * i); r->pos += field->bytes_value.len; break;
-        default: return false;
-    }
-    field->raw_value.data = (uint8_t *)(r->buf + start); field->raw_value.len = r->pos - start;
-    return true;
-}
+typedef GrpcDcSharedPbBytes EventsPbBytes;
+#define EventsPb_bytes_empty GrpcDcSharedPb_bytes_empty
+#define EventsPb_bytes_copy GrpcDcSharedPb_bytes_copy
+#define EventsPb_strdup_bytes GrpcDcSharedPb_strdup_bytes
+typedef GrpcDcSharedPbWriter EventsPbWriter;
+#define EventsPb_writer_init GrpcDcSharedPb_writer_init
+#define EventsPb_writer_free GrpcDcSharedPb_writer_free
+#define EventsPb_writer_reserve GrpcDcSharedPb_writer_reserve
+#define EventsPb_writer_varint GrpcDcSharedPb_writer_varint
+#define EventsPb_writer_tag GrpcDcSharedPb_writer_tag
+#define EventsPb_writer_bytes_field GrpcDcSharedPb_writer_bytes_field
+#define EventsPb_writer_string_field GrpcDcSharedPb_writer_string_field
+#define EventsPb_writer_raw GrpcDcSharedPb_writer_raw
+#define EventsPb_writer_fixed_u32 GrpcDcSharedPb_writer_fixed_u32
+#define EventsPb_writer_fixed_u64 GrpcDcSharedPb_writer_fixed_u64
+#define EventsPb_writer_fixed_i32 GrpcDcSharedPb_writer_fixed_i32
+#define EventsPb_writer_fixed_i64 GrpcDcSharedPb_writer_fixed_i64
+#define EventsPb_writer_fixed_f32 GrpcDcSharedPb_writer_fixed_f32
+#define EventsPb_writer_fixed_f64 GrpcDcSharedPb_writer_fixed_f64
+#define EventsPb_fixed_to_f32 GrpcDcSharedPb_fixed_to_f32
+#define EventsPb_fixed_to_f64 GrpcDcSharedPb_fixed_to_f64
+#define EventsPb_writer_to_bytes GrpcDcSharedPb_writer_to_bytes
+typedef GrpcDcSharedPbField EventsPbField;
+typedef GrpcDcSharedPbReader EventsPbReader;
+#define EventsPb_reader_init GrpcDcSharedPb_reader_init
+#define EventsPb_reader_done GrpcDcSharedPb_reader_done
+#define EventsPb_reader_varint GrpcDcSharedPb_reader_varint
+#define EventsPb_reader_fixed_u32 GrpcDcSharedPb_reader_fixed_u32
+#define EventsPb_reader_fixed_u64 GrpcDcSharedPb_reader_fixed_u64
+#define EventsPb_reader_next GrpcDcSharedPb_reader_next
 
 typedef enum Tag {
     Tag_TAG_UNSPECIFIED = 0,
@@ -113,19 +90,29 @@ struct Event {
 
 static inline void TagValue_init(TagValue *m);
 static inline EventsPbBytes TagValue_marshal(const TagValue *m);
+static inline bool TagValue_unmarshal_checked(TagValue *m, const uint8_t *data, size_t len);
 static inline void TagValue_unmarshal(TagValue *m, const uint8_t *data, size_t len);
+static inline void TagValue_clear_decoded(TagValue *m);
 static inline void PublishRequest_init(PublishRequest *m);
 static inline EventsPbBytes PublishRequest_marshal(const PublishRequest *m);
+static inline bool PublishRequest_unmarshal_checked(PublishRequest *m, const uint8_t *data, size_t len);
 static inline void PublishRequest_unmarshal(PublishRequest *m, const uint8_t *data, size_t len);
+static inline void PublishRequest_clear_decoded(PublishRequest *m);
 static inline void PublishReply_init(PublishReply *m);
 static inline EventsPbBytes PublishReply_marshal(const PublishReply *m);
+static inline bool PublishReply_unmarshal_checked(PublishReply *m, const uint8_t *data, size_t len);
 static inline void PublishReply_unmarshal(PublishReply *m, const uint8_t *data, size_t len);
+static inline void PublishReply_clear_decoded(PublishReply *m);
 static inline void SubscribeRequest_init(SubscribeRequest *m);
 static inline EventsPbBytes SubscribeRequest_marshal(const SubscribeRequest *m);
+static inline bool SubscribeRequest_unmarshal_checked(SubscribeRequest *m, const uint8_t *data, size_t len);
 static inline void SubscribeRequest_unmarshal(SubscribeRequest *m, const uint8_t *data, size_t len);
+static inline void SubscribeRequest_clear_decoded(SubscribeRequest *m);
 static inline void Event_init(Event *m);
 static inline EventsPbBytes Event_marshal(const Event *m);
+static inline bool Event_unmarshal_checked(Event *m, const uint8_t *data, size_t len);
 static inline void Event_unmarshal(Event *m, const uint8_t *data, size_t len);
+static inline void Event_clear_decoded(Event *m);
 
 static inline void TagValue_init(TagValue *m) {
     memset(m, 0, sizeof(*m));
@@ -153,67 +140,83 @@ static inline EventsPbBytes TagValue_marshal(const TagValue *m) {
     return EventsPb_writer_to_bytes(&w);
 }
 
-static inline void TagValue_unmarshal(TagValue *m, const uint8_t *data, size_t len) {
+static inline bool TagValue_unmarshal_checked(TagValue *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->tag = Tag_TAG_UNSPECIFIED;
-    m->string_value = "";
+    m->string_value = NULL;
+    EventsPbWriter unknown; EventsPb_writer_init(&unknown);
     EventsPbReader r; EventsPb_reader_init(&r, data, len);
     EventsPbField field;
     while (EventsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->tag = ((Tag)((int32_t)(uint32_t)field.varint_value));
                     break;
                 }
-                case 2: {
+                case 18: {
                     m->int_value = 0;
                     m->double_value = 0;
                     m->bool_value = false;
                     m->enum_value = 0;
+                    free(m->string_value);
                     m->string_value = EventsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
-                    m->string_value = "";
+                case 24: {
+                    free(m->string_value);
+                    m->string_value = NULL;
                     m->double_value = 0;
                     m->bool_value = false;
                     m->enum_value = 0;
                     m->int_value = ((int64_t)field.varint_value);
                     break;
                 }
-                case 4: {
-                    m->string_value = "";
+                case 33: {
+                    free(m->string_value);
+                    m->string_value = NULL;
                     m->int_value = 0;
                     m->bool_value = false;
                     m->enum_value = 0;
                     m->double_value = EventsPb_fixed_to_f64(field.fixed_value);
                     break;
                 }
-                case 5: {
-                    m->string_value = "";
+                case 40: {
+                    free(m->string_value);
+                    m->string_value = NULL;
                     m->int_value = 0;
                     m->double_value = 0;
                     m->enum_value = 0;
                     m->bool_value = (field.varint_value != 0);
                     break;
                 }
-                case 6: {
-                    m->string_value = "";
+                case 48: {
+                    free(m->string_value);
+                    m->string_value = NULL;
                     m->int_value = 0;
                     m->double_value = 0;
                     m->bool_value = false;
                     m->enum_value = ((int32_t)(uint32_t)field.varint_value);
                     break;
                 }
-            default: {
-                EventsPbBytes raw = EventsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: EventsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = EventsPb_writer_to_bytes(&unknown);
+    if (r.failed) { TagValue_clear_decoded(m); return false; }
+    if (!m->string_value) m->string_value = EventsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void TagValue_unmarshal(TagValue *m, const uint8_t *data, size_t len) {
+    (void)TagValue_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void TagValue_clear_decoded(TagValue *m) {
+    if (!m) return;
+    free(m->string_value);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void PublishRequest_init(PublishRequest *m) {
@@ -230,38 +233,56 @@ static inline EventsPbBytes PublishRequest_marshal(const PublishRequest *m) {
     return EventsPb_writer_to_bytes(&w);
 }
 
-static inline void PublishRequest_unmarshal(PublishRequest *m, const uint8_t *data, size_t len) {
+static inline bool PublishRequest_unmarshal_checked(PublishRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->payload = EventsPb_bytes_empty();
-    m->publisher_id = "";
+    m->publisher_id = NULL;
+    EventsPbWriter unknown; EventsPb_writer_init(&unknown);
     EventsPbReader r; EventsPb_reader_init(&r, data, len);
     EventsPbField field;
     while (EventsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     TagValue item; memset(&item, 0, sizeof(item));
-                    TagValue_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!TagValue_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->tags = (TagValue *)realloc(m->tags, sizeof(TagValue) * (m->tags_count + 1));
                     m->tags[m->tags_count++] = item;
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->payload.data);
                     m->payload = EventsPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 26: {
+                    free(m->publisher_id);
                     m->publisher_id = EventsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-            default: {
-                EventsPbBytes raw = EventsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: EventsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = EventsPb_writer_to_bytes(&unknown);
+    if (r.failed) { PublishRequest_clear_decoded(m); return false; }
+    if (!m->publisher_id) m->publisher_id = EventsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void PublishRequest_unmarshal(PublishRequest *m, const uint8_t *data, size_t len) {
+    (void)PublishRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void PublishRequest_clear_decoded(PublishRequest *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->tags_count; i++) {
+        TagValue_clear_decoded(&m->tags[i]);
+    }
+    free(m->tags);
+    free(m->payload.data);
+    free(m->publisher_id);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void PublishReply_init(PublishReply *m) {
@@ -275,25 +296,34 @@ static inline EventsPbBytes PublishReply_marshal(const PublishReply *m) {
     return EventsPb_writer_to_bytes(&w);
 }
 
-static inline void PublishReply_unmarshal(PublishReply *m, const uint8_t *data, size_t len) {
+static inline bool PublishReply_unmarshal_checked(PublishReply *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    EventsPbWriter unknown; EventsPb_writer_init(&unknown);
     EventsPbReader r; EventsPb_reader_init(&r, data, len);
     EventsPbField field;
     while (EventsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 8: {
                     m->seq = field.varint_value;
                     break;
                 }
-            default: {
-                EventsPbBytes raw = EventsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: EventsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = EventsPb_writer_to_bytes(&unknown);
+    if (r.failed) { PublishReply_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void PublishReply_unmarshal(PublishReply *m, const uint8_t *data, size_t len) {
+    (void)PublishReply_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void PublishReply_clear_decoded(PublishReply *m) {
+    if (!m) return;
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void SubscribeRequest_init(SubscribeRequest *m) {
@@ -307,28 +337,41 @@ static inline EventsPbBytes SubscribeRequest_marshal(const SubscribeRequest *m) 
     return EventsPb_writer_to_bytes(&w);
 }
 
-static inline void SubscribeRequest_unmarshal(SubscribeRequest *m, const uint8_t *data, size_t len) {
+static inline bool SubscribeRequest_unmarshal_checked(SubscribeRequest *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
+    EventsPbWriter unknown; EventsPb_writer_init(&unknown);
     EventsPbReader r; EventsPb_reader_init(&r, data, len);
     EventsPbField field;
     while (EventsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     TagValue item; memset(&item, 0, sizeof(item));
-                    TagValue_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!TagValue_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->filter = (TagValue *)realloc(m->filter, sizeof(TagValue) * (m->filter_count + 1));
                     m->filter[m->filter_count++] = item;
                     break;
                 }
-            default: {
-                EventsPbBytes raw = EventsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: EventsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = EventsPb_writer_to_bytes(&unknown);
+    if (r.failed) { SubscribeRequest_clear_decoded(m); return false; }
+    return true;
+}
+
+static inline void SubscribeRequest_unmarshal(SubscribeRequest *m, const uint8_t *data, size_t len) {
+    (void)SubscribeRequest_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void SubscribeRequest_clear_decoded(SubscribeRequest *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->filter_count; i++) {
+        TagValue_clear_decoded(&m->filter[i]);
+    }
+    free(m->filter);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 static inline void Event_init(Event *m) {
@@ -347,46 +390,64 @@ static inline EventsPbBytes Event_marshal(const Event *m) {
     return EventsPb_writer_to_bytes(&w);
 }
 
-static inline void Event_unmarshal(Event *m, const uint8_t *data, size_t len) {
+static inline bool Event_unmarshal_checked(Event *m, const uint8_t *data, size_t len) {
     memset(m, 0, sizeof(*m));
     m->payload = EventsPb_bytes_empty();
-    m->publisher_id = "";
+    m->publisher_id = NULL;
+    EventsPbWriter unknown; EventsPb_writer_init(&unknown);
     EventsPbReader r; EventsPb_reader_init(&r, data, len);
     EventsPbField field;
     while (EventsPb_reader_next(&r, &field)) {
-        switch (field.number) {
-                case 1: {
+        switch (((uint32_t)field.number << 3) | (uint32_t)field.wire) {
+                case 10: {
                     TagValue item; memset(&item, 0, sizeof(item));
-                    TagValue_unmarshal(&item, field.bytes_value.data, field.bytes_value.len);
+                    if (!TagValue_unmarshal_checked(&item, field.bytes_value.data, field.bytes_value.len)) r.failed = true;
                     m->tags = (TagValue *)realloc(m->tags, sizeof(TagValue) * (m->tags_count + 1));
                     m->tags[m->tags_count++] = item;
                     break;
                 }
-                case 2: {
+                case 18: {
+                    free(m->payload.data);
                     m->payload = EventsPb_bytes_copy(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 3: {
+                case 24: {
                     m->seq = field.varint_value;
                     break;
                 }
-                case 4: {
+                case 34: {
+                    free(m->publisher_id);
                     m->publisher_id = EventsPb_strdup_bytes(field.bytes_value.data, field.bytes_value.len);
                     break;
                 }
-                case 5: {
+                case 40: {
                     m->timestamp_unix_ms = ((int64_t)field.varint_value);
                     break;
                 }
-            default: {
-                EventsPbBytes raw = EventsPb_bytes_copy(field.raw_value.data, field.raw_value.len);
-                m->unknown_fields.data = (uint8_t *)realloc(m->unknown_fields.data, m->unknown_fields.len + raw.len);
-                if (raw.len) memcpy(m->unknown_fields.data + m->unknown_fields.len, raw.data, raw.len);
-                m->unknown_fields.len += raw.len; free(raw.data);
-                break;
-            }
+            default: EventsPb_writer_raw(&unknown, field.raw_value.data, field.raw_value.len); break;
         }
     }
+    m->unknown_fields = EventsPb_writer_to_bytes(&unknown);
+    if (r.failed) { Event_clear_decoded(m); return false; }
+    if (!m->publisher_id) m->publisher_id = EventsPb_strdup_bytes(NULL, 0);
+    return true;
+}
+
+static inline void Event_unmarshal(Event *m, const uint8_t *data, size_t len) {
+    (void)Event_unmarshal_checked(m, data, len);
+}
+
+/* Only for decoded values. Releases all fields and zeros the message. */
+static inline void Event_clear_decoded(Event *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->tags_count; i++) {
+        TagValue_clear_decoded(&m->tags[i]);
+    }
+    free(m->tags);
+    free(m->payload.data);
+    free(m->publisher_id);
+    free(m->unknown_fields.data);
+    memset(m, 0, sizeof(*m));
 }
 
 #endif /* GRPCDC_EVENTS_MESSAGES_H */

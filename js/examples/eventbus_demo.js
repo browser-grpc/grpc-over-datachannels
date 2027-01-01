@@ -21,19 +21,27 @@ broker.register(server);
 server.serve(b);
 const client = new EventBusClient(new Channel(a));
 
-const text = (bytes) => new TextDecoder().decode(bytes);
-const received = [];
-const done = (async () => {
-  for await (const event of await subscribeEvents(client, [tagString(Tag.TOPIC, "orders")])) {
-    received.push(`#${event.seq} ${text(event.payload)}`);
-    if (received.length === 2) break;
+// An at-most-once broker only delivers events published after registration.
+// Both endpoints live in this process, so we can check the broker directly.
+async function waitForSubscribers(count) {
+  const deadline = Date.now() + 3000;
+  while (broker.stats().subscribers !== count) {
+    if (Date.now() >= deadline) throw Error("subscription did not settle");
+    await new Promise(resolve => setTimeout(resolve, 1));
   }
-})();
+}
 
+const stream = await subscribeEvents(client, [tagString(Tag.TOPIC, "orders")], {timeout:5000});
+await waitForSubscribers(1);
 await publishEvent(client, [tagString(Tag.TOPIC, "orders")], new TextEncoder().encode("order-1"), "demo");
 await publishEvent(client, [tagString(Tag.TOPIC, "other")], new TextEncoder().encode("noise"), "demo");
 await publishEvent(client, [tagString(Tag.TOPIC, "orders")], new TextEncoder().encode("order-2"), "demo");
-await done;
+
+const received = [];
+for await (const event of stream) {
+  received.push(`#${event.seq} ${new TextDecoder().decode(event.payload)}`);
+  if (received.length === 2) break;
+}
+await waitForSubscribers(0);
 console.log(`subscriber got: ${received.join(", ")}`);
 console.log(`broker stats: ${JSON.stringify(broker.stats())}`);
-process.exit(0);

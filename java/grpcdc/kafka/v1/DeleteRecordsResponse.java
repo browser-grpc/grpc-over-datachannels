@@ -17,8 +17,7 @@ public final class DeleteRecordsResponse implements grpcdc.Marshaler, grpcdc.Unm
         KafkaPb.Writer pbW = new KafkaPb.Writer();
         if (lowWatermark != 0) { pbW.tag(1, 0); pbW.varint(lowWatermark); }
         if (errorCode != 0) { pbW.tag(2, 0); pbW.varint(errorCode); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,18 +25,17 @@ public final class DeleteRecordsResponse implements grpcdc.Marshaler, grpcdc.Unm
         unknownFields = new byte[0];
         lowWatermark = 0L;
         errorCode = 0;
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     lowWatermark = pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     errorCode = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

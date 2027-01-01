@@ -4,124 +4,9 @@
 // Cross-file message types resolve to crate::<base>_pb modules.
 #![allow(dead_code, clippy::all)]
 
-fn pb_append_varint(out: &mut Vec<u8>, value: u64) {
-    let mut v = value;
-    while v > 0x7f {
-        out.push(((v & 0x7f) as u8) | 0x80);
-        v >>= 7;
-    }
-    out.push(v as u8);
-}
+use ::grpc_dc::protobuf::*;
 
-fn pb_append_tag(out: &mut Vec<u8>, field: u32, wire: u32) {
-    pb_append_varint(out, ((field << 3) | wire) as u64);
-}
-
-fn pb_append_bytes_field(out: &mut Vec<u8>, field: u32, payload: &[u8]) {
-    pb_append_tag(out, field, 2);
-    pb_append_varint(out, payload.len() as u64);
-    out.extend_from_slice(payload);
-}
-
-fn pb_append_string_field(out: &mut Vec<u8>, field: u32, value: &str) {
-    if !value.is_empty() {
-        pb_append_bytes_field(out, field, value.as_bytes());
-    }
-}
-
-fn pb_append_fixed32(out: &mut Vec<u8>, value: u32) {
-    out.extend_from_slice(&value.to_le_bytes());
-}
-
-fn pb_append_fixed64(out: &mut Vec<u8>, value: u64) {
-    out.extend_from_slice(&value.to_le_bytes());
-}
-
-#[derive(Clone, Debug, Default)]
-struct PbField {
-    number: u32,
-    wire: u32,
-    varint_value: u64,
-    bytes_value: Vec<u8>,
-    fixed_value: u64,
-    raw_value: Vec<u8>,
-}
-
-struct PbReader<'a> {
-    buf: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> PbReader<'a> {
-    fn new(buf: &'a [u8]) -> Self {
-        PbReader { buf, pos: 0 }
-    }
-
-    fn done(&self) -> bool {
-        self.pos >= self.buf.len()
-    }
-
-    fn varint(&mut self) -> ::core::result::Result<u64, String> {
-        let mut result: u64 = 0;
-        let mut shift = 0;
-        loop {
-            if self.pos >= self.buf.len() {
-                return Err("truncated varint".to_string());
-            }
-            let b = self.buf[self.pos];
-            self.pos += 1;
-            result |= ((b & 0x7f) as u64) << shift;
-            if b & 0x80 == 0 {
-                return Ok(result);
-            }
-            shift += 7;
-            if shift >= 70 {
-                return Err("varint too long".to_string());
-            }
-        }
-    }
-
-    fn take(&mut self, n: usize) -> ::core::result::Result<Vec<u8>, String> {
-        if self.pos + n > self.buf.len() {
-            return Err("truncated field".to_string());
-        }
-        let v = self.buf[self.pos..self.pos + n].to_vec();
-        self.pos += n;
-        Ok(v)
-    }
-
-    fn next(&mut self) -> ::core::result::Result<Option<PbField>, String> {
-        if self.done() {
-            return Ok(None);
-        }
-        let start = self.pos;
-        let tag = self.varint()?;
-        let mut field = PbField {
-            number: (tag >> 3) as u32,
-            wire: (tag & 7) as u32,
-            ..Default::default()
-        };
-        match field.wire {
-            0 => field.varint_value = self.varint()?,
-            2 => {
-                let n = self.varint()? as usize;
-                field.bytes_value = self.take(n)?;
-            }
-            1 => {
-                field.bytes_value = self.take(8)?;
-                field.fixed_value = u64::from_le_bytes(field.bytes_value[..8].try_into().unwrap());
-            }
-            5 => {
-                field.bytes_value = self.take(4)?;
-                field.fixed_value = u32::from_le_bytes(field.bytes_value[..4].try_into().unwrap()) as u64;
-            }
-            _ => return Err("bad wire type".to_string()),
-        }
-        field.raw_value = self.buf[start..self.pos].to_vec();
-        Ok(Some(field))
-    }
-}
-
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Empty {
     pub unknown_fields: Vec<u8>,
@@ -146,9 +31,9 @@ impl Empty {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
+            match (field.number << 3) | field.wire {
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -156,6 +41,9 @@ impl Empty {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(Empty);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Action {
     pub operation: String,
@@ -186,15 +74,15 @@ impl Action {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.operation = String::from_utf8_lossy(&field.bytes_value).into_owned();
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.operation = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                2 => {
-                    msg.argument = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                18 => {
+                    msg.argument = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -202,6 +90,9 @@ impl Action {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(Action);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Confirmed {
     pub action: Option<Box<Action>>,
@@ -235,18 +126,18 @@ impl Confirmed {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.action = Some(Box::new(Action::decode(&field.bytes_value)?));
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.action = Some(Box::new(Action::decode(field.bytes_value)?));
                 }
-                2 => {
-                    msg.ceremony = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                18 => {
+                    msg.ceremony = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                3 => {
-                    msg.assertion = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                26 => {
+                    msg.assertion = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -254,6 +145,9 @@ impl Confirmed {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(Confirmed);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Result {
     pub json: String,
@@ -281,12 +175,12 @@ impl Result {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.json = String::from_utf8_lossy(&field.bytes_value).into_owned();
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.json = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -294,6 +188,9 @@ impl Result {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(Result);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Roster {
     pub members: Vec<String>,
@@ -332,7 +229,7 @@ impl Roster {
         pb_append_string_field(&mut out, 4, &self.day);
         pb_append_string_field(&mut out, 5, &self.policy);
         pb_append_string_field(&mut out, 6, &self.checkpoint);
-        if self.quota != 0 { pb_append_tag(&mut out, 7, 0); pb_append_varint(&mut out, (self.quota as u64)); }
+        if self.quota != 0 { pb_append_tag(&mut out, 7, 0); pb_append_varint(&mut out, self.quota as u64); }
         pb_append_string_field(&mut out, 8, &self.witness);
         out.extend_from_slice(&self.unknown_fields);
         out
@@ -342,33 +239,33 @@ impl Roster {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.members.push(String::from_utf8_lossy(&field.bytes_value).into_owned());
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.members.push(String::from_utf8_lossy(field.bytes_value).into_owned());
                 }
-                2 => {
-                    msg.scope = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                18 => {
+                    msg.scope = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                3 => {
-                    msg.root = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                26 => {
+                    msg.root = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                4 => {
-                    msg.day = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                34 => {
+                    msg.day = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                5 => {
-                    msg.policy = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                42 => {
+                    msg.policy = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                6 => {
-                    msg.checkpoint = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                50 => {
+                    msg.checkpoint = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                7 => {
-                    msg.quota = (field.varint_value as u32);
+                56 => {
+                    msg.quota = field.varint_value as u32;
                 }
-                8 => {
-                    msg.witness = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                66 => {
+                    msg.witness = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -376,6 +273,9 @@ impl Roster {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(Roster);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Submission {
     pub choice: String,
@@ -406,15 +306,15 @@ impl Submission {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.choice = String::from_utf8_lossy(&field.bytes_value).into_owned();
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.choice = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                2 => {
-                    msg.proof = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                18 => {
+                    msg.proof = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -422,6 +322,9 @@ impl Submission {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(Submission);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Receipt {
     pub accepted: bool,
@@ -440,7 +343,7 @@ impl Default for Receipt {
 impl Receipt {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        if self.accepted { pb_append_tag(&mut out, 1, 0); pb_append_varint(&mut out, (if self.accepted { 1u64 } else { 0u64 })); }
+        if self.accepted { pb_append_tag(&mut out, 1, 0); pb_append_varint(&mut out, if self.accepted { 1u64 } else { 0u64 }); }
         out.extend_from_slice(&self.unknown_fields);
         out
     }
@@ -449,12 +352,12 @@ impl Receipt {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.accepted = (field.varint_value != 0);
+            match (field.number << 3) | field.wire {
+                8 => {
+                    msg.accepted = field.varint_value != 0;
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -462,6 +365,9 @@ impl Receipt {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(Receipt);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comment {
     pub text: String,
@@ -489,12 +395,12 @@ impl Comment {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.text = String::from_utf8_lossy(&field.bytes_value).into_owned();
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.text = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -502,6 +408,9 @@ impl Comment {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(Comment);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comments {
     pub items: Vec<String>,
@@ -529,12 +438,12 @@ impl Comments {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.items.push(String::from_utf8_lossy(&field.bytes_value).into_owned());
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.items.push(String::from_utf8_lossy(field.bytes_value).into_owned());
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
@@ -542,6 +451,9 @@ impl Comments {
     }
 }
 
+::grpc_dc::impl_message_via_pb!(Comments);
+
+#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct RosterQuery {
     pub path: String,
@@ -572,19 +484,21 @@ impl RosterQuery {
         let mut msg = Self::default();
         let mut reader = PbReader::new(bytes);
         while let Some(field) = reader.next()? {
-            match field.number {
-                1 => {
-                    msg.path = String::from_utf8_lossy(&field.bytes_value).into_owned();
+            match (field.number << 3) | field.wire {
+                10 => {
+                    msg.path = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
-                2 => {
-                    msg.nonce = String::from_utf8_lossy(&field.bytes_value).into_owned();
+                18 => {
+                    msg.nonce = String::from_utf8_lossy(field.bytes_value).into_owned();
                 }
                 _ => {
-                    msg.unknown_fields.extend_from_slice(&field.raw_value);
+                    msg.unknown_fields.extend_from_slice(field.raw_value);
                 }
             }
         }
         Ok(msg)
     }
 }
+
+::grpc_dc::impl_message_via_pb!(RosterQuery);
 

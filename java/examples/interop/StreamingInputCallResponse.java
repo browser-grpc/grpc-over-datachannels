@@ -14,23 +14,21 @@ public final class StreamingInputCallResponse implements grpcdc.Marshaler, grpcd
     public byte[] marshalDc() {
         MessagesPb.Writer pbW = new MessagesPb.Writer();
         if (aggregatedPayloadSize != 0) { pbW.tag(1, 0); pbW.varint(aggregatedPayloadSize); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         aggregatedPayloadSize = 0;
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     aggregatedPayloadSize = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

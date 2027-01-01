@@ -2,43 +2,13 @@
 //! handshake, both sides convert to cores and exchange app
 //! data by pumping datagrams by hand — no DtlsIo anywhere.
 
-use dc_webrtc::dtls::{Dtls, DtlsConfig, DtlsIo};
+use dc_webrtc::dtls::{Dtls, DtlsConfig, DtlsIo, UdpDtlsIo};
 use dc_webrtc::x509::Certificate;
-use std::io;
-use std::sync::mpsc;
 use std::time::Duration;
 
-struct MemoryIo {
-    tx: mpsc::Sender<Vec<u8>>,
-    rx: mpsc::Receiver<Vec<u8>>,
-}
-
-fn io_pair() -> (MemoryIo, MemoryIo) {
-    let (tx1, rx1) = mpsc::channel();
-    let (tx2, rx2) = mpsc::channel();
-    (
-        MemoryIo { tx: tx1, rx: rx2 },
-        MemoryIo { tx: tx2, rx: rx1 },
-    )
-}
-
-impl DtlsIo for MemoryIo {
-    fn send_packet(&mut self, packet: &[u8]) -> io::Result<()> {
-        self.tx
-            .send(packet.to_vec())
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "peer gone"))
-    }
-
-    fn recv_packet(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
-        match self.rx.recv_timeout(timeout) {
-            Ok(packet) => Ok(Some(packet)),
-            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err(io::Error::new(io::ErrorKind::BrokenPipe, "peer gone"))
-            }
-        }
-    }
-}
+#[path = "support/dtls_io.rs"]
+mod dtls_io;
+use dtls_io::io_pair;
 
 fn config(cert: Certificate) -> DtlsConfig {
     DtlsConfig {
@@ -98,4 +68,39 @@ fn cores_exchange_app_data_sans_io() {
     let b = server.export_keying_material("test", b"", 16);
     assert_eq!(a, b, "exporter agrees on both cores");
     assert_eq!(a.len(), 16);
+}
+
+
+fn exchange_batches<I: DtlsIo + Send + 'static>(left: I, right: I) {
+    let mut server_config = config(Certificate::generate_self_signed("server"));
+    server_config.connection_id = Some(vec![9; 6]);
+    let server = std::thread::spawn(move || Dtls::accept(right, &server_config).unwrap());
+    let mut client_config = config(Certificate::generate_self_signed("client"));
+    client_config.connection_id = Some(vec![7; 4]);
+    let mut client = Dtls::connect(left, &client_config).unwrap();
+    let mut server = server.join().unwrap();
+    for count in [0, 1, 15, 16, 17, 33] {
+        let data: Vec<_> = (0..count).map(|i| vec![i as u8; i * 23]).collect();
+        client.send_app_batch(&data).unwrap();
+        for expected in data {
+            let actual = server.recv_app_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(actual, Some(expected));
+        }
+        server.send_app(b"ack").unwrap();
+        let ack = client.recv_app_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(ack.as_deref(), Some(&b"ack"[..]));
+    }
+}
+
+#[test]
+fn application_batches_match_on_udp_and_contiguous_transports() {
+    let (left, right) = io_pair();
+    exchange_batches(left, right);
+    let socket = || std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (left, right) = (socket(), socket());
+    let (a, b) = (left.local_addr().unwrap(), right.local_addr().unwrap());
+    exchange_batches(
+        UdpDtlsIo { socket: left, peer: b },
+        UdpDtlsIo { socket: right, peer: a },
+    );
 }

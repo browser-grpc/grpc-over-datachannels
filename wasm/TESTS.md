@@ -21,6 +21,7 @@ Browser legs run via the `test-wasm*` and `test-*-wasm-browser` make targets (Ch
 - [`echo_tracing.cpp`](cpp/native/echo_tracing.cpp) — Tracing: traceparent propagation, span observers, nested calls
 - [`pb.hpp`](cpp/pb.hpp) — Generated suite/example
 - [`structdc_wasm.cpp`](cpp/structdc_wasm.cpp) — Generated suite/example
+- [`WorkerControl.cs`](csharp/WorkerControl.cs) — Generated suite/example
 - [`WorkerTransport.cs`](csharp/WorkerTransport.cs) — Browser worker transport
 - [`echo_client.dart`](dart/echo_client.dart) — Echo: all four call shapes
 - [`echo_server.dart`](dart/echo_server.dart) — Echo: all four call shapes
@@ -30,11 +31,11 @@ Browser legs run via the `test-wasm*` and `test-*-wasm-browser` make targets (Ch
 - [`main.go`](go/cmd/echo_stream_server_wasm/main.go) — Generated suite/example
 - [`main.go`](go/cmd/echo_wasm/main.go) — Generated suite/example
 - [`echo_wasm_dc.go`](go/echo_wasm_dc.go) — Echo: all four call shapes
+- [`BrowserControl.java`](java/BrowserControl.java) — Generated suite/example
 - [`EchoWorker.java`](java/EchoWorker.java) — Echo: all four call shapes
+- [`StructDc.java`](java/StructDc.java) — Generated suite/example
 - [`WorkerQueue.java`](java/WorkerQueue.java) — Browser worker transport
-- [`EchoMessages.kt`](kotlin/EchoMessages.kt) — Echo: all four call shapes
 - [`EchoWasmGrpcDc.kt`](kotlin/EchoWasmGrpcDc.kt) — Echo: all four call shapes
-- [`Pb.kt`](kotlin/Pb.kt) — Generated suite/example
 - [`bridge.kt`](kotlin/bridge.kt) — Generated suite/example
 - [`echo_client.kt`](kotlin/echo_client.kt) — Echo: all four call shapes
 - [`echo_server_facade.kt`](kotlin/echo_server_facade.kt) — Echo: all four call shapes
@@ -42,13 +43,13 @@ Browser legs run via the `test-wasm*` and `test-*-wasm-browser` make targets (Ch
 - [`Codec.kt`](kotlin/grpcdc/Codec.kt) — Wire codec vectors
 - [`Endpoint.kt`](kotlin/grpcdc/Endpoint.kt) — Generated suite/example
 - [`MemoryTransport.kt`](kotlin/grpcdc/MemoryTransport.kt) — In-memory transport
+- [`RustControl.kt`](kotlin/grpcdc/RustControl.kt) — Generated suite/example
 - [`Server.kt`](kotlin/grpcdc/Server.kt) — Generated suite/example
 - [`Status.kt`](kotlin/grpcdc/Status.kt) — Generated suite/example
 - [`StructDc.kt`](kotlin/grpcdc/StructDc.kt) — Generated suite/example
 - [`Transport.kt`](kotlin/grpcdc/Transport.kt) — Generated suite/example
 - [`Wire.kt`](kotlin/grpcdc/Wire.kt) — Generated suite/example
 - [`EchoGrpcDc.kt`](kotlin/native/EchoGrpcDc.kt) — Echo: all four call shapes
-- [`EchoMessages.kt`](kotlin/native/EchoMessages.kt) — Echo: all four call shapes
 - [`dc_transport.kt`](kotlin/native/dc_transport.kt) — Generated suite/example
 - [`echo_client.kt`](kotlin/native/echo_client.kt) — Echo: all four call shapes
 - [`echo_server.kt`](kotlin/native/echo_server.kt) — Echo: all four call shapes
@@ -62,6 +63,7 @@ Browser legs run via the `test-wasm*` and `test-*-wasm-browser` make targets (Ch
 - [`embed_modules.py`](lua/embed_modules.py) — Generated suite/example
 - [`host.c`](lua/host.c) — Generated suite/example
 - [`sjlj_rt.c`](lua/sjlj_rt.c) — Generated suite/example
+- [`vm.h`](lua/vm.h) — Generated suite/example
 - [`echo.php`](php/echo.php) — Echo: all four call shapes
 - [`echo.py`](python/echo.py) — Echo: all four call shapes
 - [`echo.rb`](ruby/echo.rb) — Echo: all four call shapes
@@ -69,6 +71,7 @@ Browser legs run via the `test-wasm*` and `test-*-wasm-browser` make targets (Ch
 - [`lib.rs`](rust/src/lib.rs) — Generated suite/example
 - [`EchoScalaJsGrpcDc.scala`](scalajs/EchoScalaJsGrpcDc.scala) — Echo: all four call shapes
 - [`EchoServerImpl.scala`](scalajs/EchoServerImpl.scala) — Echo: all four call shapes
+- [`RustWire.scala`](scalajs/RustWire.scala) — Generated suite/example
 - [`StructDcStub.scala`](scalajs/StructDcStub.scala) — Generated suite/example
 - [`bridge.scala`](scalajs/bridge.scala) — Generated suite/example
 - [`echo_client.scala`](scalajs/echo_client.scala) — Echo: all four call shapes
@@ -83,6 +86,8 @@ Browser legs run via the `test-wasm*` and `test-*-wasm-browser` make targets (Ch
 - [`echo_server.swift`](swift/native/echo_server.swift) — Echo: all four call shapes
 - [`echo_tracing.swift`](swift/native/echo_tracing.swift) — Tracing: traceparent propagation, span observers, nested calls
 - [`support.c`](swift/support.c) — Generated suite/example
+- [`Cargo.toml`](wire-core/Cargo.toml) — Generated suite/example
+- [`lib.rs`](wire-core/src/lib.rs) — Generated suite/example
 - [`bridge.zig`](zig/bridge.zig) — Generated suite/example
 - [`echo_client.zig`](zig/echo_client.zig) — Echo: all four call shapes
 - [`echo_server.zig`](zig/echo_server.zig) — Echo: all four call shapes
@@ -92,6 +97,8 @@ Browser legs run via the `test-wasm*` and `test-*-wasm-browser` make targets (Ch
 - [`echo_client.zig`](zig/native/echo_client.zig) — Echo: all four call shapes
 - [`echo_server.zig`](zig/native/echo_server.zig) — Echo: all four call shapes
 - [`echo_tracing.zig`](zig/native/echo_tracing.zig) — Tracing: traceparent propagation, span observers, nested calls
+- [`linked.zig`](zig/native/linked.zig) — Generated suite/example
+- [`standalone.zig`](zig/native/standalone.zig) — Generated suite/example
 - [`structdc_wasm.zig`](zig/structdc_wasm.zig) — Generated suite/example
 
 ## Examples and harnesses
@@ -100,6 +107,6 @@ Browser legs run via the `test-wasm*` and `test-*-wasm-browser` make targets (Ch
 
 ## Shared matrix coverage
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox

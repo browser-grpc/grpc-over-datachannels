@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Minimal HTTP/2 (RFC 7540) + HPACK (RFC 7541) for the
 //! TCP <-> DataChannel proxy. Homegrown: no HTTP/2 crates.
-//! Cleartext h2c only. The connection driver is deliberately
+//! Cleartext h2c or HTTP/2 over TLS. The connection driver is deliberately
 //! small: one reader task, one writer queue, per-stream event
-//! channels, immediate WINDOW_UPDATEs on receipt, and outbound
+//! channels, stream credit returned on consumption, and outbound
 //! DATA chunked against the peer's flow-control windows.
 
 use crate::status::{Code, Metadata, Status};
@@ -12,11 +12,12 @@ use bytes::{Bytes, BytesMut};
 use futures_channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use crate::endpoint::{MAX_ACTIVE_STREAMS, QueuePermit, ReceiveBudget};
 
 pub mod frame_type_h2 {
     pub const DATA: u32 = 0;
@@ -54,6 +55,7 @@ pub mod error_h2 {
     pub const INADEQUATE_SECURITY: u32 = 12;
     pub const HTTP_1_1_REQUIRED: u32 = 13;
 }
+const H2_RESET_CODES: &[u32] = &[13, 13, 13, 8, 13, 13, 13, 14, 1, 13, 13, 8, 7, 13];
 pub const H2_STATIC_TABLE: &[(&str, &str)] = &[(":authority", ""), (":method", "GET"), (":method", "POST"), (":path", "/"), (":path", "/index.html"), (":scheme", "http"), (":scheme", "https"), (":status", "200"), (":status", "204"), (":status", "206"), (":status", "304"), (":status", "400"), (":status", "404"), (":status", "500"), ("accept-charset", ""), ("accept-encoding", "gzip, deflate"), ("accept-language", ""), ("accept-ranges", ""), ("accept", ""), ("access-control-allow-origin", ""), ("age", ""), ("allow", ""), ("authorization", ""), ("cache-control", ""), ("content-disposition", ""), ("content-encoding", ""), ("content-language", ""), ("content-length", ""), ("content-location", ""), ("content-range", ""), ("content-type", ""), ("cookie", ""), ("date", ""), ("etag", ""), ("expect", ""), ("expires", ""), ("from", ""), ("host", ""), ("if-match", ""), ("if-modified-since", ""), ("if-none-match", ""), ("if-range", ""), ("if-unmodified-since", ""), ("last-modified", ""), ("link", ""), ("location", ""), ("max-forwards", ""), ("proxy-authenticate", ""), ("proxy-authorization", ""), ("range", ""), ("referer", ""), ("refresh", ""), ("retry-after", ""), ("server", ""), ("set-cookie", ""), ("strict-transport-security", ""), ("transfer-encoding", ""), ("user-agent", ""), ("vary", ""), ("via", ""), ("www-authenticate", "")];
 pub const H2_HUFFMAN_LENS: &[u8] = &[13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 28, 6, 10, 10, 12, 13, 6, 8, 11, 10, 10, 8, 11, 8, 6, 6, 6, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 7, 8, 15, 6, 12, 10, 13, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 7, 8, 13, 19, 13, 14, 6, 15, 5, 6, 5, 6, 5, 6, 6, 6, 5, 7, 7, 6, 6, 6, 5, 6, 7, 6, 5, 5, 6, 7, 7, 7, 7, 7, 15, 11, 14, 13, 28, 20, 22, 20, 20, 22, 22, 22, 23, 22, 23, 23, 23, 23, 23, 24, 23, 24, 24, 22, 23, 24, 23, 23, 23, 23, 21, 22, 23, 22, 23, 23, 24, 22, 21, 20, 22, 22, 23, 23, 21, 23, 22, 22, 24, 21, 22, 23, 23, 21, 21, 22, 21, 23, 22, 23, 23, 20, 22, 22, 22, 23, 22, 22, 23, 26, 26, 20, 19, 22, 23, 22, 25, 26, 26, 26, 27, 27, 26, 24, 25, 19, 21, 26, 27, 27, 26, 27, 24, 21, 21, 26, 26, 28, 27, 27, 27, 20, 24, 20, 21, 22, 21, 21, 23, 22, 22, 25, 25, 24, 24, 26, 23, 26, 27, 26, 26, 27, 27, 27, 27, 27, 28, 27, 27, 27, 27, 27, 26, 30];
 
@@ -61,9 +63,21 @@ pub const H2_HUFFMAN_LENS: &[u8] = &[13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30,
 pub const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 pub const H2_MAX_FRAME: usize = (1 << 24) - 1; // RFC 7540 max frame size
 const H2_CHUNK: usize = 16_384;
-const H2_WINDOW: i64 = 16 * 1024 * 1024;
+const H2_MAX_MESSAGE: usize = crate::codec::MAX_DATA_PAYLOAD;
+const H2_WINDOW: i64 = H2_MAX_MESSAGE as i64;
+const HPACK_TABLE_BYTES: usize = 4096; // Default advertised by SETTINGS.
+
+fn headers_too_large() -> Status {
+    Status::new(Code::ResourceExhausted, "http2 headers too large")
+}
 
 pub type H2Headers = Vec<(String, String)>;
+
+/// Convert an HTTP/2 RST_STREAM error into a gRPC status. In particular
+/// HTTP/2 CANCEL (8) must not be interpreted as RESOURCE_EXHAUSTED (8).
+pub fn reset_code(error: u32) -> Code {
+    H2_RESET_CODES.get(error as usize).and_then(|&id| Code::from_u32(id)).unwrap_or(Code::Unknown)
+}
 
 #[derive(Debug)]
 pub enum H2Event {
@@ -175,8 +189,8 @@ impl<'a> IntReader<'a> {
     fn string(&mut self) -> Result<String, Status> {
         if self.pos >= self.data.len() { return Err(h2err("hpack: truncated string")); }
         let huffman = self.data[self.pos] & 0x80 != 0;
-        let len = self.int(7)? as usize;
-        if self.pos + len > self.data.len() { return Err(h2err("hpack: truncated string")); }
+        let len = usize::try_from(self.int(7)?).map_err(|_| h2err("hpack: string too large"))?;
+        if len > self.data.len() - self.pos { return Err(h2err("hpack: truncated string")); }
         let raw = &self.data[self.pos..self.pos + len];
         self.pos += len;
         let bytes = if huffman { huffman_decode(raw)? } else { raw.to_vec() };
@@ -212,14 +226,14 @@ pub struct HpackDecoder {
 
 impl Default for HpackDecoder {
     fn default() -> Self {
-        Self { dynamic: VecDeque::new(), dynamic_size: 0, max_dynamic: 4096 }
+        Self { dynamic: VecDeque::new(), dynamic_size: 0, max_dynamic: HPACK_TABLE_BYTES }
     }
 }
 
 impl HpackDecoder {
     fn entry(&self, index: u64) -> Result<(String, String), Status> {
         if index == 0 { return Err(h2err("hpack: index 0")); }
-        let index = index as usize;
+        let index = usize::try_from(index).map_err(|_| h2err("hpack: invalid index"))?;
         if index <= H2_STATIC_TABLE.len() {
             let (n, v) = H2_STATIC_TABLE[index - 1];
             return Ok((n.to_string(), v.to_string()));
@@ -228,49 +242,51 @@ impl HpackDecoder {
         self.dynamic.get(dyn_index).cloned().ok_or_else(|| h2err("hpack: dynamic index out of range"))
     }
 
-    fn add_dynamic(&mut self, name: String, value: String) {
-        let size = name.len() + value.len() + 32;
-        self.dynamic.push_front((name, value));
-        self.dynamic_size += size;
+    fn evict(&mut self) {
         while self.dynamic_size > self.max_dynamic {
-            if let Some((n, v)) = self.dynamic.pop_back() {
-                self.dynamic_size -= n.len() + v.len() + 32;
-            } else {
-                self.dynamic_size = 0;
-                break;
-            }
+            let Some(entry) = self.dynamic.pop_back() else { break };
+            self.dynamic_size -= field_size(&entry);
         }
     }
 
     pub fn decode(&mut self, block: &[u8]) -> Result<H2Headers, Status> {
+        if block.len() > H2_MAX_MESSAGE { return Err(headers_too_large()); }
         let mut reader = IntReader { data: block, pos: 0 };
+        let mut remaining = H2_MAX_MESSAGE;
         let mut out = Vec::new();
         while reader.pos < block.len() {
             let b = block[reader.pos];
-            if b & 0x80 != 0 {
-                let index = reader.int(7)?;
-                out.push(self.entry(index)?);
-            } else if b & 0xc0 == 0x40 {
-                let index = reader.int(6)?;
-                let name = if index == 0 { reader.string()? } else { self.entry(index)?.0 };
-                let value = reader.string()?;
-                self.add_dynamic(name.clone(), value.clone());
-                out.push((name, value));
-            } else if b & 0xe0 == 0x20 {
-                let size = reader.int(5)? as usize;
-                self.max_dynamic = size;
-                while self.dynamic_size > self.max_dynamic {
-                    if let Some((n, v)) = self.dynamic.pop_back() {
-                        self.dynamic_size -= n.len() + v.len() + 32;
-                    } else { break; }
+            if b & 0xe0 == 0x20 {
+                let size = reader.int(5)?;
+                if !out.is_empty() || size > HPACK_TABLE_BYTES as u64 {
+                    return Err(h2err("hpack: invalid dynamic table size update"));
                 }
-            } else {
-                // Literal without indexing (0000) or never indexed (0001).
-                let index = reader.int(4)?;
-                let name = if index == 0 { reader.string()? } else { self.entry(index)?.0 };
-                let value = reader.string()?;
-                out.push((name, value));
+                self.max_dynamic = size as usize;
+                self.evict();
+                continue;
             }
+            let incremental = b & 0xc0 == 0x40;
+            let field = if b & 0x80 != 0 {
+                self.entry(reader.int(7)?)?
+            } else {
+                let index = reader.int(if incremental { 6 } else { 4 })?;
+                let name = if index == 0 { reader.string()? } else { self.entry(index)?.0 };
+                (name, reader.string()?)
+            };
+            // Indexed fields count at their full decoded size on every use.
+            let size = field_size(&field);
+            remaining = remaining.checked_sub(size).ok_or_else(headers_too_large)?;
+            if incremental {
+                if size > self.max_dynamic {
+                    self.dynamic.clear();
+                    self.dynamic_size = 0;
+                } else {
+                    self.dynamic.push_front(field.clone());
+                    self.dynamic_size += size;
+                    self.evict();
+                }
+            }
+            out.push(field);
         }
         Ok(out)
     }
@@ -307,73 +323,208 @@ impl HpackEncoder {
 // Connection driver
 // ---------------------------------------------------------------------------
 
+pub use crate::link_stats::{H2Stats, H2WireStats, ProxyLinkStats};
+
+/// Cumulative counters for the measured TCP stack. The callback must
+/// neither block on network I/O nor keep the transport alive.
+pub type TcpObserver = Arc<dyn Fn() -> crate::link_stats::TcpStats + Send + Sync>;
+
+struct StreamState {
+    window: i64,
+    inbox: Weak<Inbox>,
+}
+
 struct Flow {
     conn: i64,
     initial: i64,
-    streams: HashMap<u32, i64>,
-}
-
-impl Flow {
-    fn new() -> Self {
-        Self { conn: 65_535, initial: 65_535, streams: HashMap::new() }
-    }
-}
-
-/// HTTP/2 connection counters for the unified LinkStats
-/// snapshot (see crate::link_stats): frames in/out and
-/// streams registered over the connection's life.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct H2Stats {
-    pub frames_sent: u64,
-    pub frames_received: u64,
-    pub streams_opened: u64,
+    streams: HashMap<u32, StreamState>,
+    closed: bool,
 }
 
 struct Conn {
-    stats: std::sync::Mutex<H2Stats>,
-    out: UnboundedSender<Out>,
-    streams: Mutex<HashMap<u32, UnboundedSender<H2Event>>>,
-    flow: AsyncMutex<Flow>,
-    notify: Notify,
+    tcp: Option<TcpObserver>,
+    wire: Arc<Mutex<H2WireStats>>,
+    out: UnboundedSender<(Out, QueuePermit)>,
+    reads: ReceiveBudget,
+    writes: ReceiveBudget,
+    slots: Arc<Semaphore>,
+    flow: Mutex<Flow>,
+    notify: Arc<Notify>,
     next_id: AtomicU32,
-    // Set when the reader loop exits (peer/socket gone): streams
-    // registered afterwards must fail fast instead of waiting
-    // for events that can never arrive.
-    closed: AtomicBool,
+    // Only application handles own a strong reference to the connection.
+    // Dropping the last one wakes a driver parked on a silent peer.
+    lifetime: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 
 impl Conn {
-    fn deliver(&self, id: u32, event: H2Event) {
-        let tx = self.streams.lock().unwrap().get(&id).cloned();
-        if let Some(tx) = tx {
-            let _ = tx.unbounded_send(event);
+    fn link_stats(&self, totals: H2Stats) -> crate::link_stats::LinkStats {
+        crate::link_stats::LinkStats {
+            http2: Some(totals),
+            tcp: self.tcp.as_ref().map(|read| read()),
+            ..Default::default()
         }
     }
 
-    fn register(&self, id: u32) -> UnboundedReceiver<H2Event> {
-        self.stats.lock().unwrap().streams_opened += 1;
-        let (tx, rx) = mpsc::unbounded();
-        if self.closed.load(Ordering::Relaxed) {
-            let _ = tx.unbounded_send(H2Event::Closed);
+    fn deliver(&self, id: u32, event: H2Event, credit: usize) {
+        let Some(inbox) = self.inbox(id) else { return };
+        let size = match &event {
+            H2Event::Headers { headers, .. } => header_size(headers),
+            H2Event::Data { data, .. } => data.len(),
+            _ => unreachable!(),
+        };
+        if let Some(permit) = self.reads.try_reserve(size) {
+            inbox.push(event, Some(permit), credit);
+        } else {
+            // Release this stream's unread queue immediately. Keep other
+            // streams running and make the terminal event observable.
+            self.reset(id, error_h2::ENHANCE_YOUR_CALM);
         }
-        self.streams.lock().unwrap().insert(id, tx);
-        rx
     }
 
-    fn forget(&self, id: u32) {
-        self.streams.lock().unwrap().remove(&id);
+    fn inbox(&self, id: u32) -> Option<Arc<Inbox>> {
+        self.flow.lock().unwrap().streams.get(&id)?.inbox.upgrade()
     }
 
-    fn stats(&self) -> H2Stats {
-        *self.stats.lock().unwrap()
+    fn register(self: &Arc<Self>, id: u32) -> H2Stream {
+        let slot = self.slots.clone().try_acquire_owned().ok();
+        let inbox = Arc::new(Inbox {
+            id, conn: Arc::downgrade(self), slot,
+            pending: Mutex::new(Pending::default()), ready: Notify::new(),
+        });
+        let mut flow = self.flow.lock().unwrap();
+        if flow.closed {
+            inbox.finish(H2Event::Closed, false);
+        } else if inbox.slot.is_none() {
+            inbox.finish(H2Event::Rst(error_h2::REFUSED_STREAM), false);
+        } else {
+            let window = flow.initial;
+            flow.streams.insert(id, StreamState { window, inbox: Arc::downgrade(&inbox) });
+            self.wire.lock().unwrap().totals.streams_opened += 1;
+        }
+        H2Stream { conn: self.clone(), id, inbox }
     }
 
-    fn count_sent(&self) {
-        self.stats.lock().unwrap().frames_sent += 1;
+    fn reset(&self, id: u32, code: u32) {
+        if let Some(inbox) = self.forget(id) {
+            inbox.finish(H2Event::Rst(code), true);
+            self.control(reset_frame(id, code));
+        }
     }
 
-    fn count_received(&self) {
-        self.stats.lock().unwrap().frames_received += 1;
+    fn forget(&self, id: u32) -> Option<Arc<Inbox>> {
+        let old = self.flow.lock().unwrap().streams.remove(&id)?;
+        self.notify.notify_waiters();
+        old.inbox.upgrade()
+    }
+
+    fn close(&self) {
+        let active = {
+            let mut flow = self.flow.lock().unwrap();
+            flow.closed = true;
+            std::mem::take(&mut flow.streams)
+        };
+        self.lifetime.lock().unwrap().take();
+        self.out.close_channel();
+        self.notify.notify_waiters();
+        for stream in active.into_values() {
+            if let Some(inbox) = stream.inbox.upgrade() {
+                inbox.finish(H2Event::Closed, false);
+            }
+        }
+    }
+
+    fn enqueue(&self, out: Out) -> Result<(), Status> {
+        let size = match &out {
+            Out::Headers { block, .. } => block.len(),
+            Out::Data { data, .. } => data.len(),
+            Out::Frame { payload, .. } | Out::PingAck(payload) => payload.len(),
+        };
+        let permit = self.writes.try_reserve(size)
+            .ok_or_else(|| Status::new(Code::ResourceExhausted, "http2 write queue full"))?;
+        self.out.unbounded_send((out, permit))
+            .map_err(|_| Status::unavailable("http2 connection closed"))
+    }
+
+    fn goaway(&self, last: u32, error: u32) {
+        self.control(Out::Frame {
+            frame_type: frame_type_h2::GOAWAY as u8, id: 0, flags: 0,
+            payload: Bytes::copy_from_slice(&goaway_payload(last, error)),
+        });
+    }
+
+    fn control(&self, out: Out) {
+        // Control traffic cannot wait on the reader or silently lose
+        // settings, resets or window credit.
+        if self.enqueue(out).is_err() { self.close(); }
+    }
+
+    fn wire_stats(&self) -> H2WireStats {
+        let flow = self.flow.lock().unwrap();
+        let (pending_events, pending_read_bytes) = self.reads.usage();
+        let (pending_writes, pending_write_bytes) = self.writes.usage();
+        H2WireStats {
+            active_streams: flow.streams.len(),
+            pending_events, pending_read_bytes, pending_writes, pending_write_bytes,
+            ..*self.wire.lock().unwrap()
+        }
+    }
+
+    fn check_open(&self, id: u32) -> Result<(), Status> {
+        let flow = self.flow.lock().unwrap();
+        if flow.closed { return Err(Status::unavailable("http2 connection closed")); }
+        if !flow.streams.contains_key(&id) { return Err(Status::cancelled("http2 stream closed")); }
+        Ok(())
+    }
+
+    fn count_received(&self, ty: u8, len: usize) {
+        let mut wire = self.wire.lock().unwrap();
+        wire.totals.frames_received += 1;
+        wire.bytes_received += (9 + len) as u64;
+        wire.resets_received += u64::from(ty as u32 == frame_type_h2::RST_STREAM);
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    items: VecDeque<(H2Event, Option<QueuePermit>, usize)>,
+    finished: bool,
+}
+
+struct Inbox {
+    id: u32,
+    conn: Weak<Conn>,
+    // Keep admission until the last handle drops. This bounds even
+    // streams reset before the application polls the incoming queue.
+    slot: Option<OwnedSemaphorePermit>,
+    pending: Mutex<Pending>,
+    ready: Notify,
+}
+
+impl Inbox {
+    fn push(&self, event: H2Event, permit: Option<QueuePermit>, credit: usize) {
+        let mut pending = self.pending.lock().unwrap();
+        if !pending.finished {
+            pending.items.push_back((event, permit, credit));
+            drop(pending);
+            self.ready.notify_waiters();
+        }
+    }
+
+    fn finish(&self, event: H2Event, discard: bool) {
+        let mut pending = self.pending.lock().unwrap();
+        if !pending.finished {
+            if discard { pending.items.clear(); }
+            pending.finished = true;
+            pending.items.push_back((event, None, 0));
+            drop(pending);
+            self.ready.notify_waiters();
+        }
+    }
+}
+
+impl Drop for Inbox {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.upgrade() { conn.forget(self.id); }
     }
 }
 
@@ -381,23 +532,36 @@ impl Conn {
 pub struct H2Stream {
     pub id: u32,
     conn: Arc<Conn>,
-    events: Arc<AsyncMutex<UnboundedReceiver<H2Event>>>,
+    inbox: Arc<Inbox>,
 }
 
 impl H2Stream {
-    fn new(conn: Arc<Conn>, id: u32, events: UnboundedReceiver<H2Event>) -> Self {
-        Self { id, conn, events: Arc::new(AsyncMutex::new(events)) }
-    }
-
     pub async fn next_event(&self) -> Option<H2Event> {
-        use futures_util::StreamExt;
-        self.events.lock().await.next().await
+        loop {
+            let ready = self.inbox.ready.notified();
+            let next = {
+                let mut queue = self.inbox.pending.lock().unwrap();
+                if queue.finished && queue.items.is_empty() { return None; }
+                queue.items.pop_front()
+            };
+            if let Some((event, permit, credit)) = next {
+                drop(permit);
+                // Only an application read returns stream credit. The
+                // connection window is refreshed independently on arrival.
+                if credit > 0 && self.conn.check_open(self.id).is_ok() {
+                    self.conn.control(window_update(self.id, credit as i64));
+                }
+                return Some(event);
+            }
+            ready.await;
+        }
     }
 
     pub fn send_headers(&self, headers: H2Headers, end_stream: bool) -> Result<(), Status> {
+        self.conn.check_open(self.id)?;
+        if header_size(&headers) > H2_MAX_MESSAGE { return Err(headers_too_large()); }
         let block = Bytes::from(HpackEncoder::encode(&headers));
-        self.conn.out.unbounded_send(Out::Headers { id: self.id, block, end_stream })
-            .map_err(|_| Status::unavailable("http2 connection closed"))
+        self.conn.enqueue(Out::Headers { id: self.id, block, end_stream })
     }
 
     pub fn send_trailers(&self, headers: H2Headers) -> Result<(), Status> {
@@ -406,36 +570,42 @@ impl H2Stream {
 
     pub async fn send_data(&self, data: Bytes, end_stream: bool) -> Result<(), Status> {
         if data.is_empty() {
+            self.conn.check_open(self.id)?;
             if end_stream {
-                self.conn.out.unbounded_send(Out::Data { id: self.id, data, end_stream: true })
-                    .map_err(|_| Status::unavailable("http2 connection closed"))?;
+                self.conn.enqueue(Out::Data { id: self.id, data, end_stream: true })?;
             }
             return Ok(());
         }
         let mut offset = 0usize;
         while offset < data.len() {
-            let n = {
-                let mut flow = self.conn.flow.lock().await;
-                loop {
-                    let stream_window = flow.streams.get(&self.id).copied().unwrap_or(flow.initial);
-                    let allowed = stream_window.min(flow.conn).min(H2_CHUNK as i64);
+            let (n, permit) = loop {
+                // Register before checking credit. A window update, reset
+                // or EOF racing the unlock cannot be lost.
+                let changed = self.conn.notify.notified();
+                {
+                    let mut flow = self.conn.flow.lock().unwrap();
+                    if flow.closed { return Err(Status::unavailable("http2 connection closed")); }
+                    let connection_window = flow.conn;
+                    let state = flow.streams.get_mut(&self.id)
+                        .ok_or_else(|| Status::cancelled("http2 stream closed"))?;
+                    let allowed = state.window.min(connection_window).min(H2_CHUNK as i64);
                     if allowed > 0 {
-                        let n = ((data.len() - offset) as i64).min(allowed) as usize;
-                        flow.conn -= n as i64;
-                        flow.streams.insert(self.id, stream_window - n as i64);
-                        break n;
+                        let n = (data.len() - offset).min(allowed as usize);
+                        if let Some(permit) = self.conn.writes.try_reserve(n) {
+                            state.window -= n as i64;
+                            flow.conn -= n as i64;
+                            break (n, permit);
+                        }
                     }
-                    drop(flow);
-                    self.conn.notify.notified().await;
-                    flow = self.conn.flow.lock().await;
                 }
+                changed.await;
             };
             let last = offset + n == data.len();
-            self.conn.out.unbounded_send(Out::Data {
+            self.conn.out.unbounded_send((Out::Data {
                 id: self.id,
                 data: data.slice(offset..offset + n),
                 end_stream: end_stream && last,
-            }).map_err(|_| Status::unavailable("http2 connection closed"))?;
+            }, permit)).map_err(|_| Status::unavailable("http2 connection closed"))?;
             offset += n;
         }
         Ok(())
@@ -446,13 +616,22 @@ impl H2Stream {
     }
 
     pub fn reset(&self, code: u32) {
-        let mut payload = BytesMut::with_capacity(4);
-        payload.extend_from_slice(&code.to_be_bytes());
-        let _ = self.conn.out.unbounded_send(Out::Frame {
-            frame_type: frame_type_h2::RST_STREAM as u8, id: self.id, flags: 0,
-            payload: payload.freeze(),
-        });
-        self.conn.forget(self.id);
+        self.conn.reset(self.id, code);
+    }
+}
+
+fn field_size((key, value): &(String, String)) -> usize {
+    key.len() + value.len() + 32
+}
+
+fn header_size(fields: &H2Headers) -> usize {
+    fields.iter().map(field_size).sum()
+}
+
+fn reset_frame(id: u32, code: u32) -> Out {
+    Out::Frame {
+        frame_type: frame_type_h2::RST_STREAM as u8, id, flags: 0,
+        payload: Bytes::copy_from_slice(&code.to_be_bytes()),
     }
 }
 
@@ -488,16 +667,30 @@ fn window_update(id: u32, increment: i64) -> Out {
     }
 }
 
-async fn writer_loop<W: tokio::io::AsyncWrite + Unpin>(mut write: WriteHalf<W>, mut rx: UnboundedReceiver<Out>, conn: Arc<Conn>) {
+async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(
+    write: &mut W, frame: &[u8], counters: &Mutex<H2WireStats>,
+) -> io::Result<()> {
+    write.write_all(frame).await?;
+    let mut wire = counters.lock().unwrap();
+    wire.totals.frames_sent += 1;
+    wire.bytes_sent += frame.len() as u64;
+    wire.resets_sent += u64::from(frame[3] as u32 == frame_type_h2::RST_STREAM);
+    Ok(())
+}
+
+async fn writer_loop<W: tokio::io::AsyncWrite + Unpin>(
+    mut write: WriteHalf<W>, mut rx: UnboundedReceiver<(Out, QueuePermit)>,
+    wire: Arc<Mutex<H2WireStats>>, notify: Arc<Notify>,
+) {
     use futures_util::StreamExt;
-    while let Some(out) = rx.next().await {
+    while let Some((out, permit)) = rx.next().await {
         let bytes: Vec<Bytes> = match out {
             Out::Headers { id, block, end_stream } => {
                 let mut frames = Vec::new();
                 let mut offset = 0usize;
                 let mut first = true;
                 loop {
-                    let n = ((block.len() - offset).min(H2_CHUNK)).max(0);
+                    let n = (block.len() - offset).min(H2_CHUNK);
                     let last = offset + n >= block.len();
                     let mut flags = 0u8;
                     if first && end_stream { flags |= 0x1; }
@@ -517,51 +710,47 @@ async fn writer_loop<W: tokio::io::AsyncWrite + Unpin>(mut write: WriteHalf<W>, 
                 vec![frame_bytes(frame_type_h2::DATA as u8, if end_stream { 1 } else { 0 }, id, &data)]
             }
             Out::Frame { frame_type: ty, id, flags, payload } => {
-                vec![frame_bytes(ty as u8, flags, id, &payload)]
+                vec![frame_bytes(ty, flags, id, &payload)]
             }
             Out::PingAck(payload) => {
                 vec![frame_bytes(frame_type_h2::PING as u8, 1, 0, &payload)]
             }
         };
         for frame in bytes {
-            conn.count_sent();
-            if write.write_all(&frame).await.is_err() { return; }
+            if write_frame(&mut write, &frame, &wire).await.is_err() { return; }
         }
         if write.flush().await.is_err() { return; }
+        drop(permit);
+        notify.notify_waiters();
     }
 }
 
 async fn reader_loop<R: tokio::io::AsyncRead + Unpin>(
     mut read: ReadHalf<R>,
-    conn: Arc<Conn>,
+    driver: Weak<Conn>,
     incoming: Option<UnboundedSender<H2Stream>>,
     is_server: bool,
 ) {
     let mut decoder = HpackDecoder::default();
     let mut header_block: Option<(u32, Vec<u8>, bool)> = None;
+    let mut last = 0;
     loop {
         let mut head = [0u8; 9];
         if read.read_exact(&mut head).await.is_err() { break; }
-        let len = (((head[0] as usize) << 16) | ((head[1] as usize) << 8) | head[2] as usize)
-            .min(H2_MAX_FRAME);
+        let len = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;
         let frame_type = head[3];
         let flags = head[4];
         let stream_id = u32::from_be_bytes([head[5], head[6], head[7], head[8]]) & 0x7fff_ffff;
         let mut payload = vec![0u8; len];
         if read.read_exact(&mut payload).await.is_err() { break; }
-        conn.count_received();
-        // While a header block is open only CONTINUATION (and a
-        // HEADERS, rejected in its arm below) may arrive; any
-        // other frame interleaved into the block is a
-        // connection error (RFC 7540 4.3).
-        if header_block.is_some()
-            && frame_type as u32 != frame_type_h2::HEADERS
-            && frame_type as u32 != frame_type_h2::CONTINUATION
-        {
-            let _ = conn.out.unbounded_send(Out::Frame {
-                frame_type: frame_type_h2::GOAWAY as u8, id: 0, flags: 0,
-                payload: Bytes::copy_from_slice(&goaway_payload(stream_id, 1)),
-            });
+        let Some(conn) = driver.upgrade() else { break };
+        conn.count_received(frame_type, len);
+        // One header block at a time. A CONTINUATION must have the
+        // same stream id even if this frame also sets END_HEADERS.
+        let expected = header_block.as_ref().map(|entry| entry.0);
+        let actual = (frame_type as u32 == frame_type_h2::CONTINUATION).then_some(stream_id);
+        if expected != actual {
+            conn.goaway(last, error_h2::PROTOCOL_ERROR);
             break;
         }
         match frame_type as u32 {
@@ -576,14 +765,14 @@ async fn reader_loop<R: tokio::io::AsyncRead + Unpin>(
                         }
                     }
                     if let Some(new_initial) = delta_initial {
-                        let mut flow = conn.flow.lock().await;
+                        let mut flow = conn.flow.lock().unwrap();
                         let delta = new_initial - flow.initial;
                         flow.initial = new_initial;
-                        for window in flow.streams.values_mut() { *window += delta; }
+                        for state in flow.streams.values_mut() { state.window += delta; }
                         drop(flow);
                         conn.notify.notify_waiters();
                     }
-                    let _ = conn.out.unbounded_send(Out::Frame {
+                    conn.control(Out::Frame {
                         frame_type: frame_type_h2::SETTINGS as u8, id: 0, flags: 1, payload: Bytes::new(),
                     });
                 }
@@ -591,11 +780,11 @@ async fn reader_loop<R: tokio::io::AsyncRead + Unpin>(
             x if x == frame_type_h2::WINDOW_UPDATE => {
                 if payload.len() >= 4 {
                     let inc = (u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) & 0x7fff_ffff) as i64;
-                    let mut flow = conn.flow.lock().await;
+                    let mut flow = conn.flow.lock().unwrap();
                     if stream_id == 0 {
                         flow.conn += inc;
-                    } else if let Some(window) = flow.streams.get_mut(&stream_id) {
-                        *window += inc;
+                    } else if let Some(state) = flow.streams.get_mut(&stream_id) {
+                        state.window += inc;
                     }
                     drop(flow);
                     conn.notify.notify_waiters();
@@ -603,61 +792,41 @@ async fn reader_loop<R: tokio::io::AsyncRead + Unpin>(
             }
             x if x == frame_type_h2::PING => {
                 if flags & 1 == 0 && payload.len() == 8 {
-                    let _ = conn.out.unbounded_send(Out::PingAck(Bytes::from(payload)));
+                    conn.control(Out::PingAck(Bytes::from(payload)));
                 }
             }
             x if x == frame_type_h2::HEADERS || x == frame_type_h2::CONTINUATION => {
-                let end_headers = flags & 0x4 != 0;
-                let end_stream = flags & 0x1 != 0;
-                if frame_type as u32 == frame_type_h2::HEADERS {
-                    // A HEADERS that opens a block while another
-                    // is still open breaks the header-block state
-                    // machine (RFC 7540 4.3: only CONTINUATION may
-                    // follow until END_HEADERS). Protocol-error
-                    // the connection: GOAWAY and stop reading.
-                    if header_block.is_some() {
-                        let _ = conn.out.unbounded_send(Out::Frame {
-                            frame_type: frame_type_h2::GOAWAY as u8, id: 0, flags: 0,
-                            payload: Bytes::copy_from_slice(&goaway_payload(stream_id, 1)),
-                        });
+                if let Some((_, block, _)) = &mut header_block {
+                    if payload.len() > H2_MAX_MESSAGE - block.len() {
+                        conn.goaway(last, error_h2::ENHANCE_YOUR_CALM);
                         break;
                     }
-                    // Strip PADDED / PRIORITY fields if present.
-                    let mut block = payload;
-                    if flags & 0x8 != 0 {
-                        if !block.is_empty() {
-                            let pad = block[0] as usize;
-                            let keep = block.len().saturating_sub(1 + pad);
-                            block = block[1..1 + keep].to_vec();
-                        }
+                    block.extend_from_slice(&payload);
+                } else {
+                    let padded = flags & 0x8 != 0;
+                    let pad = if padded { payload.first().copied().unwrap_or(0) as usize } else { 0 };
+                    let start = usize::from(padded) + if flags & 0x20 != 0 { 5 } else { 0 };
+                    if start + pad > payload.len() {
+                        conn.goaway(last, error_h2::PROTOCOL_ERROR);
+                        break;
                     }
-                    if flags & 0x20 != 0 && block.len() >= 5 {
-                        block = block[5..].to_vec();
-                    }
-                    header_block = Some((stream_id, block, end_stream));
-                } else if header_block.is_none() {
-                    // CONTINUATION with no open header block is a
-                    // connection error too (RFC 7540 6.10).
-                    let _ = conn.out.unbounded_send(Out::Frame {
-                        frame_type: frame_type_h2::GOAWAY as u8, id: 0, flags: 0,
-                        payload: Bytes::copy_from_slice(&goaway_payload(stream_id, 1)),
-                    });
-                    break;
-                } else if let Some((id, block, _end)) = &mut header_block {
-                    if *id == stream_id {
-                        block.extend_from_slice(&payload);
-                        if end_headers {
-                            let (_, full, end_stream) = header_block.take().unwrap();
-                            deliver_headers(&conn, &incoming, is_server, stream_id, full, end_stream, &mut decoder);
-                            continue;
-                        } else {
-                            continue;
-                        }
-                    }
+                    payload.truncate(payload.len() - pad);
+                    payload.drain(..start);
+                    header_block = Some((stream_id, payload, flags & 0x1 != 0));
                 }
-                if end_headers {
-                    if let Some((id, block, end_stream)) = header_block.take() {
-                        deliver_headers(&conn, &incoming, is_server, id, block, end_stream, &mut decoder);
+                if flags & 0x4 != 0 {
+                    let (id, block, end_stream) = header_block.take().unwrap();
+                    match decoder.decode(&block) {
+                        Ok(headers) => {
+                            last = last.max(id);
+                            deliver_headers(&conn, &incoming, is_server, id, headers, end_stream);
+                        }
+                        Err(e) if e.code == Code::ResourceExhausted => {
+                            // The unprocessed suffix may change the HPACK table.
+                            conn.goaway(last, error_h2::ENHANCE_YOUR_CALM);
+                            break;
+                        }
+                        Err(_) => conn.reset(id, error_h2::COMPRESSION_ERROR),
                     }
                 }
             }
@@ -668,30 +837,23 @@ async fn reader_loop<R: tokio::io::AsyncRead + Unpin>(
                     let keep = data.len().saturating_sub(1 + pad);
                     data = data[1..1 + keep].to_vec();
                 }
-                let n = data.len() as i64;
-                if n > 0 {
-                    let _ = conn.out.unbounded_send(window_update(0, n));
-                    let _ = conn.out.unbounded_send(window_update(stream_id, n));
-                }
+                if len > 0 { conn.control(window_update(0, len as i64)); }
+                let end_stream = flags & 0x1 != 0;
                 conn.deliver(stream_id, H2Event::Data {
-                    data: Bytes::from(data), end_stream: flags & 0x1 != 0,
-                });
+                    data: Bytes::from(data), end_stream,
+                }, if end_stream { 0 } else { len });
             }
             x if x == frame_type_h2::RST_STREAM => {
-                let code = if payload.len() >= 4 {
+                let code = if payload.len() == 4 {
                     u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]])
-                } else { 0 };
-                conn.deliver(stream_id, H2Event::Rst(code));
-                conn.forget(stream_id);
+                } else { error_h2::PROTOCOL_ERROR };
+                if let Some(inbox) = conn.forget(stream_id) {
+                    inbox.finish(H2Event::Rst(code), true);
+                }
             }
             x if x == frame_type_h2::PRIORITY => {}
             _ => {}
         }
-    }
-    conn.closed.store(true, Ordering::Relaxed);
-    let streams: Vec<UnboundedSender<H2Event>> = conn.streams.lock().unwrap().drain().map(|(_, tx)| tx).collect();
-    for tx in streams {
-        let _ = tx.unbounded_send(H2Event::Closed);
     }
 }
 
@@ -700,60 +862,89 @@ fn deliver_headers(
     incoming: &Option<UnboundedSender<H2Stream>>,
     is_server: bool,
     stream_id: u32,
-    block: Vec<u8>,
+    headers: H2Headers,
     end_stream: bool,
-    decoder: &mut HpackDecoder,
 ) {
-    let headers = match decoder.decode(&block) {
-        Ok(headers) => headers,
-        Err(_) => return,
-    };
-    let known = conn.streams.lock().unwrap().contains_key(&stream_id);
-    if !known {
-        if is_server {
-            if let Some(incoming) = incoming {
-                let rx = conn.register(stream_id);
-                let stream = H2Stream::new(conn.clone(), stream_id, rx);
-                stream.conn.deliver(stream_id, H2Event::Headers { headers, end_stream });
-                let _ = incoming.unbounded_send(stream);
+    let event = H2Event::Headers { headers, end_stream };
+    if conn.inbox(stream_id).is_some() {
+        conn.deliver(stream_id, event, 0);
+    } else if is_server {
+        if let Some(incoming) = incoming {
+            let stream = conn.register(stream_id);
+            if stream.inbox.slot.is_none() {
+                conn.control(reset_frame(stream_id, error_h2::REFUSED_STREAM));
                 return;
             }
+            conn.deliver(stream_id, event, 0);
+            let _ = incoming.unbounded_send(stream);
         }
     }
-    conn.deliver(stream_id, H2Event::Headers { headers, end_stream });
 }
 
-fn spawn_conn<S>(socket: S,
-
-    incoming: Option<UnboundedSender<H2Stream>>,
-    is_server: bool,
-    client_ids: bool,
-) -> Arc<Conn>
+async fn spawn_conn<S>(
+    mut socket: S, incoming: Option<UnboundedSender<H2Stream>>, tcp: Option<TcpObserver>,
+) -> Result<Arc<Conn>, Status>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    let is_server = incoming.is_some();
+    let wire = Arc::new(Mutex::new(H2WireStats::default()));
+    if !is_server { socket.write_all(H2_PREFACE).await.map_err(io_status)?; }
+    // SETTINGS is the first frame in either direction. Flush once,
+    // before letting the reader queue any replies to the peer.
+    let settings = frame_bytes(frame_type_h2::SETTINGS as u8, 0, 0, &settings_payload(H2_WINDOW));
+    write_frame(&mut socket, &settings, &wire).await.map_err(io_status)?;
+    socket.flush().await.map_err(io_status)?;
+
     let (read, write) = tokio::io::split(socket);
-    let (out_tx, out_rx) = mpsc::unbounded::<Out>();
+    let (out, out_rx) = mpsc::unbounded();
+    let notify = Arc::new(Notify::new());
+    let (lifetime, dropped) = tokio::sync::oneshot::channel();
     let conn = Arc::new(Conn {
-        stats: std::sync::Mutex::new(H2Stats::default()),
-        out: out_tx,
-        streams: Mutex::new(HashMap::new()),
-        flow: AsyncMutex::new(Flow::new()),
-        notify: Notify::new(),
-        next_id: AtomicU32::new(if client_ids { 1 } else { 2 }),
-        closed: AtomicBool::new(false),
+        wire: wire.clone(), out, tcp,
+        flow: Mutex::new(Flow { conn: 65_535, initial: 65_535, streams: HashMap::new(), closed: false }),
+        notify: notify.clone(),
+        reads: ReceiveBudget::default(), writes: ReceiveBudget::default(),
+        slots: Arc::new(Semaphore::new(MAX_ACTIVE_STREAMS)),
+        next_id: AtomicU32::new(if is_server { 2 } else { 1 }),
+        lifetime: Mutex::new(Some(lifetime)),
     });
-    crate::spawn_task(writer_loop(write, out_rx, conn.clone()));
-    // SETTINGS must be the first frame sent (RFC 7540 3.2);
-    // then raise the connection receive window past 64KiB.
-    let _ = conn.out.unbounded_send(Out::Frame {
-        frame_type: frame_type_h2::SETTINGS as u8, id: 0, flags: 0,
-        payload: settings_payload(H2_WINDOW),
+    conn.control(window_update(0, H2_WINDOW - 65_535));
+    let driver = Arc::downgrade(&conn);
+    crate::spawn_task(async move {
+        let writer = writer_loop(write, out_rx, wire, notify);
+        tokio::pin!(writer);
+        let finished = tokio::select! {
+            _ = reader_loop(read, driver.clone(), incoming, is_server) => false,
+            _ = &mut writer => true,
+            _ = dropped => false,
+        };
+        if let Some(conn) = driver.upgrade() { conn.close(); }
+        if !finished {
+            // Drain complete queued replies (including GOAWAY) without
+            // letting a non-reading peer retain the socket indefinitely.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), &mut writer).await;
+        }
     });
-    let _ = conn.out.unbounded_send(window_update(0, H2_WINDOW - 65_535));
-    let reader_conn = conn.clone();
-    crate::spawn_task(reader_loop(read, reader_conn, incoming, is_server));
-    conn
+    Ok(conn)
+}
+
+macro_rules! connection_stats {
+    () => {
+        /// Completed frames in both directions and registered streams.
+        pub fn stats(&self) -> H2Stats {
+            self.conn.wire.lock().unwrap().totals
+        }
+
+        /// Frame bytes, resets, and the number of live stream handles.
+        pub fn wire_stats(&self) -> H2WireStats {
+            self.conn.wire_stats()
+        }
+
+        pub fn link_stats(&self) -> crate::link_stats::LinkStats {
+            self.conn.link_stats(self.stats())
+        }
+    };
 }
 
 pub struct H2ServerConn {
@@ -762,59 +953,154 @@ pub struct H2ServerConn {
 }
 
 impl H2ServerConn {
-    /// HTTP/2 connection counters (LinkStats HTTP/2 leg).
-    pub fn stats(&self) -> H2Stats {
-        self.conn.stats()
-    }
+    connection_stats!();
 }
 
 pub async fn accept_h2<S>(socket: S) -> Result<H2ServerConn, Status>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    accept_observed(socket, None).await
+}
+
+/// Accept one h2c connection, retaining any available TCP counters.
+pub async fn accept_h2_on(listener: &impl TcpAcceptor) -> Result<H2ServerConn, Status> {
+    let socket = listener.accept_tcp().await.map_err(io_status)?;
+    accept_observed(socket, listener.accept_observer()).await
+}
+
+pub(crate) async fn accept_observed<S: TcpIo>(socket: S, tcp: Option<TcpObserver>) -> Result<H2ServerConn, Status> {
     let mut socket = socket;
     let mut preface = [0u8; 24];
     socket.read_exact(&mut preface).await.map_err(io_status)?;
-    if &preface != H2_PREFACE {
+    if preface != H2_PREFACE {
         return Err(Status::invalid_argument("http2: bad client preface"));
     }
     let (incoming_tx, incoming_rx) = mpsc::unbounded();
-    let conn = spawn_conn(socket, Some(incoming_tx), true, false);
+    let conn = spawn_conn(socket, Some(incoming_tx), tcp).await?;
     Ok(H2ServerConn { incoming: incoming_rx, conn })
+}
+
+/// Scheme of the upstream connection. Never infer this from a port,
+/// authority or a downstream request's metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum H2Scheme {
+    Http,
+    Https,
+}
+
+impl H2Scheme {
+    /// Check the actual negotiated ALPN before sending or accepting a preface.
+    pub fn from_tls_alpn(protocol: Option<&[u8]>) -> Result<Self, Status> {
+        match protocol {
+            Some(b"h2") => Ok(Self::Https),
+            _ => Err(Status::unavailable("http2: TLS did not negotiate h2")),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self { Self::Http => "http", Self::Https => "https" }
+    }
+}
+
+/// A native byte stream. The HTTP/2 and optional TLS layers do not depend
+/// on a particular socket implementation.
+pub trait TcpIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static {}
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static> TcpIo for S {}
+
+/// Outbound TCP. Return only after the connection is established.
+#[crate::async_trait]
+pub trait TcpDialer: Send + Sync {
+    type Stream: TcpIo;
+    fn dial_observer(&self) -> Option<TcpObserver> { None }
+    async fn dial_tcp(&self, address: &str) -> io::Result<Self::Stream>;
+}
+
+/// Inbound TCP on an already bound interface.
+#[crate::async_trait]
+pub trait TcpAcceptor: Send + Sync {
+    type Stream: TcpIo;
+    fn accept_observer(&self) -> Option<TcpObserver> { None }
+    async fn accept_tcp(&self) -> io::Result<Self::Stream>;
+}
+
+// HEADERS, DATA and trailers may be separate small writes. Holding the
+// second frame until a delayed ACK arrives costs a timer per direction.
+fn rpc_socket(socket: TcpStream) -> io::Result<TcpStream> {
+    socket.set_nodelay(true)?;
+    Ok(socket)
+}
+
+/// Default native stack. Use tokio::net::TcpListener for its inbound side.
+/// Both ends disable Nagle. Custom dialers and streams retain their policy.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct OsTcp;
+
+#[crate::async_trait]
+impl TcpDialer for OsTcp {
+    type Stream = TcpStream;
+    async fn dial_tcp(&self, address: &str) -> io::Result<TcpStream> {
+        rpc_socket(TcpStream::connect(address).await?)
+    }
+}
+
+#[crate::async_trait]
+impl TcpAcceptor for tokio::net::TcpListener {
+    type Stream = TcpStream;
+    async fn accept_tcp(&self) -> io::Result<TcpStream> {
+        rpc_socket(self.accept().await?.0)
+    }
 }
 
 pub struct H2ClientConn {
     conn: Arc<Conn>,
+    scheme: H2Scheme,
 }
 
 impl H2ClientConn {
     pub async fn connect(addr: &str) -> Result<Self, Status> {
-        let socket = TcpStream::connect(addr).await.map_err(io_status)?;
-        Self::from_stream(socket).await
+        Self::connect_on(&OsTcp, addr).await
     }
 
-    /// Wrap an already-connected transport (plaintext or TLS):
-    /// writes the HTTP/2 client preface and first SETTINGS.
-    pub async fn from_stream<S>(mut socket: S) -> Result<Self, Status>
+    /// Prior-knowledge h2c using a selected TCP stack.
+    pub async fn connect_on(dialer: &impl TcpDialer, addr: &str) -> Result<Self, Status> {
+        let socket = dialer.dial_tcp(addr).await.map_err(io_status)?;
+        Self::from_observed_stream(socket, H2Scheme::Http, dialer.dial_observer()).await
+    }
+
+    /// Wrap a connected h2c transport. For TLS, use
+    /// [Self::from_stream_with_scheme] with [H2Scheme::from_tls_alpn].
+    pub async fn from_stream<S>(socket: S) -> Result<Self, Status>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        socket.write_all(H2_PREFACE).await.map_err(io_status)?;
-        socket.write_all(&frame_bytes(frame_type_h2::SETTINGS as u8, 0, 0, &settings_payload(H2_WINDOW))).await.map_err(io_status)?;
-        socket.flush().await.map_err(io_status)?;
-        Ok(Self { conn: spawn_conn(socket, None, false, true) })
+        Self::from_stream_with_scheme(socket, H2Scheme::Http).await
+    }
+
+    /// Write the preface and initial SETTINGS on an already-connected transport.
+    pub async fn from_stream_with_scheme<S>(socket: S, scheme: H2Scheme) -> Result<Self, Status>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::from_observed_stream(socket, scheme, None).await
+    }
+
+    pub(crate) async fn from_observed_stream<S: TcpIo>(
+        socket: S, scheme: H2Scheme, tcp: Option<TcpObserver>,
+    ) -> Result<Self, Status> {
+        Ok(Self { conn: spawn_conn(socket, None, tcp).await?, scheme })
+    }
+
+    pub fn scheme(&self) -> H2Scheme {
+        self.scheme
     }
 
     pub fn open_stream(&self) -> H2Stream {
         let id = self.conn.next_id.fetch_add(2, Ordering::Relaxed);
-        let rx = self.conn.register(id);
-        H2Stream::new(self.conn.clone(), id, rx)
+        self.conn.register(id)
     }
 
-    /// HTTP/2 connection counters (LinkStats HTTP/2 leg).
-    pub fn stats(&self) -> H2Stats {
-        self.conn.stats()
-    }
+    connection_stats!();
 }
 
 // ---------------------------------------------------------------------------
@@ -858,25 +1144,46 @@ impl LpmParser {
 
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<Bytes>, Status> {
         self.buffer.extend_from_slice(chunk);
+        let mut bytes = 0usize;
+        let mut consumed = 0;
         let mut out = Vec::new();
-        loop {
-            if self.buffer.len() < 5 { break; }
-            let flag = self.buffer[0];
-            let len = u32::from_be_bytes([self.buffer[1], self.buffer[2], self.buffer[3], self.buffer[4]]) as usize;
-            if len > H2_MAX_FRAME { return Err(Status::new(Code::ResourceExhausted, "grpc message too large")); }
-            if self.buffer.len() < 5 + len { break; }
-            let payload: Vec<u8> = self.buffer.drain(..5 + len).skip(5).collect();
-            if flag == 1 {
+        while let Some(header) = self.buffer[consumed..].get(..5) {
+            let flag = header[0];
+            if flag > 1 { return Err(Status::internal("invalid grpc compression flag")); }
+            let len = u32::from_be_bytes(header[1..5].try_into().unwrap()) as usize;
+            if len > H2_MAX_MESSAGE { return Err(Status::new(Code::ResourceExhausted, "grpc message too large")); }
+            let Some(payload) = self.buffer[consumed + 5..].get(..len) else { break };
+            consumed += 5 + len;
+            if out.len() >= crate::endpoint::MAX_QUEUED_FRAMES {
+                return Err(crate::endpoint::exhausted());
+            }
+            let room = crate::endpoint::MAX_RECEIVE_BYTES - bytes;
+            let message = if flag == 1 {
                 self.saw_compressed = true;
                 if self.encoding != "gzip" && self.encoding != "identity" {
                     return Err(Status::unimplemented(format!("unsupported grpc-encoding: {}", self.encoding)));
                 }
-                out.push(Bytes::from(gzip_decompress(&payload).map_err(Status::internal)?));
+                let decoded = crate::compression::gzip_decompress_limited(payload, H2_MAX_MESSAGE.min(room))
+                    .map_err(|err| if err == crate::compression::LIMIT_EXCEEDED {
+                        Status::new(Code::ResourceExhausted, err)
+                    } else {
+                        Status::internal(err)
+                    })?;
+                Bytes::from(decoded)
             } else {
-                out.push(Bytes::from(payload));
-            }
+                if len > room { return Err(crate::endpoint::exhausted()); }
+                Bytes::copy_from_slice(payload)
+            };
+            bytes += message.len();
+            out.push(message);
         }
+        self.buffer.drain(..consumed);
         Ok(out)
+    }
+
+    /// A clean END_STREAM cannot split the length prefix or its payload.
+    pub fn finish(&self) -> Result<(), Status> {
+        if self.buffer.is_empty() { Ok(()) } else { Err(Status::internal("incomplete grpc message")) }
     }
 }
 
@@ -914,7 +1221,8 @@ pub fn grpc_message_decode(text: &str) -> String {
 pub fn metadata_from_h2(headers: &H2Headers) -> Metadata {
     let mut out = Metadata::new();
     for (key, value) in headers {
-        if key.starts_with(':') { continue; }
+        if key.starts_with(':') || key.eq_ignore_ascii_case(crate::dcs1::SCHEMA_HEADER)
+            || key.eq_ignore_ascii_case("dc-codec") { continue; }
         if ["content-type", "te", "user-agent", "grpc-accept-encoding"].contains(&key.as_str()) { continue; }
         out.insert(key.clone(), value.clone());
     }
@@ -924,258 +1232,16 @@ pub fn metadata_from_h2(headers: &H2Headers) -> Metadata {
 pub fn metadata_to_h2(metadata: &Metadata) -> H2Headers {
     let mut out = Vec::new();
     for (key, value) in metadata {
-        if key.starts_with(':') { continue; }
+        if key.starts_with(':') || key.eq_ignore_ascii_case(crate::dcs1::SCHEMA_HEADER)
+            || key.eq_ignore_ascii_case("dc-codec") { continue; }
         if ["content-type", "grpc-status", "grpc-message", "grpc-accept-encoding"].contains(&key.as_str()) { continue; }
         out.push((key.clone(), value.clone()));
     }
     out
 }
 
-// --- gzip (RFC 1952 + DEFLATE inflate; stored-block deflate
-// for compression, adapted from the kafka_proxy codecs) -------
-
-fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for i in 0..256u32 {
-        let mut c = i;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { 0xedb88320 ^ (c >> 1) } else { c >> 1 };
-        }
-        table[i as usize] = c;
-    }
-    let mut crc = 0xffff_ffffu32;
-    for &b in data {
-        crc = table[((crc ^ b as u32) & 0xff) as usize] ^ (crc >> 8);
-    }
-    crc ^ 0xffff_ffff
-}
-
-struct DeflateBits<'a> {
-    data: &'a [u8],
-    pos: usize,
-    bits: u32,
-    nbits: usize,
-}
-
-impl<'a> DeflateBits<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0, bits: 0, nbits: 0 }
-    }
-    fn bit(&mut self) -> Result<u32, String> {
-        if self.nbits == 0 {
-            if self.pos >= self.data.len() { return Err("deflate: out of input".into()); }
-            self.bits = self.data[self.pos] as u32;
-            self.pos += 1;
-            self.nbits = 8;
-        }
-        let b = self.bits & 1;
-        self.bits >>= 1;
-        self.nbits -= 1;
-        Ok(b)
-    }
-    fn take(&mut self, n: usize) -> Result<u32, String> {
-        let mut v = 0u32;
-        for i in 0..n { v |= self.bit()? << i; }
-        Ok(v)
-    }
-    fn byte(&mut self) -> Result<u8, String> {
-        self.nbits = 0;
-        self.bits = 0;
-        if self.pos >= self.data.len() { return Err("deflate: out of input".into()); }
-        let b = self.data[self.pos];
-        self.pos += 1;
-        Ok(b)
-    }
-    fn bytes(&mut self, n: usize) -> Result<Vec<u8>, String> {
-        let mut out = Vec::with_capacity(n);
-        for _ in 0..n { out.push(self.byte()?); }
-        Ok(out)
-    }
-}
-
-struct DeflateHuffman {
-    counts: [u16; 16],
-    symbols: Vec<u16>,
-}
-
-impl DeflateHuffman {
-    fn new(lengths: &[u8]) -> Self {
-        let mut counts = [0u16; 16];
-        for &l in lengths { counts[l as usize] += 1; }
-        counts[0] = 0;
-        let mut offsets = [0u16; 16];
-        for i in 1..16 { offsets[i] = offsets[i - 1] + counts[i - 1]; }
-        let mut symbols = vec![0u16; lengths.iter().filter(|&&l| l > 0).count()];
-        for (sym, &l) in lengths.iter().enumerate() {
-            if l > 0 {
-                symbols[offsets[l as usize] as usize] = sym as u16;
-                offsets[l as usize] += 1;
-            }
-        }
-        Self { counts, symbols }
-    }
-    fn decode(&self, br: &mut DeflateBits) -> Result<u16, String> {
-        let mut code: i32 = 0;
-        let mut first: i32 = 0;
-        let mut index: i32 = 0;
-        for len in 1..16 {
-            code |= br.bit()? as i32;
-            let count = self.counts[len] as i32;
-            if code - count < first {
-                return Ok(self.symbols[(index + (code - first)) as usize]);
-            }
-            index += count;
-            first = (first + count) << 1;
-            code <<= 1;
-        }
-        Err("deflate: bad huffman code".into())
-    }
-}
-
-const LENGTH_BASE: [usize; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
-    163, 195, 227, 258,
-];
-const LENGTH_EXTRA: [usize; 29] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-];
-const DIST_BASE: [usize; 30] = [
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-];
-const DIST_EXTRA: [usize; 30] = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
-    13,
-];
-fn inflate(data: &[u8]) -> Result<Vec<u8>, String> {
-    let mut br = DeflateBits::new(data);
-    let mut out: Vec<u8> = Vec::new();
-    loop {
-        let bfinal = br.bit()?;
-        let btype = br.take(2)?;
-        match btype {
-            0 => {
-                let raw = br.bytes(4)?;
-                let len = u16::from_le_bytes([raw[0], raw[1]]) as usize;
-                out.extend_from_slice(&br.bytes(len)?);
-            }
-            1 | 2 => {
-                let (lit, dist) = if btype == 1 {
-                    let mut lit_lengths = [0u8; 288];
-                    for i in 0..144 { lit_lengths[i] = 8; }
-                    for i in 144..256 { lit_lengths[i] = 9; }
-                    for i in 256..280 { lit_lengths[i] = 7; }
-                    for i in 280..288 { lit_lengths[i] = 8; }
-                    (DeflateHuffman::new(&lit_lengths), DeflateHuffman::new(&[5u8; 30]))
-                } else {
-                    let hlit = br.take(5)? as usize + 257;
-                    let hdist = br.take(5)? as usize + 1;
-                    let hclen = br.take(4)? as usize + 4;
-                    const ORDER: [usize; 19] = [
-                        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-                    ];
-                    let mut code_lengths = [0u8; 19];
-                    for i in 0..hclen {
-                        code_lengths[ORDER[i]] = br.take(3)? as u8;
-                    }
-                    let code_huff = DeflateHuffman::new(&code_lengths);
-                    let mut lengths = vec![0u8; hlit + hdist];
-                    let mut i = 0;
-                    while i < lengths.len() {
-                        let sym = code_huff.decode(&mut br)?;
-                        match sym {
-                            0..=15 => { lengths[i] = sym as u8; i += 1; }
-                            16 => {
-                                if i == 0 { return Err("deflate: repeat with no previous".into()); }
-                                let prev = lengths[i - 1];
-                                let rep = 3 + br.take(2)? as usize;
-                                for _ in 0..rep { lengths[i] = prev; i += 1; }
-                            }
-                            17 => { i += 3 + br.take(3)? as usize; }
-                            18 => { i += 11 + br.take(7)? as usize; }
-                            _ => return Err("deflate: bad length symbol".into()),
-                        }
-                    }
-                    (DeflateHuffman::new(&lengths[..hlit]), DeflateHuffman::new(&lengths[hlit..hlit + hdist]))
-                };
-                loop {
-                    let sym = lit.decode(&mut br)?;
-                    match sym {
-                        0..=255 => out.push(sym as u8),
-                        256 => break,
-                        257..=285 => {
-                            let li = (sym - 257) as usize;
-                            let len = LENGTH_BASE[li] + br.take(LENGTH_EXTRA[li])? as usize;
-                            let dsym = dist.decode(&mut br)? as usize;
-                            if dsym >= 30 { return Err("deflate: bad distance symbol".into()); }
-                            let d = DIST_BASE[dsym] + br.take(DIST_EXTRA[dsym])? as usize;
-                            if d > out.len() { return Err("deflate: distance too far".into()); }
-                            let start = out.len() - d;
-                            for k in 0..len {
-                                let b = out[start + k];
-                                out.push(b);
-                            }
-                        }
-                        _ => return Err("deflate: bad literal symbol".into()),
-                    }
-                }
-            }
-            _ => return Err("deflate: reserved block type".into()),
-        }
-        if bfinal == 1 { break; }
-    }
-    Ok(out)
-}
-
-fn deflate_stored(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    if data.is_empty() {
-        out.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
-        return out;
-    }
-    let mut chunks = data.chunks(65535).peekable();
-    while let Some(chunk) = chunks.next() {
-        let last = chunks.peek().is_none();
-        out.push(if last { 1 } else { 0 });
-        let len = chunk.len() as u16;
-        out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(&(!len).to_le_bytes());
-        out.extend_from_slice(chunk);
-    }
-    out
-}
-
-pub fn gzip_compress(data: &[u8]) -> Vec<u8> {
-    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
-    out.extend_from_slice(&deflate_stored(data));
-    out.extend_from_slice(&crc32_ieee(data).to_le_bytes());
-    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    out
-}
-
-pub fn gzip_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
-    if data.len() < 18 || data[0] != 0x1f || data[1] != 0x8b || data[2] != 8 {
-        return Err("gzip: bad header".into());
-    }
-    let flg = data[3];
-    let mut pos = 10;
-    if flg & 0x04 != 0 {
-        if pos + 2 > data.len() { return Err("gzip: short".into()); }
-        let xlen = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
-        pos += 2 + xlen;
-    }
-    if flg & 0x08 != 0 {
-        while pos < data.len() && data[pos] != 0 { pos += 1; }
-        pos += 1;
-    }
-    if flg & 0x10 != 0 {
-        while pos < data.len() && data[pos] != 0 { pos += 1; }
-        pos += 1;
-    }
-    if flg & 0x02 != 0 { pos += 2; }
-    if pos > data.len() { return Err("gzip: short".into()); }
-    inflate(&data[pos..])
-}
+// Preserve the existing public HTTP/2 helpers. Kafka uses the same implementation.
+pub use crate::compression::{gzip_compress, gzip_decompress};
 
 // ---------------------------------------------------------------------------
 // Proxy mapping (mirrors oracle/bridge.mjs semantics)
@@ -1191,6 +1257,8 @@ pub mod proxy {
 
     // Dropping the forwarding future must also finish its span.
     struct ProxySpan {
+        conn: Arc<Conn>,
+        endpoint: Weak<Endpoint>,
         path: String,
         ctx: crate::status::TraceContext,
         status: &'static str,
@@ -1198,19 +1266,24 @@ pub mod proxy {
 
     impl Drop for ProxySpan {
         fn drop(&mut self) {
+            crate::status::trace_proxy_link(&self.ctx, || {
+                let wire = self.conn.wire_stats();
+                let dc = self.endpoint.upgrade().map(|ep| ep.link_stats()).unwrap_or_default();
+                ProxyLinkStats { link: dc.merge(self.conn.link_stats(wire.totals)), wire }
+            });
             crate::status::trace_end("proxy", &self.path, Some(&self.ctx), self.status);
         }
     }
 
-    fn proxy_span(path: &str, metadata: &mut Metadata, parent: Option<&crate::status::TraceContext>)
-        -> Result<Option<ProxySpan>, Status>
+    fn proxy_span(path: &str, metadata: &mut Metadata, parent: Option<&crate::status::TraceContext>,
+        conn: &Arc<Conn>, endpoint: Weak<Endpoint>) -> Result<Option<ProxySpan>, Status>
     {
         use crate::status::*;
         if check_anonymous_metadata(path, metadata)? { return Ok(None); }
         let parent = parent.map(trace_parent_of).or_else(|| parse_traceparent(metadata.get("traceparent")));
         Ok(trace_start("proxy", path, parent).map(|ctx| {
             metadata.insert("traceparent".into(), format_traceparent(&ctx.trace_id, &ctx.span_id, ctx.sampled));
-            ProxySpan { path: path.to_string(), ctx, status: "CANCELLED" }
+            ProxySpan { path: path.to_string(), ctx, status: "CANCELLED", conn: conn.clone(), endpoint }
         }))
     }
 
@@ -1218,21 +1291,108 @@ pub mod proxy {
         headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
     }
 
-    fn respond_headers(stream: &H2Stream, state: &Arc<Mutex<(bool, bool)>>, server_metadata: &Metadata) {
-        let mut state = state.lock().unwrap();
-        if state.0 { return; }
-        state.0 = true;
-        state.1 = server_metadata.get("grpc-encoding").map(|v| v == "gzip").unwrap_or(false);
+    use crate::dcs1::{Dcs1Schema, GRPC_CONTENT_TYPE, SCHEMA_HEADER};
+
+    // HTTP/2 DATA stays length-prefixed and optionally gzip-compressed.
+    // Convert just the message inside each envelope, never headers/status.
+    #[derive(Clone, Default)]
+    struct PayloadCodec(Option<(Dcs1Schema, String)>);
+
+    impl PayloadCodec {
+        fn new(schema: Option<Dcs1Schema>, path: &str) -> Result<Self, Status> {
+            if let Some(s) = &schema { s.schema_id(path)?; }
+            Ok(Self(schema.map(|s| (s, path.into()))))
+        }
+
+        fn header<'a>(headers: &'a H2Headers, key: &str) -> Result<Option<&'a str>, Status> {
+            let mut values = headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(key));
+            let value = values.next().map(|(_, v)| v.as_str());
+            if values.next().is_some() {
+                return Err(Status::invalid_argument(format!("duplicate {key}")));
+            }
+            Ok(value)
+        }
+
+        fn incoming(schema: Option<Dcs1Schema>, path: &str, headers: &H2Headers) -> Result<Self, Status> {
+            if Self::header(headers, "dc-codec")?.is_some() {
+                return Err(Status::invalid_argument("unexpected DataChannel codec header on HTTP/2"));
+            }
+            let content = Self::header(headers, "content-type")?.unwrap_or("application/grpc")
+                .split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+            let id = Self::header(headers, SCHEMA_HEADER)?;
+            match content.as_str() {
+                "application/grpc" | "application/grpc+proto" if id.is_none() => Ok(Self::default()),
+                GRPC_CONTENT_TYPE => {
+                    let s = schema.ok_or_else(|| Status::unimplemented("DCS1 disabled on HTTP/2"))?;
+                    s.check(path, id.unwrap_or_default())?;
+                    Self::new(Some(s), path)
+                }
+                _ => Err(Status::unimplemented("unsupported gRPC codec or schema header")),
+            }
+        }
+
+        fn check_reply(&self, headers: &H2Headers) -> Result<(), Status> {
+            let (schema, path) = match &self.0 {
+                Some((s, p)) => (Some(s.clone()), p.as_str()),
+                None => (None, ""),
+            };
+            let reply = Self::incoming(schema, path, headers)?;
+            if reply.0.is_some() != self.0.is_some() {
+                return Err(Status::new(Code::FailedPrecondition, "gRPC reply codec mismatch"));
+            }
+            Ok(())
+        }
+
+        fn headers(&self, headers: &mut H2Headers) {
+            if let Some((schema, path)) = &self.0 {
+                headers.push(("content-type".into(), GRPC_CONTENT_TYPE.into()));
+                // PayloadCodec::new validates the immutable method before dispatch.
+                headers.push((SCHEMA_HEADER.into(), schema.schema_id(path).unwrap().into()));
+            } else {
+                headers.push(("content-type".into(), "application/grpc".into()));
+            }
+        }
+
+        fn decode(&self, request: bool, data: Bytes) -> Result<Bytes, Status> {
+            match &self.0 {
+                Some((schema, path)) => schema.to_protobuf(path, request, &data).map(Bytes::from),
+                None => Ok(data),
+            }
+        }
+
+        fn encode(&self, request: bool, data: &[u8], compress: bool) -> Result<Bytes, Status> {
+            let encoded;
+            let payload = if let Some((schema, path)) = &self.0 {
+                encoded = schema.to_struct(path, request, data)?;
+                encoded.as_slice()
+            } else {
+                data
+            };
+            Ok(if compress { lpm_compressed(payload) } else { lpm(payload) })
+        }
+    }
+
+    #[derive(Default)]
+    struct Reply {
+        sent: bool,
+        compress: bool,
+        codec: PayloadCodec,
+    }
+
+    fn respond_headers(stream: &H2Stream, state: &mut Reply, server_metadata: &Metadata) {
+        if state.sent { return; }
+        state.sent = true;
+        state.compress = server_metadata.get("grpc-encoding").is_some_and(|v| v == "gzip");
         let mut headers = vec![
             (":status".to_string(), "200".to_string()),
-            ("content-type".to_string(), "application/grpc".to_string()),
             ("grpc-accept-encoding".to_string(), "gzip,identity".to_string()),
         ];
+        state.codec.headers(&mut headers);
         headers.extend(metadata_to_h2(server_metadata));
         let _ = stream.send_headers(headers, false);
     }
 
-    fn finish(stream: &H2Stream, state: &Arc<Mutex<(bool, bool)>>, endpoint: &Endpoint, id: u32, status: Status) {
+    fn finish(stream: &H2Stream, state: &mut Reply, status: Status) {
         respond_headers(stream, state, &Metadata::new());
         let mut trailers = vec![("grpc-status".to_string(), (status.code as u32).to_string())];
         if !status.message.is_empty() {
@@ -1240,10 +1400,19 @@ pub mod proxy {
         }
         trailers.extend(metadata_to_h2(&status.trailers));
         let _ = stream.send_trailers(trailers);
-        endpoint.close_stream(id);
     }
 
-    async fn http2_to_dc_stream(stream: H2Stream, endpoint: Arc<Endpoint>) {
+    // HTTP/2 resets can arrive either before or after END_STREAM.
+    async fn request_event(input: &H2Stream) -> Result<(Bytes, bool), Status> {
+        match input.next_event().await {
+            Some(H2Event::Rst(code)) => Err(Status::new(reset_code(code), "http2 stream reset")),
+            Some(H2Event::Closed) | None => Err(Status::unavailable("http2 stream closed")),
+            Some(H2Event::Data { data, end_stream }) => Ok((data, end_stream)),
+            Some(H2Event::Headers { end_stream, .. }) => Ok((Bytes::new(), end_stream)),
+        }
+    }
+
+    async fn http2_to_dc_stream(stream: H2Stream, endpoint: Arc<Endpoint>, schema: Option<Dcs1Schema>) {
         let first = match stream.next_event().await {
             Some(H2Event::Headers { headers, end_stream }) => (headers, end_stream),
             _ => return,
@@ -1253,100 +1422,98 @@ pub mod proxy {
         let encoding = header_value(&headers, "grpc-encoding").unwrap_or_else(|| "identity".into());
         let mut parser = LpmParser::new(encoding);
         let mut request_metadata = metadata_from_h2(&headers);
-        let (dc_id, mut dc_rx) = endpoint.open_stream();
-        let state = Arc::new(Mutex::new((false, false)));
+        let mut state = Reply::default();
+        let codec = match PayloadCodec::incoming(schema, &path, &headers) {
+            Ok(codec) => codec,
+            Err(status) => return finish(&stream, &mut state, status),
+        };
+        state.codec = codec.clone();
+        let (dc_id, mut dc_rx) = match endpoint.try_open_stream() {
+            Ok(stream) => stream,
+            Err(status) => return finish(&stream, &mut state, status),
+        };
+        let _guard = crate::channel::CancelOnDrop { ep: endpoint.clone(), id: dc_id };
 
-        let mut span = match proxy_span(&path, &mut request_metadata, None) {
+        let mut span = match proxy_span(&path, &mut request_metadata, None, &stream.conn, Arc::downgrade(&endpoint)) {
             Ok(span) => span,
             Err(status) => {
-                finish(&stream, &state, &endpoint, dc_id, status);
+                finish(&stream, &mut state, status);
                 return;
             }
         };
 
-        // HTTP/2 -> DataChannel.
+        // Race the HTTP/2 input against stream termination. A server
+        // may reply before its caller has sent the complete request.
         let ep = endpoint.clone();
-        let input_stream = stream.clone();
-        crate::spawn_task(async move {
-            if headers_end {
-                let mut metadata = request_metadata.clone();
-                let frame = Frame::headers(dc_id, &DcHeaders { path: Some(path.clone()), metadata: std::mem::take(&mut metadata) });
-                if let Ok(frame) = frame { let _ = ep.send_frame(frame).await; }
-                let _ = ep.send_frame(Frame::half_close(dc_id)).await;
-                return;
-            }
-            let mut sent_headers = false;
-            let mut queued: Vec<Bytes> = Vec::new();
-            while let Some(event) = input_stream.next_event().await {
-                match event {
-                    H2Event::Data { data, end_stream } => {
-                        let payloads = match parser.push(&data) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                let _ = ep.send_frame(Frame::trailers(dc_id, &e).unwrap()).await;
-                                return;
+        let input = stream.clone();
+        if let Some(stopped) = ep.watch_pump(dc_id) {
+            crate::spawn_task(async move {
+                let pump = Box::pin(async {
+                    let mut sent_headers = false;
+                    if !headers_end {
+                        loop {
+                            let (data, end_stream) = request_event(&input).await?;
+                            for payload in parser.push(&data)? {
+                                let payload = codec.decode(true, payload)?;
+                                if !sent_headers {
+                                    if parser.saw_compressed {
+                                        request_metadata.entry("grpc-encoding".into()).or_insert_with(|| "gzip".into());
+                                    }
+                                    let headers = DcHeaders { path: Some(path.clone()), metadata: std::mem::take(&mut request_metadata) };
+                                    ep.send_request(Frame::headers(dc_id, &headers)?).await?;
+                                    sent_headers = true;
+                                }
+                                ep.send_request(Frame::data(dc_id, payload)).await?;
                             }
-                        };
-                        for payload in payloads {
-                            if !sent_headers {
-                                sent_headers = true;
-                                let mut metadata = request_metadata.clone();
-                                if parser.saw_compressed && !metadata.contains_key("grpc-encoding") {
-                                    metadata.insert("grpc-encoding".into(), "gzip".into());
-                                }
-                                if let Ok(frame) = Frame::headers(dc_id, &DcHeaders { path: Some(path.clone()), metadata }) {
-                                    let _ = ep.send_frame(frame).await;
-                                }
-                                for p in queued.drain(..) {
-                                    let _ = ep.send_frame(Frame::data(dc_id, p)).await;
-                                }
-                            }
-                            let _ = ep.send_frame(Frame::data(dc_id, payload)).await;
+                            if end_stream { break; }
                         }
-                        if end_stream { break; }
+                        parser.finish()?;
                     }
-                    H2Event::Rst(_) | H2Event::Closed => {
-                        if let Ok(frame) = Frame::rst(dc_id, &Status::cancelled("http2 stream closed")) {
-                            let _ = ep.send_frame(frame).await;
-                        }
-                        ep.close_stream(dc_id);
-                        return;
+                    if !sent_headers {
+                        let headers = DcHeaders { path: Some(path), metadata: request_metadata };
+                        ep.send_request(Frame::headers(dc_id, &headers)?).await?;
                     }
-                    H2Event::Headers { end_stream, .. } => {
-                        if end_stream { break; }
-                    }
+                    ep.send_request(Frame::half_close(dc_id)).await?;
+                    // END_STREAM closes only the upload. Keep watching for
+                    // a reset or EOF until the DC call releases stopped.
+                    request_event(&input).await?;
+                    Err::<(), _>(Status::internal("http2 data after end of request"))
+                });
+                if let futures_util::future::Either::Left((Err(status), _)) =
+                    futures_util::future::select(pump, stopped).await
+                {
+                    crate::channel::reset_call(&ep, dc_id, status).await;
                 }
-            }
-            if !sent_headers {
-                if let Ok(frame) = Frame::headers(dc_id, &DcHeaders { path: Some(path.clone()), metadata: request_metadata.clone() }) {
-                    let _ = ep.send_frame(frame).await;
-                }
-            }
-            let _ = ep.send_frame(Frame::half_close(dc_id)).await;
-        });
+            });
+        }
 
         // DataChannel -> HTTP/2.
         while let Some(event) = dc_rx.next().await {
             match event {
                 StreamEvent::Headers(headers) => {
-                    respond_headers(&stream, &state, &headers.metadata);
+                    respond_headers(&stream, &mut state, &headers.metadata);
                 }
                 StreamEvent::Data(payload) => {
-                    respond_headers(&stream, &state, &Metadata::new());
-                    let compress = state.lock().unwrap().1;
-                    let data = if compress { lpm_compressed(&payload) } else { lpm(&payload) };
+                    respond_headers(&stream, &mut state, &Metadata::new());
+                    let data = match state.codec.encode(false, &payload, state.compress) {
+                        Ok(data) => data,
+                        Err(e) => {
+                            if let Some(span) = &mut span { span.status = e.code.name(); }
+                            return finish(&stream, &mut state, e);
+                        }
+                    };
                     if stream.send_data(data, false).await.is_err() { break; }
                 }
                 StreamEvent::Trailers(status) | StreamEvent::Rst(status) => {
                     if let Some(span) = &mut span { span.status = status.code.name(); }
-                    finish(&stream, &state, &endpoint, dc_id, status);
+                    finish(&stream, &mut state, status);
                     return;
                 }
                 StreamEvent::HalfClose => {}
             }
         }
         if let Some(span) = &mut span { span.status = "UNAVAILABLE"; }
-        finish(&stream, &state, &endpoint, dc_id, Status::unavailable("data channel closed"));
+        finish(&stream, &mut state, Status::unavailable("data channel closed"));
     }
 
     /// Serve one HTTP/2 connection (plaintext or TLS stream)
@@ -1356,10 +1523,23 @@ pub mod proxy {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        let mut server = accept_h2(socket).await?;
+        serve_h2_observed(socket, endpoint, None, None).await
+    }
+
+    /// Enable DCS1 alongside protobuf on a single h2c or TLS stream.
+    pub async fn serve_h2_connection_with_codec<S: TcpIo>(
+        socket: S, endpoint: Arc<Endpoint>, schema: Dcs1Schema,
+    ) -> Result<(), Status> {
+        serve_h2_observed(socket, endpoint, None, Some(schema)).await
+    }
+
+    pub(crate) async fn serve_h2_observed<S: TcpIo>(
+        socket: S, endpoint: Arc<Endpoint>, tcp: Option<TcpObserver>, schema: Option<Dcs1Schema>,
+    ) -> Result<(), Status> {
+        let mut server = accept_observed(socket, tcp).await?;
         while let Some(stream) = server.incoming.next().await {
             let ep = endpoint.clone();
-            crate::spawn_task(http2_to_dc_stream(stream, ep));
+            crate::spawn_task(http2_to_dc_stream(stream, ep, schema.clone()));
         }
         Ok(())
     }
@@ -1368,26 +1548,55 @@ pub mod proxy {
     /// `endpoint` is the client endpoint over the DataChannel
     /// transport (its reader loop must already be running).
     pub async fn serve_http2_to_dc(listener: TcpListener, endpoint: Arc<Endpoint>) -> Result<(), Status> {
+        serve_http2_on(&listener, endpoint).await
+    }
+
+    /// Accept h2c connections on a selected TCP stack.
+    pub async fn serve_http2_on(listener: &impl TcpAcceptor, endpoint: Arc<Endpoint>) -> Result<(), Status> {
+        serve_http2_on_with_codec(listener, endpoint, None).await
+    }
+
+    /// Optional DCS1 on the HTTP/2 leg. Plain protobuf remains available.
+    pub async fn serve_http2_on_with_codec(
+        listener: &impl TcpAcceptor, endpoint: Arc<Endpoint>, schema: Option<Dcs1Schema>,
+    ) -> Result<(), Status> {
         loop {
-            let (socket, _) = listener.accept().await.map_err(io_status)?;
+            let socket = listener.accept_tcp().await.map_err(io_status)?;
+            let tcp = listener.accept_observer();
             let ep = endpoint.clone();
+            let schema = schema.clone();
             crate::spawn_task(async move {
-                let _ = serve_h2_connection(socket, ep).await;
+                let _ = serve_h2_observed(socket, ep, tcp, schema).await;
             });
         }
     }
-    async fn dc_to_http2_call(client: Arc<H2ClientConn>, authority: String, call: ServerCall) -> Result<(), Status> {
+    // tokio detaches tasks on drop. Keep cancellation tied to the call.
+    struct HttpPump {
+        task: tokio::task::JoinHandle<()>,
+        reset: Option<H2Stream>,
+    }
+    impl Drop for HttpPump {
+        fn drop(&mut self) {
+            self.task.abort();
+            if let Some(stream) = self.reset.take() { stream.reset(error_h2::CANCEL); }
+        }
+    }
+
+    async fn dc_to_http2_call(
+        client: Arc<H2ClientConn>, authority: String, call: ServerCall, schema: Option<Dcs1Schema>,
+    ) -> Result<(), Status> {
         let ServerCall { ctx, requests, sink } = call;
+        let codec = PayloadCodec::new(schema, &ctx.path)?;
         let compress_requests = ctx.metadata.get("grpc-encoding").map(|v| v == "gzip").unwrap_or(false);
         let mut headers: H2Headers = vec![
             (":method".into(), "POST".into()),
             (":path".into(), ctx.path.clone()),
-            (":scheme".into(), "http".into()),
+            (":scheme".into(), client.scheme().as_str().into()),
             (":authority".into(), authority.clone()),
-            ("content-type".into(), "application/grpc".into()),
             ("grpc-accept-encoding".into(), "gzip,identity".into()),
             ("te".into(), "trailers".into()),
         ];
+        codec.headers(&mut headers);
         for (k, v) in metadata_to_h2(&ctx.metadata) {
             if k == "grpc-encoding" { continue; }
             headers.push((k, v));
@@ -1400,12 +1609,22 @@ pub mod proxy {
 
         // DataChannel requests -> HTTP/2.
         let stream2 = stream.clone();
+        let upload_codec = codec.clone();
+        let encode_error = Arc::new(Mutex::new(None));
+        let error = encode_error.clone();
         let pump = tokio::spawn(async move {
             let mut requests = requests;
             while let Some(item) = requests.next().await {
                 match item {
                     Ok(payload) => {
-                        let data = if compress_requests { lpm_compressed(&payload) } else { lpm(&payload) };
+                        let data = match upload_codec.encode(true, &payload, compress_requests) {
+                            Ok(data) => data,
+                            Err(e) => {
+                                *error.lock().unwrap() = Some(e);
+                                stream2.reset(error_h2::CANCEL);
+                                return;
+                            }
+                        };
                         if stream2.send_data(data, false).await.is_err() { return; }
                     }
                     Err(_) => {
@@ -1417,6 +1636,7 @@ pub mod proxy {
             let _ = stream2.send_data(Bytes::new(), true).await;
         });
 
+        let mut pump = HttpPump { task: pump, reset: Some(stream.clone()) };
         let mut parser = LpmParser::default();
         let mut grpc_status: Option<u32> = None;
         let mut grpc_message = String::new();
@@ -1443,6 +1663,7 @@ pub mod proxy {
             match event {
                 H2Event::Headers { headers, end_stream } => {
                     if !initial_seen {
+                        codec.check_reply(&headers)?;
                         initial_seen = true;
                         if let Some(enc) = header_value(&headers, "grpc-encoding") {
                             parser.encoding = enc;
@@ -1465,6 +1686,8 @@ pub mod proxy {
                     match parser.push(&data) {
                         Ok(payloads) => {
                             for payload in payloads {
+                                if !initial_seen { return Err(Status::internal("missing gRPC response headers")); }
+                                let payload = codec.decode(false, payload)?;
                                 if let Err(e) = sink.send(payload.to_vec()).await {
                                     failure = Some(e);
                                     break;
@@ -1477,7 +1700,7 @@ pub mod proxy {
                     if end_stream { break; }
                 }
                 H2Event::Rst(code) => {
-                    failure = Some(Status::from_code_u32(code, "http2 stream reset"));
+                    failure = Some(Status::new(reset_code(code), "http2 stream reset"));
                     break;
                 }
                 H2Event::Closed => {
@@ -1486,16 +1709,11 @@ pub mod proxy {
                 }
             }
         }
-        pump.abort();
-        if let Some(e) = failure {
-            // Tell the backend the call is gone (the dc client
-            // cancelled, or the sink failed): without an explicit
-            // RST the backend stream outlives the call, because
-            // dropping our stream handle does not close it.
-            stream.reset(error_h2::CANCEL);
-            return Err(e);
-        }
+        if let Some(e) = encode_error.lock().unwrap().take() { return Err(e); }
+        if let Some(e) = failure { return Err(e); }
+        parser.finish()?;
         let code = grpc_status.ok_or_else(|| Status::internal("official server sent no grpc-status"))?;
+        pump.reset = None;
         ctx.set_trailers(trailer_meta.clone());
         if code != 0 {
             let mut status = Status::from_code_u32(code, grpc_message);
@@ -1506,21 +1724,33 @@ pub mod proxy {
     }
 
     /// Direction 2 over a pre-built HTTP/2 backend connection
-    /// (plaintext or TLS; see H2ClientConn::from_stream).
+    /// (plaintext or TLS, see [H2ClientConn::from_stream_with_scheme]).
     pub async fn serve_dc_to_http2_conn(
         transport: Arc<dyn crate::transport::DcTransport>,
         client: Arc<H2ClientConn>,
         authority: &str,
     ) -> Result<(), Status> {
+        serve_dc_to_http2_conn_with_codec(transport, client, authority, None).await
+    }
+
+    /// Select DCS1 for a cooperating HTTP/2 backend or None for normal protobuf.
+    pub async fn serve_dc_to_http2_conn_with_codec(
+        transport: Arc<dyn crate::transport::DcTransport>,
+        client: Arc<H2ClientConn>, authority: &str, schema: Option<Dcs1Schema>,
+    ) -> Result<(), Status> {
         let endpoint = Endpoint::new(transport, crate::endpoint::StreamIdParity::Even);
+        let source = Arc::downgrade(&endpoint);
         let authority = authority.to_string();
         endpoint.set_fallback_handler(Arc::new(move |call| {
             let client = client.clone();
+            let source = source.clone();
             let authority = authority.clone();
+            let schema = schema.clone();
             Box::pin(async move {
                 let mut call = call;
-                let mut span = proxy_span(&call.ctx.path, &mut call.ctx.metadata, call.ctx.trace_context.as_ref())?;
-                let result = dc_to_http2_call(client, authority, call).await;
+                let mut span = proxy_span(&call.ctx.path, &mut call.ctx.metadata,
+                    call.ctx.trace_context.as_ref(), &client.conn, source)?;
+                let result = dc_to_http2_call(client, authority, call, schema).await;
                 if let Some(span) = &mut span {
                     span.status = result.as_ref().err().map_or("OK", |s| s.code.name());
                 }
@@ -1538,7 +1768,24 @@ pub mod proxy {
         transport: Arc<dyn crate::transport::DcTransport>,
         authority: &str,
     ) -> Result<(), Status> {
-        let client = Arc::new(H2ClientConn::connect(authority).await?);
+        serve_dc_to_http2_on(transport, &OsTcp, authority).await
+    }
+
+    pub async fn serve_dc_to_http2_on(
+        transport: Arc<dyn crate::transport::DcTransport>,
+        dialer: &impl TcpDialer,
+        authority: &str,
+    ) -> Result<(), Status> {
+        let client = Arc::new(H2ClientConn::connect_on(dialer, authority).await?);
         serve_dc_to_http2_conn(transport, client, authority).await
     }
+}
+#[cfg(test)]
+#[tokio::test]
+async fn native_http2_disables_nagle_on_both_ends() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (caller, server) = tokio::try_join!(OsTcp.dial_tcp(&address), listener.accept_tcp()).unwrap();
+    assert!(caller.nodelay().unwrap());
+    assert!(server.nodelay().unwrap());
 }

@@ -596,31 +596,50 @@ func runInteropCases(t *testing.T, client *testingpb.TestServiceClient, channel 
 		}
 	})
 
+	// Use the same call shapes as grpc-go interop.DoCancelAfterBegin and
+	// DoCancelAfterFirstResponse. A server-streaming call sends its entire
+	// request before returning and cannot exercise an open request side.
+	checkCancelled := func(t *testing.T, stream *grpcdc.ClientStream, response grpcdc.Unmarshaler) {
+		t.Helper()
+		stream.Cancel()
+		if err := stream.Recv(response); err == nil {
+			t.Fatal("received a message after cancellation")
+		} else if code, ok := statusCode(err); !ok || code != grpcdc.CodeCancelled {
+			t.Fatalf("err = %v, want CANCELLED", err)
+		}
+	}
+
 	t.Run("cancel_after_begin", func(t *testing.T) {
-		// interval_us keeps the server mid-stream so the cancel
-		// (not a completed trailers) deterministically ends it.
-		stream, err := channel.ServerStream(ctx, "/grpc.testing.TestService/StreamingOutputCall",
-			&testingpb.StreamingOutputCallRequest{
-				ResponseParameters: []*testingpb.ResponseParameters{
-					{Size: 31415, IntervalUs: 500000},
-					{Size: 31415, IntervalUs: 500000},
-				},
-			})
+		stream, err := channel.OpenStream(ctx, "/grpc.testing.TestService/StreamingInputCall", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		stream.Cancel()
-		var err2 error
-		for err2 == nil {
-			err2 = stream.Recv(&testingpb.StreamingOutputCallResponse{})
-		}
-		code, ok := statusCode(err2)
-		if !ok || code != grpcdc.CodeCancelled {
-			t.Fatalf("err = %v, want CANCELLED", err2)
-		}
+		checkCancelled(t, stream, &testingpb.StreamingInputCallResponse{})
 	})
 
 	t.Run("cancel_after_first_response", func(t *testing.T) {
+		stream, err := channel.OpenStream(ctx, "/grpc.testing.TestService/FullDuplexCall", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.Cancel()
+		if err := stream.Send(&testingpb.StreamingOutputCallRequest{
+			Payload:            &testingpb.Payload{Body: zeros(27182)},
+			ResponseParameters: []*testingpb.ResponseParameters{{Size: 31415}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		resp := &testingpb.StreamingOutputCallResponse{}
+		if err := stream.Recv(resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Payload.Body) != 31415 {
+			t.Fatalf("payload len = %d", len(resp.Payload.Body))
+		}
+		checkCancelled(t, stream, resp)
+	})
+
+	t.Run("cancel_after_server_stream_response", func(t *testing.T) {
 		// Server-streaming with intervals: after the first
 		// response the server is still mid-stream, so the
 		// cancel deterministically ends the call CANCELLED.
@@ -642,15 +661,7 @@ func runInteropCases(t *testing.T, client *testingpb.TestServiceClient, channel 
 		if len(resp.Payload.Body) != 31415 {
 			t.Fatalf("payload len = %d", len(resp.Payload.Body))
 		}
-		stream.Cancel()
-		var err2 error
-		for err2 == nil {
-			err2 = stream.Recv(&testingpb.StreamingOutputCallResponse{})
-		}
-		code, ok := statusCode(err2)
-		if !ok || code != grpcdc.CodeCancelled {
-			t.Fatalf("err = %v, want CANCELLED", err2)
-		}
+		checkCancelled(t, stream, resp)
 	})
 
 	t.Run("timeout_on_sleeping_server", func(t *testing.T) {

@@ -10,6 +10,7 @@
 // are wire-identical across languages -- parity is
 // asserted in tests, not assumed. Link -ldc_connect.
 
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -97,7 +98,7 @@ class ConnectMux {
 
   std::vector<std::uint32_t> OnClose() {
     std::lock_guard<std::mutex> lock(mu_);
-    std::vector<std::uint32_t> ids(1024);
+    std::vector<std::uint32_t> ids(4096);
     std::int64_t n = dc_connect_mux_on_close(handle_, ids.data(), ids.size());
     if (n < 0) throw ConnectMuxException("dc_connect on_close failed");
     ids.resize(static_cast<std::size_t>(n));
@@ -136,7 +137,7 @@ class ConnectMux {
       std::vector<std::uint8_t> buf(size);
       std::int64_t rc = call(buf.data(), buf.size());
       if (rc == -2) {
-        size = 16 * 1024 * 1024;
+        size = 16 * 1024 * 1024 + 9;
         continue;
       }
       if (rc < 0) {
@@ -189,7 +190,7 @@ class ConnectMuxServer {
             input->Put(std::move(evt));
           }
         } else if (ev.kind == "reset") {
-          if (auto input = InputFor(ev.stream)) {
+          if (auto input = TakeInput(ev.stream)) {
             Endpoint::StreamEvent evt;
             evt.kind = Endpoint::EventKind::kRst;
             evt.status = std::make_shared<StatusException>(ResetStatus(ev.payload));
@@ -199,11 +200,33 @@ class ConnectMuxServer {
         }
       }
     } catch (const EndOfStream&) {
-      // Transport closed: Serve() returns.
+      // Normal transport shutdown.
+    } catch (...) {
+      Drain();
+      throw;
     }
+    Drain();
   }
 
  private:
+  // Workers use this server and its mux until their last send returns.
+  void Drain() {
+    std::unique_lock<std::mutex> lock(inputs_mu_);
+    for (auto& entry : inputs_) entry.second->Close();
+    inputs_.clear();
+    drained_.wait(lock, [this] { return workers_ == 0; });
+  }
+
+  std::shared_ptr<Endpoint::StreamInput> TakeInput(
+      std::uint32_t stream, const std::shared_ptr<Endpoint::StreamInput>& expected = {}) {
+    std::lock_guard<std::mutex> lock(inputs_mu_);
+    auto it = inputs_.find(stream);
+    if (it == inputs_.end() || (expected && expected != it->second)) return nullptr;
+    auto input = std::move(it->second);
+    inputs_.erase(it);
+    return input;
+  }
+
   std::shared_ptr<Endpoint::StreamInput> InputFor(std::uint32_t stream) {
     std::lock_guard<std::mutex> lock(inputs_mu_);
     auto it = inputs_.find(stream);
@@ -224,13 +247,20 @@ class ConnectMuxServer {
       if (kv.first != ":path") headers.metadata[kv.first] = kv.second;
     }
     auto input = std::make_shared<Endpoint::StreamInput>();
-    {
-      std::lock_guard<std::mutex> lock(inputs_mu_);
-      inputs_[ev.stream] = input;
+    std::lock_guard<std::mutex> lock(inputs_mu_);
+    inputs_.emplace(ev.stream, input);
+    ++workers_;
+    try {
+      std::thread([this, stream = ev.stream, headers, input] {
+        RunCall(stream, headers, input);
+        std::lock_guard<std::mutex> done(inputs_mu_);
+        if (--workers_ == 0) drained_.notify_all();
+      }).detach();
+    } catch (...) {
+      inputs_.erase(ev.stream);
+      --workers_;
+      throw;
     }
-    std::thread([this, stream = ev.stream, headers, input] {
-      RunCall(stream, headers, input);
-    }).detach();
   }
 
   void RunCall(std::uint32_t stream, const Codec::Headers& headers,
@@ -241,6 +271,7 @@ class ConnectMuxServer {
         ctx, headers, input, [this, stream](const Bytes& payload) {
           transport_->Send(mux_.Data(stream, payload));
         });
+    if (!TakeInput(stream, input)) return;  // Reset or disconnected.
     std::string end_json = "{}";
     if (status.code() != 0) {
       end_json = "{\"error\":{\"code\":\"" +
@@ -273,6 +304,8 @@ class ConnectMuxServer {
   ConnectMux mux_;
   std::map<std::uint32_t, std::shared_ptr<Endpoint::StreamInput>> inputs_;
   std::mutex inputs_mu_;
+  std::condition_variable drained_;
+  std::size_t workers_ = 0;
 };
 
 }  // namespace grpcdc

@@ -2,6 +2,7 @@
 <meta charset="utf-8">
 <title>grpc-dc browser direct-over-TURN test</title>
 <script type="module">
+import { gather, selectedPair, testRelay, waitOpen } from "./rtc-fixtures.generated.mjs";
 // Browser side: a WebRTC-Direct-shaped dialer behind a symmetric
 // NAT. iceTransportPolicy "relay" forbids host/srflx candidates
 // outright, so the browser can only be reached via its TURN
@@ -10,11 +11,8 @@
 // stack peer, which also allocates from the same TURN server
 // and advertises an unreachable host address, so the nominated
 // pair is relay<->relay.
-const turn = new URLSearchParams(location.search).get("turn");
-const pc = new RTCPeerConnection({
-  iceServers: [{ urls: `turn:${turn}`, username: "dcuser", credential: "dcpass" }],
-  iceTransportPolicy: "relay",
-});
+const pc = new RTCPeerConnection(testRelay());
+window.__selectedPair = () => selectedPair(pc);
 window.__pc = pc;
 const channel = pc.createDataChannel("grpc");
 window.__channel = channel;
@@ -23,38 +21,19 @@ window.__replies = [];
 channel.addEventListener("message", (e) => {
   window.__replies.push(new TextDecoder().decode(e.data));
 });
-window.__send = (text) => channel.send(new TextEncoder().encode(text));
+window.__send = async (text) => {
+  // The peer may receive OPEN before this browser processes its ACK.
+  await waitOpen(channel);
+  channel.send(new TextEncoder().encode(text));
+};
 
 window.__start = async () => {
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
-  await new Promise((resolve) => {
-    if (pc.iceGatheringState === "complete") resolve();
-    else pc.addEventListener("icegatheringstatechange", () => {
-      if (pc.iceGatheringState === "complete") resolve();
-    });
-  });
-  window.__offer = pc.localDescription.sdp;
+  window.__offer = await gather(pc);
 };
 
 window.__acceptAnswer = async (sdp) => {
   await pc.setRemoteDescription({ type: "answer", sdp });
-};
-
-// The nominated candidate pair, for the relay assertion.
-window.__selectedPair = async () => {
-  const stats = await pc.getStats();
-  let pair = null;
-  const byId = new Map();
-  for (const report of stats.values()) byId.set(report.id, report);
-  for (const report of stats.values()) {
-    if (report.type === "candidate-pair" && report.nominated && report.state === "succeeded") {
-      pair = {
-        local: byId.get(report.localCandidateId)?.candidateType,
-        remote: byId.get(report.remoteCandidateId)?.candidateType,
-      };
-    }
-  }
-  return pair;
 };
 </script>

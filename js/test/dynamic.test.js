@@ -210,3 +210,37 @@ test("dynamic oracle: official Java client -> dynamic JS server", { timeout: 180
   assert.equal(code, 0, `oracle client failed:\n${stdout}\n${stderr}`);
   assert.match(stdout, /ORACLE CLIENT: ALL OK/);
 });
+
+test("dynamic and facade calls preserve deadlines, cancellation and response hooks", async (t) => {
+  const model = loadModel(t);
+  if (!model) return;
+  const { createGrpcDcBridge } = await import("../index.js");
+  const [a, b] = memoryDataChannelPair();
+  const channel = new Channel(a);
+  t.after(() => { a.close(); b.close(); });
+  const dynamic = new DynamicClient(channel, model);
+  const bridge = createGrpcDcBridge(channel);
+  const options = {
+    metadata: {tag: "1"}, timeout: 100, signal: new AbortController().signal,
+    onHeaders() {}, onTrailers() {},
+  };
+  for (const [name, method] of Object.entries({
+    unary: "Unary", serverStream: "ServerStream", clientStream: "ClientStream", bidi: "Bidi",
+  })) {
+    const manyIn = name === "clientStream" || name === "bidi";
+    const manyOut = name === "serverStream" || name === "bidi";
+    const path = "/" + SERVICE + "/" + method;
+    let calls = 0;
+    channel[name] = async (received, input, encode, decode, opts) => {
+      calls++;
+      assert.equal(received, path);
+      for (const key of Object.keys(options)) assert.equal(opts[key], options[key], name + "/" + key);
+      return [];
+    };
+    await dynamic[name](SERVICE, method, manyIn ? [] : req(model, "hello"), options);
+    const args = [path, manyIn ? [] : new Uint8Array()];
+    if (manyOut) args.push(() => {});
+    await bridge[name](...args, options);
+    assert.equal(calls, 2);
+  }
+});

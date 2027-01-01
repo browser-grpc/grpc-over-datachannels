@@ -4,11 +4,12 @@
 // type:u8 | stream_id:u32be | payload_len:u32be | payload
 
 import { FrameType, StatusCode, StatusName } from "../wire_gen.js";
+import { MESSAGE_BYTES, readU32BE, writeU32BE } from "./flow.js";
 
 export { FrameType, StatusCode, StatusName };
 
 export const HEADER_LEN = 9;
-export const MAX_DATA_PAYLOAD = 16 * 1024 * 1024;
+export const MAX_DATA_PAYLOAD = MESSAGE_BYTES;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -41,17 +42,32 @@ export class StatusError extends Error {
 }
 
 export function encodeFrame(type, streamId, payload = new Uint8Array(0)) {
-  if (!(type in FrameTypeByValue)) {
-    throw StatusError.invalidArgument(`unknown frame type ${type}`);
+  // Never truncate a JS number into a different wire kind at the Wasm boundary.
+  const kind = Number(type);
+  let header, result;
+  if (!Number.isInteger(kind) || kind < 0 || kind > 255) {
+    result = -4;
+  } else if (payload.length > 0xffffffff) {
+    result = kind === FrameType.DATA ? -3 : -5;
+  } else if (control) {
+    header = new Uint8Array(HEADER_LEN);
+    result = control.frameWrite(kind, streamId >>> 0, payload.length, header);
+  } else {
+    result = !(kind in FrameTypeByValue) ? -4
+      : kind === FrameType.DATA && payload.length > MAX_DATA_PAYLOAD ? -3 : HEADER_LEN;
   }
-  if (type === FrameType.DATA && payload.length > MAX_DATA_PAYLOAD) {
+  if (result === -4) throw StatusError.invalidArgument("unknown frame type " + type);
+  if (result === -3) {
     throw new StatusError(StatusCode.RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB");
   }
+  if (result !== HEADER_LEN) throw StatusError.invalidArgument("payload length exceeds wire range");
   const out = new Uint8Array(HEADER_LEN + payload.length);
-  const view = new DataView(out.buffer);
-  view.setUint8(0, type);
-  view.setUint32(1, streamId, false);
-  view.setUint32(5, payload.length, false);
+  if (header) out.set(header);
+  else {
+    out[0] = kind;
+    writeU32BE(out, 1, streamId);
+    writeU32BE(out, 5, payload.length);
+  }
   out.set(payload, HEADER_LEN);
   return out;
 }
@@ -65,18 +81,27 @@ export function decodeFrame(data) {
   if (bytes.length < HEADER_LEN) {
     throw StatusError.invalidArgument(`frame shorter than 9-byte header: ${bytes.length} bytes`);
   }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const type = view.getUint8(0);
-  const streamId = view.getUint32(1, false);
-  const len = view.getUint32(5, false);
-  if (len !== bytes.length - HEADER_LEN) {
-    throw StatusError.invalidArgument(
-      `payload length ${len} does not match message size ${bytes.length}`,
-    );
+  const len = bytes.length - HEADER_LEN;
+  let tag;
+  if (control) {
+    tag = control.frameRead(bytes.subarray(0, HEADER_LEN), bytes.length);
+  } else if (readU32BE(bytes, 5) !== len) {
+    tag = -2;
+  } else if (bytes[0] === FrameType.DATA && len > MAX_DATA_PAYLOAD) {
+    tag = -3;
+  } else {
+    tag = bytes[0] * 0x100000000 + readU32BE(bytes, 1);
   }
-  if (type === FrameType.DATA && len > MAX_DATA_PAYLOAD) {
+  if (tag === -3) {
     throw new StatusError(StatusCode.RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB");
   }
+  if (tag < 0) {
+    throw StatusError.invalidArgument(
+      "payload length " + readU32BE(bytes, 5) + " does not match message size " + bytes.length,
+    );
+  }
+  const type = Math.floor(tag / 0x100000000);
+  const streamId = tag >>> 0;
   return { type, streamId, payload: bytes.slice(HEADER_LEN) };
 }
 
@@ -88,6 +113,10 @@ export function asUint8Array(data) {
 }
 
 export function headersFrame(streamId, path, metadata = {}) {
+  if (control) {
+    const body = control.json.write(FrameType.HEADERS, path != null ? 1 : 0, path ?? "", metadata);
+    return encodeFrame(FrameType.HEADERS, streamId, body);
+  }
   const body = path === null ? { metadata } : { path, metadata };
   return encodeFrame(FrameType.HEADERS, streamId, textEncoder.encode(JSON.stringify(body)));
 }
@@ -98,7 +127,26 @@ export function headersFrame(streamId, path, metadata = {}) {
 // deadline never shrinks in propagation.
 const TIMEOUT_UNITS_MS = { H: 3600000, M: 60000, S: 1000, m: 1, u: 0.001, n: 0.000001 };
 
+// Use the same scoped installation contract as the optional DCS1 codec.
+let control;
+export function installControlCodec(core, json) {
+  if (control) throw new Error("control codec is already installed");
+  if (typeof json?.read !== "function" || typeof json?.write !== "function") {
+    throw new TypeError("missing control JSON codec");
+  }
+  for (const name of ["rpcTimeoutRead", "rpcTimeoutWrite", "rpcTraceparent", "rpcFrameRead", "rpcFrameWrite"]) {
+    if (typeof core?.[name] !== "function") throw new TypeError("missing control function " + name);
+  }
+  const installed = {
+    read:core.rpcTimeoutRead, write:core.rpcTimeoutWrite, trace:core.rpcTraceparent,
+    frameRead:core.rpcFrameRead, frameWrite:core.rpcFrameWrite, json,
+  };
+  control = installed;
+  return () => { if (control === installed) control = undefined; };
+}
+
 export function encodeTimeout(timeoutMs) {
+  if (control) return control.write(timeoutMs);
   for (const unit of ["m", "S", "M", "H"]) {
     const value = Math.ceil(Math.max(0, timeoutMs) / TIMEOUT_UNITS_MS[unit]);
     if (value <= 99999999) return `${value}${unit}`;
@@ -107,10 +155,11 @@ export function encodeTimeout(timeoutMs) {
 }
 
 export function parseTimeout(text) {
-  if (typeof text !== "string" || text.length < 2) return null;
+  if (typeof text !== "string" || text.length < 2 || text.length > 9) return null;
+  if (control) return control.read(text) ?? null;
   const unit = TIMEOUT_UNITS_MS[text[text.length - 1]];
   const digits = text.slice(0, -1);
-  if (unit === undefined || digits.length > 8 || !/^\d+$/.test(digits)) return null;
+  if (unit === undefined || !/^\d+$/.test(digits)) return null;
   return Number(digits) * unit;
 }
 
@@ -121,12 +170,17 @@ export function parseTimeout(text) {
 export function statusFrame(frameType, streamId, status, trailers = undefined) {
   const md = trailers ?? status.trailers;
   const body = { code: status.code, message: status.statusMessage ?? status.message ?? "" };
+  if (control) {
+    return encodeFrame(frameType, streamId,
+      control.json.write(FrameType.TRAILERS, body.code, body.message, md));
+  }
   if (md && Object.keys(md).length > 0) body.metadata = md;
   return encodeFrame(frameType, streamId, textEncoder.encode(JSON.stringify(body)));
 }
 
 export function parseHeaders(payload) {
   try {
+    if (control) return control.json.read(FrameType.HEADERS, payload);
     const parsed = JSON.parse(textDecoder.decode(payload));
     return { path: parsed.path ?? null, metadata: parsed.metadata ?? {} };
   } catch {
@@ -134,10 +188,15 @@ export function parseHeaders(payload) {
   }
 }
 
-export function parseStatus(payload) {
+export function parseStatus(payload, compactOK = false) {
   try {
-    const parsed = JSON.parse(textDecoder.decode(payload));
-    const status = new StatusError(parsed.code ?? 2, parsed.message ?? "");
+    const parsed = control ? control.json.read(FrameType.TRAILERS, payload)
+                           : JSON.parse(textDecoder.decode(payload));
+    // Channel returns the decoded response, not the successful status.
+    // Raw endpoint users and all failures still get a real StatusError.
+    const status = compactOK === true && parsed.code === StatusCode.OK
+      ? {code:StatusCode.OK}
+      : new StatusError(parsed.code ?? StatusCode.UNKNOWN, parsed.message ?? "");
     status.trailers = parsed.metadata ?? {};
     return status;
   } catch {
@@ -228,6 +287,10 @@ export function formatTraceparent(traceId, spanId, sampled = true) {
 
 export function parseTraceparent(value) {
   if (typeof value !== "string") return null;
+  if (control) {
+    const sampled = control.trace(value);
+    return sampled < 0 ? null : {traceId:value.slice(3,35), spanId:value.slice(36,52), sampled:sampled === 1};
+  }
   const parts = value.split("-", 5);
   const [version, traceId, spanId, flags] = parts;
   if (parts.length < 4 || (version === "00" && parts.length !== 4)) return null;
@@ -257,6 +320,11 @@ export function traceStart(kind, method, parent) {
     // observers must never break the call
   }
   return ctx;
+}
+
+// Preserve the original observer spelling for expired calls on every backend.
+export function traceStatusName(code) {
+  return code === StatusCode.DEADLINE_EXCEEDED ? "DEADLINE_EXCEEDED" : StatusName[code];
 }
 
 export function traceEnd(kind, method, ctx, status) {

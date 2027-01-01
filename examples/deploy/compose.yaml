@@ -1,6 +1,6 @@
 services:
   playground:
-    image: grpc-dc-playground:v0.59.0
+    image: grpc-dc-playground:v0.60.0
     build:
       context: ../..
       dockerfile: examples/deploy/Dockerfile

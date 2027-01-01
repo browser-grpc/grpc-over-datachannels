@@ -34,6 +34,7 @@ public final class SidecarTransport implements Transport {
         if (closed) {
             throw new EOFException("transport closed");
         }
+        if (data.length > Codec.MAX_DATA_PAYLOAD + Codec.HEADER_LEN) throw new EOFException("IPC frame too large");
         byte[] header = new byte[4];
         header[0] = (byte) (data.length >>> 24);
         header[1] = (byte) (data.length >>> 16);
@@ -49,6 +50,10 @@ public final class SidecarTransport implements Transport {
     @Override
     public byte[] recv() throws Exception {
         int length = in.readInt();
+        if (length < 0 || length > Codec.MAX_DATA_PAYLOAD + Codec.HEADER_LEN) {
+            close();
+            throw new EOFException("IPC frame too large");
+        }
         byte[] payload = new byte[length];
         in.readFully(payload);
         return payload;

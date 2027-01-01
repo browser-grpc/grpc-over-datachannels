@@ -3,6 +3,18 @@ require "grpcdc"
 require "msgs_pb"
 require "msgs2_pb"
 
+Grpcdc.use_rust_control(ENV.fetch("GRPC_DC_CONNECT_LIB")) if ENV["GRPC_DC_CORPUS_LINKED"] == "1"
+
+empty = MsgsPb::Inner.new
+empty.unmarshal_struct(empty.marshal_struct)
+raise "empty protobuf" unless empty.marshal_dc.empty?
+begin
+  empty.unmarshal_struct("DCS1".b)
+  raise "accepted truncated DCS1"
+rescue Grpcdc::StatusError => e
+  raise unless e.code == 3 && !e.message.empty?
+end
+
 golden_hex = ARGV[0]
 golden = [golden_hex].pack("H*")
 
@@ -66,4 +78,19 @@ if back2.marshal_struct.unpack1("H*") != golden2_hex
   puts "P2_ROUNDTRIP_MISMATCH"
   exit 1
 end
+
+[[ARGV[2], MsgsPb::Inner], [ARGV[3], MsgsPb::WireSample]].each do |path, model|
+  File.foreach(path).with_index(1) do |line, i|
+    src, want = line.split
+    message = model.new
+    begin
+      message.unmarshal_dc([src].pack("H*"))
+    rescue ArgumentError
+      raise unless want == "-"
+      next
+    end
+    raise "#{model} vector #{i}" unless message.marshal_dc.unpack1("H*") == want
+  end
+end
+
 puts "DECODE_OK"

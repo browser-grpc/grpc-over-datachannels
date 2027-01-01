@@ -5,6 +5,11 @@
 #include <stdio.h>
 #include <time.h>
 
+#if defined(GRPCDC_CONCURRENT) || defined(GRPCDC_RUST_CORE)
+#include "dc_session.h"
+#define GRPCDC_HAS_CONTROL 1
+#endif
+
 int64_t grpcdc_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -41,8 +46,14 @@ grpcdc_status grpcdc_status_make(int code, const char *message) {
     st.trailers_count = 0;
     st.headers_count = 0;
     if (message) {
-        strncpy(st.message, message, sizeof(st.message) - 1);
-        st.message[sizeof(st.message) - 1] = 0;
+        /* A truncated UTF-8 sequence would make the whole status invalid. */
+        size_t n = 0;
+        while (n < sizeof(st.message) - 1 && message[n]) n++;
+        if (message[n]) {
+            while (n && ((uint8_t)message[n] & 0xc0) == 0x80) n--;
+        }
+        memcpy(st.message, message, n);
+        st.message[n] = 0;
     } else {
         st.message[0] = 0;
     }
@@ -105,13 +116,16 @@ static int trace_allowed(const char *method) {
     return 0;
 }
 
-static uint64_t trace_rng_state = 0;
+static _Thread_local uint64_t trace_rng_state = 0;
 
 static void trace_random_hex(char *out, size_t nbytes) {
     static const char digits[] = "0123456789abcdef";
     if (trace_rng_state == 0) {
-        trace_rng_state = (uint64_t)grpcdc_now_ms() * 2685821657736338717ull
-                          ^ 0x9e3779b97f4a7c15ull;
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        trace_rng_state = ((uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec)
+                          * 2685821657736338717ull ^ (uint64_t)(uintptr_t)&trace_rng_state;
+        if (!trace_rng_state) trace_rng_state = 0x9e3779b97f4a7c15ull;
     }
     for (size_t i = 0; i < nbytes; i++) {
         uint64_t x = trace_rng_state;
@@ -126,12 +140,37 @@ static void trace_random_hex(char *out, size_t nbytes) {
     out[nbytes * 2] = 0;
 }
 
+#ifndef GRPCDC_HAS_CONTROL
 static int trace_is_hex(const char *s, size_t len) {
     for (size_t i = 0; i < len; i++) {
         char c = s[i];
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
     }
     return 1;
+}
+#endif
+
+bool grpcdc_parse_traceparent(const char *p, grpcdc_trace_context *out) {
+    if (!p || !out) return false;
+    size_t len = strlen(p);
+#ifdef GRPCDC_HAS_CONTROL
+    int flags = dc_control_traceparent((const uint8_t *)p, len);
+    if (flags < 0) return false;
+#else
+    if (!(len >= 55 && p[2] == '-' && p[35] == '-' && p[52] == '-'
+          && trace_is_hex(p, 2) && memcmp(p, "ff", 2) != 0
+          && (len == 55 || (memcmp(p, "00", 2) != 0 && p[55] == '-'))
+          && memcmp(p + 3, "00000000000000000000000000000000", 32) != 0
+          && memcmp(p + 36, "0000000000000000", 16) != 0
+          && trace_is_hex(p + 3, 32) && trace_is_hex(p + 36, 16)
+          && trace_is_hex(p + 53, 2))) return false;
+    int flags = p[54] <= '9' ? p[54] - '0' : p[54] - 'a' + 10;
+#endif
+    memset(out, 0, sizeof(*out));
+    memcpy(out->trace_id, p + 3, 32);
+    memcpy(out->span_id, p + 36, 16);
+    out->sampled = (flags & 1) != 0;
+    return true;
 }
 
 grpcdc_trace_context grpcdc_trace_start(const char *kind, const char *method,
@@ -140,26 +179,11 @@ grpcdc_trace_context grpcdc_trace_start(const char *kind, const char *method,
     memset(&ctx, 0, sizeof(ctx));
     if (!g_tracer_set || !g_tracer.on_start || !trace_allowed(method)) return ctx;
     ctx.sampled = 1;
-    if (parent_traceparent) {
-        /* 00-<32>-<16>-<flags> */
-        const char *p = parent_traceparent;
-        size_t len = strlen(p);
-        if (len >= 55 && p[2] == '-' && p[35] == '-' && p[52] == '-'
-            && trace_is_hex(p, 2) && memcmp(p, "ff", 2) != 0
-            && (len == 55 || (memcmp(p, "00", 2) != 0 && p[55] == '-'))
-            && memcmp(p + 3, "00000000000000000000000000000000", 32) != 0
-            && memcmp(p + 36, "0000000000000000", 16) != 0
-            && trace_is_hex(p + 3, 32) && trace_is_hex(p + 36, 16)
-            && trace_is_hex(p + 53, 2)) {
-            int flags = 0;
-            memcpy(ctx.trace_id, p + 3, 32);
-            memcpy(ctx.parent_span_id, p + 36, 16);
-            for (int i = 0; i < 2; i++) {
-                char c = p[53 + i];
-                flags = flags * 16 + (c <= '9' ? c - '0' : c - 'a' + 10);
-            }
-            ctx.sampled = (flags & 1) != 0;
-        }
+    grpcdc_trace_context parent;
+    if (grpcdc_parse_traceparent(parent_traceparent, &parent)) {
+        memcpy(ctx.trace_id, parent.trace_id, sizeof(ctx.trace_id));
+        memcpy(ctx.parent_span_id, parent.span_id, sizeof(ctx.parent_span_id));
+        ctx.sampled = parent.sampled;
     }
     if (ctx.trace_id[0] == 0) trace_random_hex(ctx.trace_id, 16);
     trace_random_hex(ctx.span_id, 8);
@@ -203,58 +227,147 @@ char *grpcdc_format_traceparent(const grpcdc_trace_context *ctx, char *out) {
     return out;
 }
 
+#ifndef GRPCDC_HAS_CONTROL
 static void put_u32(uint8_t *out, size_t off, uint32_t v) {
     out[off] = (uint8_t)((v >> 24) & 0xff);
     out[off + 1] = (uint8_t)((v >> 16) & 0xff);
     out[off + 2] = (uint8_t)((v >> 8) & 0xff);
     out[off + 3] = (uint8_t)(v & 0xff);
 }
+#endif
 
 static uint32_t get_u32(const uint8_t *in, size_t off) {
     return ((uint32_t)in[off] << 24) | ((uint32_t)in[off + 1] << 16) |
            ((uint32_t)in[off + 2] << 8) | (uint32_t)in[off + 3];
 }
 
-static bool valid_frame_type(uint8_t t) {
-    return t == GRPCDC_FRAME_HEADERS || t == GRPCDC_FRAME_DATA ||
-           t == GRPCDC_FRAME_TRAILERS || t == GRPCDC_FRAME_HALF_CLOSE ||
-           t == GRPCDC_FRAME_RST;
+static grpcdc_status make_header(uint8_t *head, uint8_t type, uint32_t id,
+                                 const uint8_t *payload, size_t len) {
+#ifdef GRPCDC_HAS_CONTROL
+    int64_t written = dc_control_frame_write(type, id, len, head, GRPCDC_HEADER_LEN);
+    bool unknown = written == -4;
+    bool oversized = written == -3;
+    bool invalid = written != GRPCDC_HEADER_LEN;
+#else
+    bool unknown = type != GRPCDC_FRAME_HEADERS && type != GRPCDC_FRAME_DATA &&
+                   type != GRPCDC_FRAME_TRAILERS && type != GRPCDC_FRAME_HALF_CLOSE &&
+                   type != GRPCDC_FRAME_RST;
+    bool oversized = type == GRPCDC_FRAME_DATA && len > GRPCDC_MAX_DATA_PAYLOAD;
+    bool invalid = (uint32_t)len != len;
+#endif
+    if (unknown) return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT, "unknown frame type");
+    if (oversized) return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED,
+                                             "DATA payload exceeds 16 MiB");
+    if (invalid || (len && !payload) || len > SIZE_MAX - GRPCDC_HEADER_LEN)
+        return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT, "invalid frame payload");
+#ifndef GRPCDC_HAS_CONTROL
+    head[0] = type;
+    put_u32(head, 1, id);
+    put_u32(head, 5, (uint32_t)len);
+#endif
+    return grpcdc_ok();
+}
+
+/* The caller has already checked both lengths. */
+static bool join_frame(const uint8_t *head, const uint8_t *data, size_t len,
+                       grpcdc_bytes *out) {
+    out->data = (uint8_t *)malloc(GRPCDC_HEADER_LEN + len);
+    if (!out->data) return false;
+    out->len = GRPCDC_HEADER_LEN + len;
+    memcpy(out->data, head, GRPCDC_HEADER_LEN);
+    if (len) memcpy(out->data + GRPCDC_HEADER_LEN, data, len);
+    return true;
 }
 
 grpcdc_status grpcdc_encode_frame(uint8_t type, uint32_t stream_id,
                                   const uint8_t *payload, size_t len,
                                   grpcdc_bytes *out) {
-    if (!valid_frame_type(type))
-        return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT, "unknown frame type");
-    if (type == GRPCDC_FRAME_DATA && len > GRPCDC_MAX_DATA_PAYLOAD)
-        return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED,
-                                  "DATA payload exceeds 16 MiB");
-    out->data = (uint8_t *)malloc(GRPCDC_HEADER_LEN + len);
-    if (!out->data)
+    uint8_t head[GRPCDC_HEADER_LEN];
+    grpcdc_status st = make_header(head, type, stream_id, payload, len);
+    if (!grpcdc_status_is_ok(st)) return st;
+    if (!join_frame(head, payload, len, out))
         return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "out of memory");
-    out->len = GRPCDC_HEADER_LEN + len;
-    out->data[0] = type;
-    put_u32(out->data, 1, stream_id);
-    put_u32(out->data, 5, (uint32_t)len);
-    if (len) memcpy(out->data + GRPCDC_HEADER_LEN, payload, len);
     return grpcdc_ok();
+}
+
+static int gather_send(void *ctx, const uint8_t *data, size_t len) {
+    grpcdc_gather_transport *g = (grpcdc_gather_transport *)ctx;
+    if (g->base.send) return g->base.send(g->base.ctx, data, len);
+    return g->sendv(g->base.ctx, data, len, NULL, 0);
+}
+
+static int gather_recv(void *ctx, uint8_t **out, size_t *len) {
+    grpcdc_transport *io = &((grpcdc_gather_transport *)ctx)->base;
+    return io->recv(io->ctx, out, len);
+}
+
+static int gather_recv_until(void *ctx, uint8_t **out, size_t *len, int64_t at) {
+    grpcdc_transport *io = &((grpcdc_gather_transport *)ctx)->base;
+    return io->recv_until(io->ctx, out, len, at);
+}
+
+grpcdc_transport grpcdc_with_sendv(grpcdc_gather_transport *adapter,
+                                   grpcdc_transport base, grpcdc_sendv_fn sendv) {
+    if (!adapter || !sendv) return base;
+    adapter->base = base;
+    adapter->sendv = sendv;
+    grpcdc_transport io = {adapter, gather_send, base.recv ? gather_recv : NULL,
+                           base.recv_until ? gather_recv_until : NULL};
+    return io;
+}
+
+static int transport_send_parts(void *ctx, const uint8_t *head, size_t head_len,
+                                const uint8_t *payload, size_t len) {
+    grpcdc_transport *io = (grpcdc_transport *)ctx;
+    if (head_len != GRPCDC_HEADER_LEN || len > SIZE_MAX - head_len) return -1;
+    if (io->send == gather_send) {
+        grpcdc_gather_transport *g = (grpcdc_gather_transport *)io->ctx;
+        return g->sendv(g->base.ctx, head, head_len, payload, len) ? -1 : 0;
+    }
+    if (!len) return io->send(io->ctx, head, head_len) ? -1 : 0;
+    grpcdc_bytes frame;
+    if (!join_frame(head, payload, len, &frame)) return -3;
+    int rc = io->send(io->ctx, frame.data, frame.len);
+    grpcdc_bytes_free(&frame);
+    return rc ? -1 : 0;
+}
+
+static grpcdc_status check_frame_header(const uint8_t *data, size_t size,
+                                          size_t len, int64_t *tag) {
+    if (!data || size < GRPCDC_HEADER_LEN || len < GRPCDC_HEADER_LEN)
+        return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT,
+                                  "frame shorter than 9-byte header");
+#ifdef GRPCDC_HAS_CONTROL
+    *tag = dc_control_frame_read(data, GRPCDC_HEADER_LEN, len);
+    bool oversized = *tag == -3;
+    bool invalid = *tag < 0 && !oversized;
+#else
+    size_t plen = len - GRPCDC_HEADER_LEN;
+    bool oversized = data[0] == GRPCDC_FRAME_DATA && plen > GRPCDC_MAX_DATA_PAYLOAD;
+    bool invalid = get_u32(data, 5) != plen;
+    *tag = ((int64_t)data[0] << 32) | get_u32(data, 1);
+#endif
+    if (invalid) return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT,
+                                            "payload length does not match message size");
+    if (oversized) return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED,
+                                             "DATA payload exceeds 16 MiB");
+    return grpcdc_ok();
+}
+
+bool grpcdc_over_limit_data(const uint8_t *header, size_t size, size_t total) {
+    int64_t tag;
+    return check_frame_header(header, size, total, &tag).code == GRPCDC_RESOURCE_EXHAUSTED;
 }
 
 grpcdc_status grpcdc_decode_frame(const uint8_t *data, size_t len,
                                   grpcdc_frame *out) {
-    if (len < GRPCDC_HEADER_LEN)
-        return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT,
-                                  "frame shorter than 9-byte header");
-    uint32_t plen = get_u32(data, 5);
-    if (plen != len - GRPCDC_HEADER_LEN)
-        return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT,
-                                  "payload length does not match message size");
-    if (data[0] == GRPCDC_FRAME_DATA && plen > GRPCDC_MAX_DATA_PAYLOAD)
-        return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB");
-    out->type = data[0];
-    out->stream_id = get_u32(data, 1);
+    int64_t tag;
+    grpcdc_status status = check_frame_header(data, len, len, &tag);
+    if (!grpcdc_status_is_ok(status)) return status;
+    out->type = (uint8_t)(tag >> 32);
+    out->stream_id = (uint32_t)tag;
     out->payload = data + GRPCDC_HEADER_LEN;
-    out->payload_len = plen;
+    out->payload_len = len - GRPCDC_HEADER_LEN;
     return grpcdc_ok();
 }
 
@@ -290,6 +403,10 @@ grpcdc_status grpcdc_decode_data_message(const uint8_t *payload, size_t len,
 char *grpcdc_encode_timeout(int64_t timeout_ms) {
     char buf[32];
     long long value = timeout_ms < 0 ? 0 : timeout_ms;
+#ifdef GRPCDC_HAS_CONTROL
+    size_t n = dc_control_timeout_encode((uint64_t)value, (uint8_t *)buf, sizeof(buf));
+    if (!n) return NULL;
+#else
     const char *unit = "mSMH";
     while (value > 99999999 && *unit != 'H') {
         value = (value - 1) / (*unit == 'm' ? 1000 : 60) + 1;
@@ -297,13 +414,21 @@ char *grpcdc_encode_timeout(int64_t timeout_ms) {
     }
     snprintf(buf, sizeof(buf), "%lld%c", value > 99999999 ? 99999999LL : value, *unit);
     size_t n = strlen(buf);
+#endif
     char *out = (char *)malloc(n + 1);
-    memcpy(out, buf, n + 1);
+    if (out) memcpy(out, buf, n + 1);
     return out;
 }
 
 bool grpcdc_parse_timeout(const char *text, int64_t *out_ms) {
+    if (!text || !out_ms) return false;
     size_t len = strlen(text);
+#ifdef GRPCDC_HAS_CONTROL
+    int64_t ms = dc_control_timeout_ms((const uint8_t *)text, len);
+    if (ms < 0) return false;
+    *out_ms = ms;
+    return true;
+#else
     if (len < 2 || len > 9) return false;
     int64_t n = 0;
     for (size_t i = 0; i + 1 < len; i++) {
@@ -319,8 +444,174 @@ bool grpcdc_parse_timeout(const char *text, int64_t *out_ms) {
         case 'n': *out_ms = (n + 999999) / 1000000; return true;
         default: return false;
     }
+#endif
 }
 
+static char *dup_range(const uint8_t *payload, size_t len) {
+    char *s = (char *)malloc(len + 1);
+    if (!s) return NULL;
+    if (len) memcpy(s, payload, len);
+    s[len] = 0;
+    return s;
+}
+
+void grpcdc_headers_free(grpcdc_headers *h) {
+    free(h->path);
+    for (size_t i = 0; i < h->metadata_count; i++) {
+        free((void *)h->metadata[i].key);
+        free((void *)h->metadata[i].value);
+    }
+    free(h->metadata);
+    memset(h, 0, sizeof(*h));
+}
+
+const char *grpcdc_headers_get(const grpcdc_headers *h, const char *key) {
+    for (size_t i = 0; i < h->metadata_count; i++)
+        if (strcmp(h->metadata[i].key, key) == 0) return h->metadata[i].value;
+    return NULL;
+}
+
+#ifdef GRPCDC_HAS_CONTROL
+/* The C API owns NUL-terminated copies of received metadata. Reject an
+   embedded zero instead of silently changing a path or metadata key. */
+static char *control_field(const grpcdc_bytes *raw, size_t *pos) {
+    size_t next = dc_json_next(raw->data, raw->len, *pos);
+    if (!next) return NULL;
+    size_t len = next - *pos - 4;
+    const uint8_t *p = raw->data + *pos + 4;
+    if (memchr(p, 0, len)) return NULL;
+    *pos = next;
+    return dup_range(p, len);
+}
+
+static bool control_json(int op, const uint8_t *data, size_t len, grpcdc_bytes *out) {
+    size_t cap = len < 4096 ? len + 64 : 4096;
+    uint8_t *raw = (uint8_t *)malloc(cap);
+    if (!raw) return false;
+    int64_t n = dc_control_json(op, data, len, raw, cap);
+    if (n > (int64_t)cap) {
+        free(raw);
+        raw = (uint8_t *)malloc((size_t)n);
+        if (!raw) return false;
+        if (dc_control_json(op, data, len, raw, (size_t)n) != n) n = -1;
+    }
+    if (n <= 0) {
+        free(raw);
+        return false;
+    }
+    out->data = raw;
+    out->len = (size_t)n;
+    return true;
+}
+
+static bool read_control(int kind, const uint8_t *payload, size_t len, int *tag, grpcdc_headers *out) {
+    grpcdc_bytes raw = {0};
+    memset(out, 0, sizeof(*out));
+    if (!control_json(kind, payload, len, &raw)) return false;
+    *tag = raw.data[0];
+    size_t pos = 1, count = 0;
+    out->path = control_field(&raw, &pos);
+    if (!out->path) goto bad;
+    if (kind == GRPCDC_FRAME_HEADERS && !*tag) {
+        free(out->path);
+        out->path = NULL;
+    }
+    for (size_t i = pos; i < raw.len; count++) {
+        i = dc_json_next(raw.data, raw.len, i);
+        i = dc_json_next(raw.data, raw.len, i);
+        if (!i) goto bad;
+    }
+    if (count) {
+        out->metadata = (grpcdc_kv *)calloc(count, sizeof(grpcdc_kv));
+        if (!out->metadata) goto bad;
+    }
+    while (pos < raw.len) {
+        grpcdc_kv *pair = &out->metadata[out->metadata_count++];
+        pair->key = control_field(&raw, &pos);
+        if (!pair->key) goto bad;
+        pair->value = control_field(&raw, &pos);
+        if (!pair->value) goto bad;
+    }
+    grpcdc_bytes_free(&raw);
+    return true;
+bad:
+    grpcdc_bytes_free(&raw);
+    grpcdc_headers_free(out);
+    return false;
+}
+
+static size_t put_field(grpcdc_bytes raw, size_t pos, const char *s) {
+    return dc_json_append(raw.data, raw.len, pos, (const uint8_t *)s, s ? strlen(s) : 0);
+}
+
+static size_t control_fields(grpcdc_bytes raw, const char *text, const grpcdc_kv *md, size_t n) {
+    size_t pos = put_field(raw, 1, text);
+    for (size_t i = 0; i < n && pos; i++) {
+        pos = put_field(raw, pos, md[i].key);
+        pos = put_field(raw, pos, md[i].value);
+    }
+    return pos;
+}
+
+static grpcdc_status write_control(uint8_t kind, uint32_t stream_id, int tag, const char *text,
+                                   const grpcdc_kv *md, size_t n, grpcdc_bytes *out) {
+    grpcdc_bytes raw = {0}, json = {0};
+    raw.len = control_fields(raw, text, md, n);
+    if (!raw.len || tag < 0 || tag > 255) return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT, "bad control fields");
+    raw.data = (uint8_t *)malloc(raw.len);
+    if (!raw.data) return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "control allocation failed");
+    raw.data[0] = (uint8_t)tag;
+    int op = kind == GRPCDC_FRAME_HEADERS ? GRPCDC_FRAME_HEADERS : GRPCDC_FRAME_TRAILERS;
+    bool ok = control_fields(raw, text, md, n) == raw.len &&
+              control_json(-op, raw.data, raw.len, &json);
+    grpcdc_bytes_free(&raw);
+    if (!ok) return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT, "bad control fields");
+    grpcdc_status st = grpcdc_encode_frame(kind, stream_id, json.data, json.len, out);
+    grpcdc_bytes_free(&json);
+    return st;
+}
+
+grpcdc_status grpcdc_headers_frame(uint32_t stream_id, const char *path,
+                                   const grpcdc_kv *md, size_t md_count,
+                                   grpcdc_bytes *out) {
+    return write_control(GRPCDC_FRAME_HEADERS, stream_id, path != NULL, path, md, md ? md_count : 0, out);
+}
+
+grpcdc_status grpcdc_status_frame(uint8_t type, uint32_t stream_id,
+                                  grpcdc_status status, grpcdc_bytes *out) {
+    if (status.trailers_count > sizeof(status.trailers) / sizeof(status.trailers[0]))
+        return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT, "too many trailers");
+    return write_control(type, stream_id, status.code, status.message, status.trailers,
+                         status.trailers_count, out);
+}
+
+grpcdc_status grpcdc_parse_headers(const uint8_t *payload, size_t len,
+                                   grpcdc_headers *out) {
+    int tag;
+    if (!read_control(GRPCDC_FRAME_HEADERS, payload, len, &tag, out))
+        return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT, "bad HEADERS payload");
+    return grpcdc_ok();
+}
+
+static grpcdc_status parse_status_impl(const uint8_t *payload, size_t len,
+                                       grpcdc_kv **md_out, size_t *md_count_out) {
+    int code;
+    grpcdc_headers fields;
+    if (md_out) *md_out = NULL;
+    if (md_count_out) *md_count_out = 0;
+    if (!read_control(GRPCDC_FRAME_TRAILERS, payload, len, &code, &fields))
+        return grpcdc_status_make(GRPCDC_UNKNOWN, "malformed trailers");
+    grpcdc_status status = grpcdc_status_make(code, fields.path);
+    if (md_out && md_count_out) {
+        *md_out = fields.metadata;
+        *md_count_out = fields.metadata_count;
+        fields.metadata = NULL;
+        fields.metadata_count = 0;
+    }
+    grpcdc_headers_free(&fields);
+    return status;
+}
+#else
 /* ---- minimal JSON write/parse for HEADERS/TRAILERS payloads ---- */
 typedef struct {
     char *buf;
@@ -520,13 +811,6 @@ static const char *json_skip(const char *p) {
     return p;
 }
 
-static char *dup_range(const uint8_t *payload, size_t len) {
-    char *s = (char *)malloc(len + 1);
-    memcpy(s, payload, len);
-    s[len] = 0;
-    return s;
-}
-
 grpcdc_status grpcdc_parse_headers(const uint8_t *payload, size_t len,
                                    grpcdc_headers *out) {
     memset(out, 0, sizeof(*out));
@@ -611,22 +895,6 @@ grpcdc_status grpcdc_parse_headers(const uint8_t *payload, size_t len,
     return grpcdc_ok();
 }
 
-void grpcdc_headers_free(grpcdc_headers *h) {
-    free(h->path);
-    for (size_t i = 0; i < h->metadata_count; i++) {
-        free((void *)h->metadata[i].key);
-        free((void *)h->metadata[i].value);
-    }
-    free(h->metadata);
-    memset(h, 0, sizeof(*h));
-}
-
-const char *grpcdc_headers_get(const grpcdc_headers *h, const char *key) {
-    for (size_t i = 0; i < h->metadata_count; i++)
-        if (strcmp(h->metadata[i].key, key) == 0) return h->metadata[i].value;
-    return NULL;
-}
-
 static grpcdc_status parse_status_impl(const uint8_t *payload, size_t len,
                                        grpcdc_kv **md_out,
                                        size_t *md_count_out) {
@@ -709,12 +977,150 @@ static grpcdc_status parse_status_impl(const uint8_t *payload, size_t len,
     free(text);
     return grpcdc_status_make(code, msgbuf);
 }
+#endif
+#ifdef GRPCDC_CONCURRENT
+#include <dc_connect.h>
+
+static int dispatch_write(void *ctx, const uint8_t *data, size_t len) {
+    grpcdc_transport *io = (grpcdc_transport *)ctx;
+    return io->send(io->ctx, data, len);
+}
+
+static int dispatch_read(void *ctx, int64_t ms, uint8_t **out, size_t *len) {
+    grpcdc_transport *io = (grpcdc_transport *)ctx;
+    if (ms >= 0 && io->recv_until) {
+        int64_t now = grpcdc_now_ms();
+        return io->recv_until(io->ctx, out, len, ms > INT64_MAX - now ? INT64_MAX : now + ms);
+    }
+    return io->recv(io->ctx, out, len);
+}
+
+static uint8_t *dispatch_alloc(size_t n) { return (uint8_t *)malloc(n); }
+static void dispatch_release(uint8_t *p) { free(p); }
+
+static dc_dispatch_host dispatch_host(grpcdc_transport *io) {
+    dc_dispatch_host host = {
+        io, dispatch_write, dispatch_read, dispatch_alloc, dispatch_release
+    };
+    return host;
+}
+
+/* One private transport view per stream, with the standard receive
+   contract. No shared transport field or handler table is mutated. */
+typedef struct {
+    const dc_dispatch_t *router;
+    uint32_t id;
+    bool done;
+    grpcdc_transport io;
+} dispatch_call;
+
+static int dispatch_send(void *ctx, const uint8_t *data, size_t len) {
+    dispatch_call *call = (dispatch_call *)ctx;
+    if (call->done || !len) return -1;
+    int rc = (int)dc_dispatch_send(call->router, call->id, data, len);
+    if (rc || data[0] == GRPCDC_FRAME_TRAILERS || data[0] == GRPCDC_FRAME_RST)
+        call->done = true;
+    return rc;
+}
+
+static int dispatch_send_data(dispatch_call *call, const uint8_t *data, size_t len) {
+    if (call->done) return -1;
+    int rc = (int)dc_dispatch_send_data(call->router, call->id, data, len, transport_send_parts);
+    if (rc) call->done = true;
+    return rc;
+}
+
+static int dispatch_recv_ms(void *ctx, uint8_t **out, size_t *len, int64_t ms) {
+    dispatch_call *call = (dispatch_call *)ctx;
+    if (call->done) return -1;
+    int rc = (int)dc_dispatch_recv(call->router, call->id, ms, out, len);
+    if (!rc && *len && ((*out)[0] == GRPCDC_FRAME_RST || (*out)[0] == GRPCDC_FRAME_TRAILERS))
+        call->done = true;
+    return rc;
+}
+
+static int dispatch_recv(void *ctx, uint8_t **out, size_t *len) {
+    return dispatch_recv_ms(ctx, out, len, -1);
+}
+
+static int dispatch_recv_until(void *ctx, uint8_t **out, size_t *len, int64_t deadline) {
+    int64_t now = grpcdc_now_ms();
+    return dispatch_recv_ms(ctx, out, len, deadline > now ? deadline - now : 0);
+}
+
+static void dispatch_bind(dispatch_call *call, const dc_dispatch_t *router, uint32_t id) {
+    call->router = router;
+    call->id = id;
+    call->done = false;
+    call->io.ctx = call;
+    call->io.send = dispatch_send;
+    call->io.recv = dispatch_recv;
+    call->io.recv_until = dispatch_recv_until;
+}
+
+static void dispatch_serve_call(void *ctx, const dc_dispatch_t *router, uint32_t id) {
+    dispatch_call call;
+    dispatch_bind(&call, router, id);
+    (void)grpcdc_server_serve((grpcdc_server *)ctx, &call.io);
+}
+
+grpcdc_status grpcdc_server_serve_concurrent(grpcdc_server *srv,
+        grpcdc_transport *transport, size_t max_calls, bool connect) {
+    if (!srv || !transport || !transport->send || !transport->recv)
+        return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT, "missing server or transport");
+    dc_dispatch_host host = dispatch_host(transport);
+    int64_t rc = dc_dispatch_serve(&host, max_calls, connect, srv, dispatch_serve_call);
+    if (rc == -1) return grpcdc_status_make(GRPCDC_INVALID_ARGUMENT, "invalid concurrent call limit");
+    if (rc != 0) return grpcdc_status_make(GRPCDC_INTERNAL, "dispatch failed");
+    return grpcdc_status_make(GRPCDC_UNAVAILABLE, "transport closed");
+}
+
+/* Tag a channel without changing the public grpcdc_channel ABI. Only the
+   bound transport of an open call may perform IO. */
+typedef struct {
+    grpcdc_channel channel;
+    grpcdc_transport tag;
+} dispatch_client;
+
+static int dispatch_unbound(void *ctx, const uint8_t *p, size_t n) {
+    (void)ctx; (void)p; (void)n;
+    return -1;
+}
+
+grpcdc_channel *grpcdc_concurrent_channel_new(grpcdc_transport *io,
+        size_t max_calls, const uint8_t *binding, size_t binding_len) {
+    if (!io || !io->send || !io->recv || (!!binding != !!binding_len)) return NULL;
+    dispatch_client *c = (dispatch_client *)calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    dc_dispatch_host host = dispatch_host(io);
+    c->tag.ctx = dc_dispatch_client(&host, max_calls, binding, binding_len);
+    if (!c->tag.ctx) {
+        free(c);
+        return NULL;
+    }
+    c->tag.send = dispatch_unbound;
+    grpcdc_channel_init(&c->channel, &c->tag);
+    return &c->channel;
+}
+
+void grpcdc_concurrent_channel_free(grpcdc_channel *ch) {
+    if (!ch) return;
+    dispatch_client *c = (dispatch_client *)ch;
+    dc_dispatch_free((dc_dispatch_t *)c->tag.ctx);
+    free(c);
+}
+#endif
+
 /* ---- client streams ---- */
 grpcdc_status grpcdc_parse_status_payload(const uint8_t *payload, size_t len) {
     return parse_status_impl(payload, len, NULL, NULL);
 }
 
 struct grpcdc_stream {
+#ifdef GRPCDC_CONCURRENT
+    dispatch_call binding;
+    grpcdc_channel view;
+#endif
     grpcdc_channel *channel;
     uint32_t id;
     grpcdc_kv *headers;
@@ -774,27 +1180,33 @@ void grpcdc_channel_init(grpcdc_channel *ch, grpcdc_transport *transport) {
     ch->next_stream_id = 1;
 }
 
-static grpcdc_status send_frame(grpcdc_channel *ch, uint8_t type,
+static grpcdc_status send_frame(grpcdc_transport *io, uint8_t type,
                                 uint32_t stream_id, const uint8_t *payload,
                                 size_t len) {
-    grpcdc_bytes frame;
-    grpcdc_status st = grpcdc_encode_frame(type, stream_id, payload, len, &frame);
+    uint8_t head[GRPCDC_HEADER_LEN];
+    grpcdc_status st = make_header(head, type, stream_id, payload, len);
     if (!grpcdc_status_is_ok(st)) return st;
-    int rc = ch->transport->send(ch->transport->ctx, frame.data, frame.len);
-    grpcdc_bytes_free(&frame);
+    int rc;
+#ifdef GRPCDC_CONCURRENT
+    if (io->send == dispatch_send && type == GRPCDC_FRAME_DATA) {
+        rc = dispatch_send_data((dispatch_call *)io->ctx, payload, len);
+    } else
+#endif
+    {
+        rc = transport_send_parts(io, head, sizeof(head), payload, len);
+    }
+    if (rc == -3)
+        return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "out of memory");
     if (rc != 0)
         return grpcdc_status_make(GRPCDC_UNAVAILABLE, "transport send failed");
     return grpcdc_ok();
 }
 
-static grpcdc_status send_data_message(grpcdc_channel *ch, uint32_t stream_id,
-                                       const uint8_t *msg, size_t len) {
-    grpcdc_bytes payload;
-    grpcdc_status st = grpcdc_encode_data_message(msg, len, &payload);
-    if (!grpcdc_status_is_ok(st)) return st;
-    st = send_frame(ch, GRPCDC_FRAME_DATA, stream_id, payload.data, payload.len);
-    grpcdc_bytes_free(&payload);
-    return st;
+static void release_stream(grpcdc_stream *s) {
+#ifdef GRPCDC_CONCURRENT
+    if (s->binding.router) dc_dispatch_release(s->binding.router, s->id);
+#endif
+    free(s);
 }
 
 grpcdc_status grpcdc_channel_open(grpcdc_channel *ch, const char *path,
@@ -803,11 +1215,34 @@ grpcdc_status grpcdc_channel_open(grpcdc_channel *ch, const char *path,
                                   const grpcdc_kv *md, size_t md_count,
                                   int64_t deadline_ms,
                                   grpcdc_stream **out) {
+    /* DCS1 always carries a header. A failed local encode must never be
+       sent as an empty message. Ordinary empty protobuf messages are valid. */
+    if (send_first && ch->struct_codec && !req_len)
+        return grpcdc_status_make(GRPCDC_INTERNAL, "struct request encode failed");
     grpcdc_stream *s = (grpcdc_stream *)calloc(1, sizeof(grpcdc_stream));
+    if (!s) return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "call allocation failed");
+#ifdef GRPCDC_CONCURRENT
+    if (ch->transport->send == dispatch_unbound) {
+        const dc_dispatch_t *router = (const dc_dispatch_t *)ch->transport->ctx;
+        int64_t id = dc_dispatch_open(router);
+        if (id < 0) {
+            free(s);
+            if (id == -2) return grpcdc_status_make(GRPCDC_UNAVAILABLE, "transport closed");
+            return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "cannot open concurrent call");
+        }
+        s->id = (uint32_t)id;
+        dispatch_bind(&s->binding, router, s->id);
+        s->view = *ch;
+        s->view.transport = &s->binding.io;
+        ch = &s->view;
+    } else
+#endif
+    {
+        s->id = ch->next_stream_id;
+        ch->next_stream_id += 2;
+    }
     s->channel = ch;
     s->struct_codec = ch->struct_codec;
-    s->id = ch->next_stream_id;
-    ch->next_stream_id += 2;
     const char *parent_tp = md_find(md, md_count, "traceparent");
     char parent_buf[56];
     if (!parent_tp && ch->trace_parent.active) {
@@ -826,7 +1261,18 @@ grpcdc_status grpcdc_channel_open(grpcdc_channel *ch, const char *path,
     char *timeout = NULL;
     char tpbuf[56];
     if (deadline_ms > 0 || s->trace.active || ch->struct_codec || ch->interceptor_count > 0) {
-        merged = (grpcdc_kv *)malloc(sizeof(grpcdc_kv) * (md_count + 3 + (ch->interceptor_count > 0 ? 16 : 0)));
+        size_t extra = 3 + (ch->interceptor_count > 0 ? 16 : 0);
+        if (md_count <= SIZE_MAX / sizeof(grpcdc_kv) - extra) {
+            merged = (grpcdc_kv *)malloc(sizeof(grpcdc_kv) * (md_count + extra));
+        }
+        if (deadline_ms > 0) timeout = grpcdc_encode_timeout(deadline_ms);
+        if (!merged || (deadline_ms > 0 && !timeout)) {
+            stream_end_trace(s, "RESOURCE-EXHAUSTED");
+            free(merged);
+            free(timeout);
+            release_stream(s);
+            return grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "metadata allocation failed");
+        }
         if (md_count) memcpy(merged, md, sizeof(grpcdc_kv) * md_count);
         merged_count = md_count;
         if (ch->struct_codec) {
@@ -834,8 +1280,7 @@ grpcdc_status grpcdc_channel_open(grpcdc_channel *ch, const char *path,
             merged[merged_count].value = GRPCDC_STRUCT_CODEC_V1;
             merged_count++;
         }
-        if (deadline_ms > 0) {
-            timeout = grpcdc_encode_timeout(deadline_ms);
+        if (timeout) {
             merged[merged_count].key = "grpc-timeout";
             merged[merged_count].value = timeout;
             merged_count++;
@@ -853,7 +1298,7 @@ grpcdc_status grpcdc_channel_open(grpcdc_channel *ch, const char *path,
                 stream_end_trace(s, grpcdc_status_name(ist.code));
                 free(merged);
                 free(timeout);
-                free(s);
+                release_stream(s);
                 return ist;
             }
         }
@@ -865,7 +1310,7 @@ grpcdc_status grpcdc_channel_open(grpcdc_channel *ch, const char *path,
     if (!grpcdc_status_is_ok(st)) {
         stream_end_trace(s, "UNAVAILABLE");
         free(timeout);
-        free(s);
+        release_stream(s);
         return st;
     }
     int rc = ch->transport->send(ch->transport->ctx, headers.data, headers.len);
@@ -873,28 +1318,31 @@ grpcdc_status grpcdc_channel_open(grpcdc_channel *ch, const char *path,
     if (rc != 0) {
         stream_end_trace(s, "UNAVAILABLE");
         free(timeout);
-        free(s);
+        release_stream(s);
         return grpcdc_status_make(GRPCDC_UNAVAILABLE, "transport send failed");
     }
     if (send_first) {
         /* A zero-length message (req may be NULL when len is 0)
            is still one DATA frame: the peer waits for exactly one
            request message before responding. */
-        st = send_data_message(ch, s->id, req, req_len);
+        st = send_frame(ch->transport, GRPCDC_FRAME_DATA, s->id, req, req_len);
         if (!grpcdc_status_is_ok(st)) {
             free(timeout);
-            free(s);
+            grpcdc_stream_free(s);
             return st;
         }
-        st = send_frame(ch, GRPCDC_FRAME_HALF_CLOSE, s->id, NULL, 0);
+        st = send_frame(ch->transport, GRPCDC_FRAME_HALF_CLOSE, s->id, NULL, 0);
         s->sent_half_close = true;
         if (!grpcdc_status_is_ok(st)) {
             free(timeout);
-            free(s);
+            grpcdc_stream_free(s);
             return st;
         }
     }
-    if (deadline_ms > 0) s->deadline_abs_ms = grpcdc_now_ms() + deadline_ms;
+    if (deadline_ms > 0) {
+        int64_t now = grpcdc_now_ms();
+        s->deadline_abs_ms = now > INT64_MAX - deadline_ms ? INT64_MAX : now + deadline_ms;
+    }
     free(timeout);
     *out = s;
     return grpcdc_ok();
@@ -905,17 +1353,19 @@ grpcdc_status grpcdc_stream_send(grpcdc_stream *s, const uint8_t *msg,
     if (s->sent_half_close)
         return grpcdc_status_make(GRPCDC_FAILED_PRECONDITION,
                                   "send after half-close");
-    return send_data_message(s->channel, s->id, msg, len);
+    if (s->struct_codec && !len)
+        return grpcdc_status_make(GRPCDC_INTERNAL, "struct request encode failed");
+    return send_frame(s->channel->transport, GRPCDC_FRAME_DATA, s->id, msg, len);
 }
 
 grpcdc_status grpcdc_stream_close_send(grpcdc_stream *s) {
     if (s->sent_half_close) return grpcdc_ok();
     s->sent_half_close = true;
-    return send_frame(s->channel, GRPCDC_FRAME_HALF_CLOSE, s->id, NULL, 0);
+    return send_frame(s->channel->transport, GRPCDC_FRAME_HALF_CLOSE, s->id, NULL, 0);
 }
 
-/* Reject a frame that exceeds the message or deferred-work limit. */
-static void reset_oversized(grpcdc_transport *transport, uint32_t id, grpcdc_status status) {
+/* Reject one call without closing its transport. */
+static void reset_call(grpcdc_transport *transport, uint32_t id, grpcdc_status status) {
     grpcdc_bytes rst;
     if (grpcdc_status_is_ok(grpcdc_status_frame(GRPCDC_FRAME_RST, id, status, &rst))) {
         transport->send(transport->ctx, rst.data, rst.len);
@@ -923,6 +1373,28 @@ static void reset_oversized(grpcdc_transport *transport, uint32_t id, grpcdc_sta
     }
 }
 
+
+/* Send one reset to the peer and deliver the same terminal packet to
+   the local call. The concurrent dispatcher serializes its own resets. */
+static int rpc_receive_result(grpcdc_transport *io, int rc, uint8_t **raw, size_t *len) {
+    if (rc != GRPCDC_RECV_DATA_LIMIT) return rc;
+    uint8_t *stream = *raw;
+    *raw = NULL;
+    if (!stream || *len != 4) { free(stream); return -1; }
+    uint32_t id = get_u32(stream, 0);
+    free(stream);
+    grpcdc_bytes rst;
+    grpcdc_status error = grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED,
+                                               "DATA payload exceeds 16 MiB");
+    if (!grpcdc_status_is_ok(grpcdc_status_frame(GRPCDC_FRAME_RST, id, error, &rst))) return -1;
+    if (io->send(io->ctx, rst.data, rst.len) != 0) {
+        grpcdc_bytes_free(&rst);
+        return -1;
+    }
+    *raw = rst.data;
+    *len = rst.len;
+    return 0;
+}
 
 int grpcdc_stream_recv(grpcdc_stream *s, grpcdc_bytes *out,
                        grpcdc_status *st) {
@@ -962,6 +1434,7 @@ int grpcdc_stream_recv(grpcdc_stream *s, grpcdc_bytes *out,
             recv_rc = s->channel->transport->recv(s->channel->transport->ctx,
                                                   &raw, &raw_len);
         }
+        recv_rc = rpc_receive_result(s->channel->transport, recv_rc, &raw, &raw_len);
         if (recv_rc != 0) {
             s->ended = true;
             stream_end_trace(s, "UNAVAILABLE");
@@ -972,7 +1445,7 @@ int grpcdc_stream_recv(grpcdc_stream *s, grpcdc_bytes *out,
         grpcdc_status dst = grpcdc_decode_frame(raw, raw_len, &frame);
         if (!grpcdc_status_is_ok(dst)) {
             if (dst.code == GRPCDC_RESOURCE_EXHAUSTED && get_u32(raw, 1) == s->id) {
-                reset_oversized(s->channel->transport, s->id, dst);
+                reset_call(s->channel->transport, s->id, dst);
             }
             free(raw);
             *st = dst;
@@ -1096,7 +1569,7 @@ void grpcdc_stream_free(grpcdc_stream *s) {
         free((void *)s->trailers[i].value);
     }
     free(s->trailers);
-    free(s);
+    release_stream(s);
 }
 
 grpcdc_status grpcdc_channel_unary(grpcdc_channel *ch, const char *path,
@@ -1108,6 +1581,15 @@ grpcdc_status grpcdc_channel_unary(grpcdc_channel *ch, const char *path,
     grpcdc_status st = grpcdc_channel_open(ch, path, req, req_len, 1, md,
                                            md_count, deadline_ms, &s);
     if (!grpcdc_status_is_ok(st)) return st;
+    return grpcdc_stream_finish_one(s, resp_out);
+}
+
+grpcdc_status grpcdc_stream_finish_one(grpcdc_stream *s, grpcdc_bytes *resp_out) {
+    grpcdc_status sent = grpcdc_stream_close_send(s);
+    if (!grpcdc_status_is_ok(sent)) {
+        grpcdc_stream_free(s);
+        return sent;
+    }
     grpcdc_bytes first;
     grpcdc_status rst = grpcdc_ok();
     int r = grpcdc_stream_recv(s, &first, &rst);
@@ -1200,6 +1682,7 @@ static int server_receive(server_inbox *inbox, grpcdc_transport *transport,
     for (;;) {
         int rc = poll ? transport->recv_until(transport->ctx, raw, len, grpcdc_now_ms())
                       : transport->recv(transport->ctx, raw, len);
+        rc = rpc_receive_result(transport, rc, raw, len);
         if (rc != 0) return rc;
         if (!filter || *len < GRPCDC_HEADER_LEN || get_u32(*raw, 1) == id) return 0;
         /* Stop serving on overflow. Never dispatch a partial request. */
@@ -1207,7 +1690,7 @@ static int server_receive(server_inbox *inbox, grpcdc_transport *transport,
         if (inbox->count < 1024 && *len <= GRPCDC_MAX_DATA_PAYLOAD - inbox->bytes)
             item = malloc(sizeof(*item));
         if (!item) {
-            reset_oversized(transport, get_u32(*raw, 1),
+            reset_call(transport, get_u32(*raw, 1),
                 grpcdc_status_make(GRPCDC_RESOURCE_EXHAUSTED, "server inbox full"));
             free(*raw);
             *raw = NULL;
@@ -1282,7 +1765,7 @@ static void server_poll_cancelled(server_stream_state *ss) {
         grpcdc_status dst = grpcdc_decode_frame(raw, raw_len, &frame);
         if (!grpcdc_status_is_ok(dst)) {
             if (dst.code == GRPCDC_RESOURCE_EXHAUSTED && get_u32(raw, 1) == ss->id) {
-                reset_oversized(ss->transport, ss->id, dst);
+                reset_call(ss->transport, ss->id, dst);
                 ss->cancelled = true;
                 free(raw);
                 return;
@@ -1323,26 +1806,15 @@ static grpcdc_status server_send_frame(server_stream_state *ss, uint8_t type,
                                        const uint8_t *payload, size_t len) {
     if (ss->connect_send) {
         if (type != GRPCDC_FRAME_DATA) return grpcdc_ok();
-        size_t offset = 0;
-        grpcdc_bytes msg;
-        grpcdc_status dst =
-            grpcdc_decode_data_message(payload, len, &offset, &msg);
-        if (!grpcdc_status_is_ok(dst)) return dst;
-        grpcdc_status sst = ss->connect_send(ss->connect_ctx, msg.data, msg.len);
-        grpcdc_bytes_free(&msg);
-        return sst;
+        uint8_t head[GRPCDC_HEADER_LEN];
+        grpcdc_status st = make_header(head, type, ss->id, payload, len);
+        if (!grpcdc_status_is_ok(st)) return st;
+        return ss->connect_send(ss->connect_ctx, payload, len);
     }
     server_poll_cancelled(ss);
     if (ss->cancelled)
         return grpcdc_status_make(GRPCDC_CANCELLED, "call cancelled");
-    grpcdc_bytes frame;
-    grpcdc_status st = grpcdc_encode_frame(type, ss->id, payload, len, &frame);
-    if (!grpcdc_status_is_ok(st)) return st;
-    int rc = ss->transport->send(ss->transport->ctx, frame.data, frame.len);
-    grpcdc_bytes_free(&frame);
-    if (rc != 0)
-        return grpcdc_status_make(GRPCDC_UNAVAILABLE, "transport send failed");
-    return grpcdc_ok();
+    return send_frame(ss->transport, type, ss->id, payload, len);
 }
 
 static grpcdc_status server_send_headers(server_stream_state *ss) {
@@ -1414,15 +1886,11 @@ static grpcdc_status server_send_trailers(server_stream_state *ss,
 
 grpcdc_status grpcdc_server_stream_send(grpcdc_server_stream *s,
                                         const uint8_t *msg, size_t len) {
+    if (s->state->struct_codec && !len)
+        return grpcdc_status_make(GRPCDC_INTERNAL, "struct response encode failed");
     grpcdc_status st = server_send_headers(s->state);
     if (!grpcdc_status_is_ok(st)) return st;
-    grpcdc_bytes payload;
-    st = grpcdc_encode_data_message(msg, len, &payload);
-    if (!grpcdc_status_is_ok(st)) return st;
-    st = server_send_frame(s->state, GRPCDC_FRAME_DATA, payload.data,
-                           payload.len);
-    grpcdc_bytes_free(&payload);
-    return st;
+    return server_send_frame(s->state, GRPCDC_FRAME_DATA, msg, len);
 }
 
 void grpcdc_server_stream_metadata(grpcdc_server_stream *s,
@@ -1460,7 +1928,7 @@ static int server_poll_live(server_stream_state *ss) {
     grpcdc_status dst = grpcdc_decode_frame(raw, raw_len, &frame);
     if (!grpcdc_status_is_ok(dst)) {
         if (dst.code == GRPCDC_RESOURCE_EXHAUSTED && get_u32(raw, 1) == ss->id) {
-            reset_oversized(ss->transport, ss->id, dst);
+            reset_call(ss->transport, ss->id, dst);
             ss->cancelled = true;
             free(raw);
             return 1;
@@ -1506,7 +1974,10 @@ int grpcdc_server_stream_recv(grpcdc_server_stream *s, grpcdc_bytes *out,
     *out = ss->requests[ss->request_pos];
     ss->requests[ss->request_pos].data = NULL; /* ownership moved */
     ss->requests[ss->request_pos].len = 0;
-    ss->request_pos++;
+    if (++ss->request_pos == ss->request_count) {
+        /* A long stream reuses its request slots as soon as they drain. */
+        ss->request_pos = ss->request_count = 0;
+    }
     *st = grpcdc_ok();
     return 1;
 }
@@ -1524,7 +1995,22 @@ void grpcdc_server_set_struct_codec(grpcdc_server *srv, bool enabled) {
     srv->struct_codec = enabled;
 }
 
-static bool g_current_struct_codec;
+typedef struct response_allocation {
+    struct response_allocation *next;
+    void *value;
+} response_allocation;
+static _Thread_local response_allocation **g_response_allocations;
+static _Thread_local bool g_current_struct_codec;
+
+bool grpcdc_server_defer_free(void *owned) {
+    if (!owned || !g_response_allocations) return false;
+    response_allocation *node = (response_allocation *)malloc(sizeof(*node));
+    if (!node) return false;
+    node->next = *g_response_allocations;
+    node->value = owned;
+    *g_response_allocations = node;
+    return true;
+}
 
 bool grpcdc_current_struct_codec(void) {
     return g_current_struct_codec;
@@ -1586,12 +2072,28 @@ grpcdc_trace_context grpcdc_server_stream_trace_context(grpcdc_server_stream *s)
     return s->state->trace;
 }
 
+static grpcdc_status send_response(grpcdc_server_stream *stream, grpcdc_status result,
+                                    grpcdc_bytes *response) {
+    server_stream_state *ss = stream->state;
+    for (size_t i = 0; i < result.headers_count; i++)
+        resp_add(&ss->resp_headers, &ss->resp_headers_count,
+                 result.headers[i].key, result.headers[i].value);
+    grpcdc_status st = grpcdc_server_stream_send(stream, response->data, response->len);
+    grpcdc_bytes_free(response);
+    return grpcdc_status_is_ok(st) ? result : st;
+}
+
 static void server_dispatch(grpcdc_server *srv, server_stream_state *ss) {
     if (srv->monitor) srv->monitor(srv->monitor_ctx, ss, ss->path, NULL);
     grpcdc_trace_context trace = grpcdc_trace_start(
         "server", ss->path ? ss->path : "",
         md_find(ss->metadata, ss->metadata_count, "traceparent"));
     ss->trace = trace;
+    grpcdc_trace_context saved_trace = g_current_trace;
+    bool saved_codec = g_current_struct_codec;
+    response_allocation *owned = NULL;
+    response_allocation **saved_allocations = g_response_allocations;
+    g_response_allocations = &owned;
     g_current_trace = trace;
     grpcdc_status st = grpcdc_ok();
     grpcdc_server_stream raw;
@@ -1626,21 +2128,7 @@ static void server_dispatch(grpcdc_server *srv, server_stream_state *ss) {
             st = ss->method->desc->unary(ss->method->impl, ss->metadata,
                                          ss->metadata_count, ss->requests[0],
                                          &resp);
-            if (grpcdc_status_is_ok(st)) {
-                for (size_t hi = 0; hi < st.headers_count; hi++)
-                    resp_add(&ss->resp_headers, &ss->resp_headers_count,
-                             st.headers[hi].key, st.headers[hi].value);
-                server_send_headers(ss);
-                grpcdc_bytes payload;
-                grpcdc_status est =
-                    grpcdc_encode_data_message(resp.data, resp.len, &payload);
-                if (grpcdc_status_is_ok(est)) {
-                    server_send_frame(ss, GRPCDC_FRAME_DATA, payload.data,
-                                      payload.len);
-                    grpcdc_bytes_free(&payload);
-                }
-                grpcdc_bytes_free(&resp);
-            }
+            if (grpcdc_status_is_ok(st)) st = send_response(&raw, st, &resp);
             break;
         }
         case 1: {
@@ -1657,21 +2145,7 @@ static void server_dispatch(grpcdc_server *srv, server_stream_state *ss) {
         case 2: {
             grpcdc_bytes resp = {0};
             st = ss->method->desc->client_stream(ss->method->impl, &raw, &resp);
-            if (grpcdc_status_is_ok(st)) {
-                for (size_t hi = 0; hi < st.headers_count; hi++)
-                    resp_add(&ss->resp_headers, &ss->resp_headers_count,
-                             st.headers[hi].key, st.headers[hi].value);
-                server_send_headers(ss);
-                grpcdc_bytes payload;
-                grpcdc_status est =
-                    grpcdc_encode_data_message(resp.data, resp.len, &payload);
-                if (grpcdc_status_is_ok(est)) {
-                    server_send_frame(ss, GRPCDC_FRAME_DATA, payload.data,
-                                      payload.len);
-                    grpcdc_bytes_free(&payload);
-                }
-                grpcdc_bytes_free(&resp);
-            }
+            if (grpcdc_status_is_ok(st)) st = send_response(&raw, st, &resp);
             break;
         }
         default: {
@@ -1679,12 +2153,19 @@ static void server_dispatch(grpcdc_server *srv, server_stream_state *ss) {
             break;
         }
     }
-    g_current_struct_codec = false;
-    memset(&g_current_trace, 0, sizeof(g_current_trace));
+    g_current_struct_codec = saved_codec;
+    g_current_trace = saved_trace;
+    g_response_allocations = saved_allocations;
     if (srv->monitor) srv->monitor(srv->monitor_ctx, ss, ss->path, grpcdc_status_name(st.code));
     grpcdc_trace_end("server", ss->path ? ss->path : "", &trace,
                      grpcdc_status_name(st.code));
     server_send_trailers(ss, st);
+    while (owned) {
+        response_allocation *next = owned->next;
+        free(owned->value);
+        free(owned);
+        owned = next;
+    }
 }
 
 static void server_free_stream_state(server_stream_state *done) {
@@ -1781,7 +2262,7 @@ grpcdc_status grpcdc_server_serve(grpcdc_server *srv,
         grpcdc_status dst = grpcdc_decode_frame(raw, raw_len, &frame);
         if (!grpcdc_status_is_ok(dst)) {
             if (dst.code == GRPCDC_RESOURCE_EXHAUSTED && active && get_u32(raw, 1) == active->id) {
-                reset_oversized(transport, active->id, dst);
+                reset_call(transport, active->id, dst);
                 server_free_stream_state(active);
                 active = NULL;
             }
@@ -1793,6 +2274,8 @@ grpcdc_status grpcdc_server_serve(grpcdc_server *srv,
             grpcdc_status pst =
                 grpcdc_parse_headers(frame.payload, frame.payload_len, &headers);
             if (!grpcdc_status_is_ok(pst) || !headers.path) {
+                reset_call(transport, frame.stream_id,
+                    grpcdc_status_make(GRPCDC_INVALID_ARGUMENT, "invalid request headers"));
                 grpcdc_headers_free(&headers);
                 free(raw);
                 continue;
@@ -1864,6 +2347,15 @@ grpcdc_status grpcdc_server_serve(grpcdc_server *srv,
             continue;
         }
         if (frame.type == GRPCDC_FRAME_DATA) {
+            if (active->request_count) {
+                /* Streaming requests are consumed live inside the handler. */
+                reset_call(transport, active->id,
+                    grpcdc_status_make(GRPCDC_INVALID_ARGUMENT, "expected one request"));
+                server_free_stream_state(active);
+                active = NULL;
+                free(raw);
+                continue;
+            }
             /* One DATA frame carries exactly one message (SPEC.md);
                a zero-length payload is a valid empty message. */
             size_t offset = 0;

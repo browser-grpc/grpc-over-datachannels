@@ -102,19 +102,19 @@ public class Endpoint {
         public CallContext(Map<String, String> metadata) {
             this.metadata = metadata == null ? Map.of() : metadata;
             java.time.Duration remaining = Codec.parseTimeout(this.metadata.get("grpc-timeout"));
-            this.deadlineNanos = remaining == null ? -1L : System.nanoTime() + remaining.toNanos();
+            this.deadlineNanos = remaining == null ? -1L : Codec.deadlineNanos(remaining);
         }
 
         /** Time left before the deadline, or null when unbounded. */
         public java.time.Duration timeRemaining() {
-            if (deadlineNanos < 0) {
+            if (deadlineNanos == -1L) {
                 return null;
             }
             return java.time.Duration.ofNanos(Math.max(0L, deadlineNanos - System.nanoTime()));
         }
 
         public boolean deadlineExceeded() {
-            return deadlineNanos >= 0 && System.nanoTime() - deadlineNanos >= 0;
+            return deadlineNanos != -1L && System.nanoTime() - deadlineNanos >= 0;
         }
     }
 

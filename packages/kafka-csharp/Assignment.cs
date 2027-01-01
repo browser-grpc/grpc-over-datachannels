@@ -21,34 +21,32 @@ public sealed class Assignment : IMarshaler, IUnmarshaler {
         if (GenerationId != 0) { w.Tag(1, 0); w.Varint(GenerationId); }
         w.StringField(2, MemberId);
         if (Partitions != null) foreach (var x in Partitions) w.BytesField(3, x.MarshalDc());
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         GenerationId = 0;
         MemberId = "";
         Partitions = new System.Collections.Generic.List<TopicPartition>();
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: {
                     GenerationId = (int) field.VarintValue;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     MemberId = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     var item = new TopicPartition();
                     item.UnmarshalDc(field.BytesValue);
                     Partitions.Add(item);
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

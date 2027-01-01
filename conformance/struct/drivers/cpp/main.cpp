@@ -5,6 +5,7 @@
 
 #include "msgs_messages.hpp"
 #include "msgs_struct.hpp"
+#include <fstream>
 #include "msgs2_messages.hpp"
 #include "msgs2_struct.hpp"
 
@@ -17,11 +18,40 @@ static std::string Hex(const grpcdc::Bytes& b) {
     return out;
 }
 
+static grpcdc::Bytes Unhex(const std::string& hex) {
+    grpcdc::Bytes out;
+    for (std::size_t i = 0; i + 1 < hex.size(); i += 2)
+        out.push_back(static_cast<std::uint8_t>(std::stoi(hex.substr(i, 2), nullptr, 16)));
+    return out;
+}
+
+template <typename Message>
+static void CheckProtobuf(const char* path) {
+    std::ifstream file(path);
+    if (!file) throw std::runtime_error("missing corpus");
+    std::string source, expected;
+    int i = 0;
+    while (file >> source >> expected) {
+        ++i;
+        Message message;
+        auto bytes = Unhex(source);
+        try {
+            message.UnmarshalDc(bytes);
+        } catch (const std::invalid_argument&) {
+            if (expected == "-") continue;
+            throw;
+        }
+        if (Hex(message.MarshalDc()) != expected)
+            throw std::runtime_error(std::string(path) + " vector " + std::to_string(i));
+    }
+    if (!i) throw std::runtime_error("empty corpus");
+}
+
 int main(int argc, char** argv) {
+    CheckProtobuf<Inner>(argv[3]);
+    CheckProtobuf<WireSample>(argv[4]);
     std::string goldenHex = argv[1];
-    grpcdc::Bytes golden;
-    for (std::size_t i = 0; i + 1 < goldenHex.size(); i += 2)
-        golden.push_back(static_cast<std::uint8_t>(std::stoi(goldenHex.substr(i, 2), nullptr, 16)));
+    auto golden = Unhex(goldenHex);
 
     auto mk = [](const char* v, std::int32_t n) {
         Inner in; in.v = v; in.n = n; return in;
@@ -42,6 +72,12 @@ int main(int argc, char** argv) {
     m.stamp = 123456789;
     m.delta = -77;
 
+#ifdef GRPCDC_STRUCT_CODEC
+    // The Wasm channel uses the virtual API, as well as the static helper.
+    Outer via_channel;
+    via_channel.UnmarshalStruct(golden);
+    if (via_channel.MarshalStruct() != golden) return 1;
+#endif
     auto got = OuterStruct::Marshal(m);
     if (Hex(got) != goldenHex) {
         std::printf("MARSHAL_MISMATCH\n got %s\nwant %s\n", Hex(got).c_str(), goldenHex.c_str());
@@ -54,9 +90,7 @@ int main(int argc, char** argv) {
     }
 
     std::string golden2Hex = argv[2];
-    grpcdc::Bytes golden2;
-    for (std::size_t i = 0; i + 1 < golden2Hex.size(); i += 2)
-        golden2.push_back(static_cast<std::uint8_t>(std::stoi(golden2Hex.substr(i, 2), nullptr, 16)));
+    auto golden2 = Unhex(golden2Hex);
 
     P2 p2;
     p2.name = "req";

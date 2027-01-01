@@ -15,8 +15,10 @@ local transport = stdioModule.StdioTransport.new(io.stdin, io.stdout)
 local server = serverModule.Server.new()
 testStubs.registerTestServiceServer(server, impl)
 orcaStubs.registerOpenRcaServiceServer(server, impl)
-local endpoint = server:serveTransport(transport)
-impl.pumpFn = function() endpoint:pump() end
-while not transport.eof do
-  endpoint:pump()
+if os.getenv("GRPC_DC_LUA_SESSION") == "1" then
+  transport:enablePolling()
+  require("grpcdc.session").serve(server, transport)
+else
+  local endpoint = server:serveTransport(transport)
+  while not transport.eof do endpoint:pump() end
 end

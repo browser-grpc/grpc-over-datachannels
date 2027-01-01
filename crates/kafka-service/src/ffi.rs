@@ -14,19 +14,22 @@
 //! - `kafka_native_stream_new(handle, method, req, len)` -> stream
 //! - `kafka_native_stream_next(stream, &out, &out_len)`
 //!   -> 1 item, 0 end, -1 error
+//! - `kafka_native_stream_cancel(stream)` interrupts a pending read
 //! - `kafka_native_stream_free(stream)`
 //! - `kafka_native_bytes_free(ptr, len)` frees out buffers
 //!
 //! SASL/TLS are available through `kafka_native_new_v2`
 //! and its `KafkaNativeConfig` struct.
 
-use kafka_native::client::KafkaConfig;
 use crate::service::KafkaService;
 use crate::stub::Kafka;
 use futures_util::StreamExt;
-use grpc_dc::{CallCtx, Message, Status};
+use grpc_dc::{CallCtx, Status};
+use kafka_native::client::KafkaConfig;
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
 
 pub struct KafkaHandle {
     rt: tokio::runtime::Runtime,
@@ -34,7 +37,62 @@ pub struct KafkaHandle {
 }
 
 pub struct StreamHandle {
-    rx: std::sync::mpsc::Receiver<Result<Vec<u8>, String>>,
+    rx: Mutex<mpsc::Receiver<Result<Vec<u8>, Status>>>,
+    producer: tokio::task::JoinHandle<()>,
+    cancelled: AtomicBool,
+}
+
+impl StreamHandle {
+    fn new(
+        runtime: &tokio::runtime::Runtime,
+        mut stream: futures_util::stream::BoxStream<'static, Result<Vec<u8>, Status>>,
+    ) -> Self {
+        // Reserve the sole slot before fetching. A paused native caller
+        // cannot cause another fetch, or block a Tokio worker on a send.
+        let (tx, rx) = mpsc::channel(1);
+        let producer = runtime.spawn(async move {
+            while let Ok(slot) = tx.reserve().await {
+                let Some(item) = stream.next().await else {
+                    break;
+                };
+                let terminal = item.is_err();
+                slot.send(item);
+                if terminal {
+                    break;
+                }
+            }
+        });
+        Self {
+            rx: Mutex::new(rx),
+            producer,
+            cancelled: AtomicBool::new(false),
+        }
+    }
+
+    fn cancel(&self) {
+        if !self.cancelled.swap(true, Ordering::AcqRel) {
+            // Wake a reader even if the topic is idle and fetch is pending.
+            self.producer.abort();
+        }
+    }
+
+    fn next(&self) -> Option<Result<Vec<u8>, Status>> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        let item = self.rx.lock().expect("stream receiver").blocking_recv();
+        if self.cancelled.load(Ordering::Acquire) {
+            None
+        } else {
+            item
+        }
+    }
+}
+
+impl Drop for StreamHandle {
+    fn drop(&mut self) {
+        self.cancel();
+    }
 }
 
 thread_local! {
@@ -86,11 +144,7 @@ fn bytes<'a>(p: *const u8, len: usize) -> &'a [u8] {
     unsafe { std::slice::from_raw_parts(p, len) }
 }
 
-async fn dispatch_unary(
-    svc: &KafkaService,
-    method: &str,
-    req: &[u8],
-) -> Result<Vec<u8>, Status> {
+async fn dispatch_unary(svc: &KafkaService, method: &str, req: &[u8]) -> Result<Vec<u8>, Status> {
     macro_rules! unary {
         ($m:ident, $Req:ident) => {{
             let r = crate::pb::$Req::decode(req)?;
@@ -205,11 +259,13 @@ pub unsafe extern "C" fn kafka_native_new_v2(cfg: *const KafkaNativeConfig) -> *
                     username: user,
                     password: pass,
                 }),
-                "SCRAM-SHA-256" | "SCRAM-SHA-512" => Some(kafka_native::client::SaslConfig::Scram {
-                    mechanism: mech,
-                    username: user,
-                    password: pass,
-                }),
+                "SCRAM-SHA-256" | "SCRAM-SHA-512" => {
+                    Some(kafka_native::client::SaslConfig::Scram {
+                        mechanism: mech,
+                        username: user,
+                        password: pass,
+                    })
+                }
                 other => {
                     return fail(
                         &format!("kafka ffi: unknown sasl mechanism {other}"),
@@ -344,45 +400,41 @@ pub unsafe extern "C" fn kafka_native_stream_new(
     };
     let req = bytes(req, req_len).to_vec();
     let svc = handle.service.clone();
-    let opened: Result<
-        futures_util::stream::BoxStream<'static, Result<Vec<u8>, Status>>,
-        Status,
-    > = handle.rt.block_on(async move {
-        match method.as_str() {
-            "Consume" => {
-                let r = crate::pb::ConsumeRequest::decode(&req)?;
-                Kafka::consume(&*svc, r, ctx(&method))
-                    .await
-                    .map(|s| s.map(|i| i.map(|m| m.encode())).boxed())
+    let opened: Result<futures_util::stream::BoxStream<'static, Result<Vec<u8>, Status>>, Status> =
+        handle.rt.block_on(async move {
+            match method.as_str() {
+                "Consume" => {
+                    let r = crate::pb::ConsumeRequest::decode(&req)?;
+                    Kafka::consume(&*svc, r, ctx(&method))
+                        .await
+                        .map(|s| s.map(|i| i.map(|m| m.encode())).boxed())
+                }
+                "Subscribe" => {
+                    let r = crate::pb::GroupSubscribeRequest::decode(&req)?;
+                    Kafka::subscribe(&*svc, r, ctx(&method))
+                        .await
+                        .map(|s| s.map(|i| i.map(|m| m.encode())).boxed())
+                }
+                other => Err(Status::invalid_argument(format!(
+                    "kafka ffi: not a streaming method {other}"
+                ))),
             }
-            "Subscribe" => {
-                let r = crate::pb::GroupSubscribeRequest::decode(&req)?;
-                Kafka::subscribe(&*svc, r, ctx(&method))
-                    .await
-                    .map(|s| s.map(|i| i.map(|m| m.encode())).boxed())
-            }
-            other => Err(Status::invalid_argument(format!(
-                "kafka ffi: not a streaming method {other}"
-            ))),
-        }
-    });
-    let mut stream = match opened {
-        Ok(s) => s,
-        Err(e) => return fail(&format!("{e:?}"), std::ptr::null_mut()),
-    };
-    let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<u8>, String>>();
-    handle.rt.spawn(async move {
-        while let Some(item) = stream.next().await {
-            let sent = match item {
-                Ok(bytes) => tx.send(Ok(bytes)),
-                Err(e) => tx.send(Err(format!("{e:?}"))),
-            };
-            if sent.is_err() {
-                break;
-            }
-        }
-    });
-    Box::into_raw(Box::new(StreamHandle { rx }))
+        });
+    match opened {
+        Ok(stream) => Box::into_raw(Box::new(StreamHandle::new(&handle.rt, stream))),
+        Err(e) => fail(&format!("{e:?}"), std::ptr::null_mut()),
+    }
+}
+
+/// Interrupt a blocking read without freeing the stream.
+///
+/// # Safety
+/// The stream must remain live. May race with next, never with free.
+#[no_mangle]
+pub unsafe extern "C" fn kafka_native_stream_cancel(stream: *mut StreamHandle) {
+    if let Some(stream) = unsafe { stream.as_ref() } {
+        stream.cancel();
+    }
 }
 
 /// # Safety
@@ -398,13 +450,13 @@ pub unsafe extern "C" fn kafka_native_stream_next(
         Some(s) => s,
         None => return fail("kafka ffi: null stream", -1),
     };
-    match stream.rx.recv() {
-        Ok(Ok(bytes)) => {
+    match stream.next() {
+        Some(Ok(bytes)) => {
             unsafe { take_out(bytes, out, out_len) };
             1
         }
-        Ok(Err(e)) => fail(&e, -1),
-        Err(_) => 0,
+        Some(Err(e)) => fail(&format!("{e:?}"), -1),
+        None => 0,
     }
 }
 
@@ -443,4 +495,108 @@ fn _assert_send(handle: &KafkaHandle) {
     fn is_send<T: Send>() {}
     is_send::<KafkaHandle>();
     let _ = handle as *const KafkaHandle as *const c_void;
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use futures_util::stream;
+    use std::sync::mpsc as signal;
+    use std::time::Duration;
+
+    const WAIT: Duration = Duration::from_secs(2);
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn waits_for_capacity_before_polling_again() {
+        let rt = runtime();
+        let (tx, rx) = signal::channel();
+        let stream = stream::iter(0..10_u8).map(move |i| {
+            tx.send(i).unwrap();
+            Ok(vec![i])
+        });
+        let handle = StreamHandle::new(&rt, stream.boxed());
+        for i in 0..10 {
+            assert_eq!(rx.recv_timeout(WAIT).unwrap(), i);
+            // A barrier on the single runtime worker gives the producer
+            // a chance to poll ahead if it did not wait for the reader.
+            rt.block_on(rt.spawn(async {})).unwrap();
+            assert!(rx.try_recv().is_err());
+            assert_eq!(handle.next().unwrap().unwrap(), vec![i]);
+        }
+        assert!(handle.next().is_none());
+    }
+
+    #[test]
+    fn cancellation_wakes_an_idle_native_reader() {
+        let rt = runtime();
+        let (tx, rx) = signal::channel();
+        let stream = stream::poll_fn(move |_| {
+            tx.send(()).unwrap();
+            std::task::Poll::Pending
+        });
+        let handle = Arc::new(StreamHandle::new(&rt, stream.boxed()));
+        rx.recv_timeout(WAIT).unwrap();
+        let (tx, rx) = signal::channel();
+        let read = handle.clone();
+        let reader = std::thread::spawn(move || {
+            let mut out = std::ptr::null_mut();
+            let mut len = 0;
+            let rc = unsafe {
+                kafka_native_stream_next(Arc::as_ptr(&read).cast_mut(), &mut out, &mut len)
+            };
+            tx.send((rc, out.is_null(), len)).unwrap();
+        });
+        let deadline = std::time::Instant::now() + WAIT;
+        while handle.rx.try_lock().is_ok() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        for _ in 0..2 {
+            unsafe { kafka_native_stream_cancel(Arc::as_ptr(&handle).cast_mut()) };
+        }
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), (0, true, 0));
+        reader.join().unwrap();
+        assert!(handle.next().is_none());
+    }
+
+    #[test]
+    fn drop_releases_idle_fetch_and_queued_responses() {
+        let rt = runtime();
+        for ready in [true, false] {
+            let (tx, rx) = signal::channel();
+            let stream = stream::poll_fn(move |_| {
+                tx.send(()).unwrap();
+                if ready {
+                    std::task::Poll::Ready(Some(Ok(vec![42])))
+                } else {
+                    std::task::Poll::Pending
+                }
+            });
+            let handle = StreamHandle::new(&rt, stream.boxed());
+            rx.recv_timeout(WAIT).unwrap();
+            drop(handle);
+            assert_eq!(
+                rx.recv_timeout(WAIT),
+                Err(signal::RecvTimeoutError::Disconnected)
+            );
+        }
+    }
+
+    #[test]
+    fn first_error_ends_the_stream() {
+        let rt = runtime();
+        let err = Status::invalid_argument("bad offset");
+        let stream = stream::iter([Err(err.clone()), Ok(vec![1])]);
+        let handle = StreamHandle::new(&rt, stream.boxed());
+        assert_eq!(handle.next(), Some(Err(err)));
+        assert!(handle.next().is_none());
+    }
 }

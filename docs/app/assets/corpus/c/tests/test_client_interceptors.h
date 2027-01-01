@@ -61,7 +61,76 @@ static void *interceptor_server_main(void *arg) {
     return NULL;
 }
 
+/* Control the terminal frame independently of the first response.
+   A single-response client must not send CANCELLED after its DATA. */
+typedef struct {
+    int replies, terminal, reads, cancelled;
+} scripted_response;
+
+static int scripted_send(void *ctx, const uint8_t *data, size_t len) {
+    grpcdc_frame frame;
+    if (!grpcdc_status_is_ok(grpcdc_decode_frame(data, len, &frame))) return -1;
+    if (frame.type == GRPCDC_FRAME_RST) ((scripted_response *)ctx)->cancelled++;
+    return 0;
+}
+
+static int scripted_recv(void *ctx, uint8_t **data, size_t *len) {
+    scripted_response *peer = (scripted_response *)ctx;
+    grpcdc_bytes frame;
+    grpcdc_status st;
+    if (peer->reads++ < peer->replies) {
+        EchoResponse value;
+        EchoResponse_init(&value);
+        value.message = "reply";
+        EchoPbBytes body = EchoResponse_marshal(&value);
+        st = grpcdc_encode_frame(GRPCDC_FRAME_DATA, 1, body.data, body.len, &frame);
+        free(body.data);
+    } else if (peer->terminal < 0) {
+        return -1;
+    } else {
+        st = grpcdc_status_frame(GRPCDC_FRAME_TRAILERS, 1,
+            grpcdc_status_make(peer->terminal, "final status"), &frame);
+    }
+    if (!grpcdc_status_is_ok(st)) return -1;
+    *data = frame.data;
+    *len = frame.len;
+    return 0;
+}
+
+static void single_response_case(int replies, int terminal, int expected) {
+    for (int streaming = 0; streaming <= 1; ++streaming) {
+        scripted_response peer = {replies, terminal, 0, 0};
+        grpcdc_transport transport = {&peer, scripted_send, scripted_recv, NULL};
+        grpcdc_channel channel;
+        grpcdc_channel_init(&channel, &transport);
+        EchoClient client = {&channel};
+        EchoRequest req;
+        EchoRequest_init(&req);
+        EchoResponse resp;
+        EchoResponse_init(&resp);
+        grpcdc_status st = streaming
+            ? EchoClient_client_stream(&client, &req, 1, &resp, NULL, 0, 0)
+            : EchoClient_unary(&client, &req, &resp, NULL, 0, 0);
+        check(st.code == expected, "single-response final status");
+        if (!expected) {
+            check(strcmp(resp.message, "reply") == 0, "single-response body");
+            free((void *)resp.message);
+        } else {
+            check(!*resp.message, "discard response on terminal failure");
+        }
+        if (terminal == GRPCDC_NOT_FOUND)
+            check(strcmp(st.message, "final status") == 0, "single-response error detail");
+        check(peer.cancelled == (replies > 1), "cancel only an unfinished extra response");
+    }
+}
+
 static void test_client_interceptors(void) {
+    single_response_case(1, GRPCDC_NOT_FOUND, GRPCDC_NOT_FOUND);
+    single_response_case(1, 0, 0);
+    single_response_case(0, 0, GRPCDC_INTERNAL);
+    single_response_case(2, 0, GRPCDC_INTERNAL);
+    single_response_case(1, -1, GRPCDC_UNAVAILABLE);
+
     grpcdc_memory_pair *pair = grpcdc_memory_pair_new();
     grpcdc_transport a, b;
     grpcdc_memory_pair_transports(pair, &a, &b);

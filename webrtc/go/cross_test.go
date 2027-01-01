@@ -8,11 +8,10 @@ package dcwebrtc
 import (
 	"bufio"
 	"fmt"
-	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,14 +26,64 @@ func repoPath(t *testing.T, rel string) string {
 	return abs
 }
 
-func freePort(t *testing.T) int {
+func externalHarness(t *testing.T, path string) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	bin := repoPath(t, path)
+	_, err := os.Stat(bin)
+	if err == nil && strings.HasSuffix(bin, ".mjs") {
+		_, err = exec.LookPath("node")
+	}
+	if err != nil {
+		if os.Getenv("GRPC_DC_REQUIRE_ORACLE") != "" {
+			t.Fatal(err)
+		}
+		t.Skip(err)
+	}
+	return bin
+}
+
+func startHarness(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+}
+
+// The harness binds UDP port zero and announces the actual endpoint.
+// Start the handshake timer only after both binaries have been built.
+func echoServer(t *testing.T, cmd *exec.Cmd) string {
+	t.Helper()
+	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
-	return listener.Addr().(*net.TCPAddr).Port
+	startHarness(t, cmd)
+	ready := make(chan string, 1)
+	go func() {
+		defer close(ready)
+		scan := bufio.NewScanner(stderr)
+		for scan.Scan() {
+			line := scan.Text()
+			fmt.Fprintln(os.Stderr, line)
+			if port, ok := strings.CutPrefix(line, "LISTENING "); ok {
+				ready <- port
+			}
+		}
+	}()
+	select {
+	case port := <-ready:
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			t.Fatalf("UDP harness did not announce a bound port: %q", port)
+		}
+		return port
+	case <-time.After(30 * time.Second):
+		t.Fatal("UDP harness did not become ready")
+		return ""
+	}
 }
 
 // runEchoClient drives an echo-client harness: writes line, expects reply.
@@ -49,10 +98,7 @@ func runEchoClient(t *testing.T, cmd *exec.Cmd, line string) string {
 		t.Fatal(err)
 	}
 	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Skipf("harness unavailable: %v", err)
-	}
-	defer cmd.Process.Kill()
+	startHarness(t, cmd)
 	go func() {
 		fmt.Fprintln(stdin, line)
 	}()
@@ -84,46 +130,26 @@ func buildGoHarness(t *testing.T, name string) string {
 	cmd := exec.Command("go", "build", "-o", out, "./cmd/"+name)
 	cmd.Dir = "."
 	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("go build %s: %v (%s)", name, err, output)
+		t.Fatalf("go build %s: %v (%s)", name, err, output)
 	}
 	return out
 }
 
 func TestCrossJsDcEchoGoClient(t *testing.T) {
-	harness := repoPath(t, "webrtc/js/examples/dc_echo.mjs")
-	if _, err := os.Stat(harness); err != nil {
-		t.Skip("JS harness missing")
-	}
-	port := freePort(t)
-	server := exec.Command("node", harness, "server", fmt.Sprint(port))
-	server.Stderr = os.Stderr
-	if err := server.Start(); err != nil {
-		t.Skipf("node unavailable: %v", err)
-	}
-	defer server.Process.Kill()
-	time.Sleep(500 * time.Millisecond)
-	clientBin := buildGoHarness(t, "dc_echo")
-	reply := runEchoClient(t, exec.Command(clientBin, "client", fmt.Sprint(port)), "go to js")
+	harness := externalHarness(t, "webrtc/js/examples/dc_echo.mjs")
+	client := buildGoHarness(t, "dc_echo")
+	port := echoServer(t, exec.Command("node", harness, "server", "0"))
+	reply := runEchoClient(t, exec.Command(client, "client", port), "go to js")
 	if reply != "re:go to js" {
 		t.Fatalf("reply = %q", reply)
 	}
 }
 
 func TestCrossJsDcEchoGoServer(t *testing.T) {
-	harness := repoPath(t, "webrtc/js/examples/dc_echo.mjs")
-	if _, err := os.Stat(harness); err != nil {
-		t.Skip("JS harness missing")
-	}
-	port := freePort(t)
-	serverBin := buildGoHarness(t, "dc_echo")
-	server := exec.Command(serverBin, "server", fmt.Sprint(port))
-	server.Stderr = os.Stderr
-	if err := server.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer server.Process.Kill()
-	time.Sleep(500 * time.Millisecond)
-	reply := runEchoClient(t, exec.Command("node", harness, "client", fmt.Sprint(port)), "js to go")
+	harness := externalHarness(t, "webrtc/js/examples/dc_echo.mjs")
+	server := buildGoHarness(t, "dc_echo")
+	port := echoServer(t, exec.Command(server, "server", "0"))
+	reply := runEchoClient(t, exec.Command("node", harness, "client", port), "js to go")
 	if reply != "re:js to go" {
 		t.Fatalf("reply = %q", reply)
 	}
@@ -134,61 +160,33 @@ func peerFiles(t *testing.T) (string, string) {
 	return filepath.Join(dir, "offer.sdp"), filepath.Join(dir, "answer.sdp")
 }
 
-func TestCrossJsPeerGoOfferer(t *testing.T) {
-	jsHarness := repoPath(t, "webrtc/js/examples/peer_echo.mjs")
-	if _, err := os.Stat(jsHarness); err != nil {
-		t.Skip("JS peer harness missing")
-	}
-	offer, answer := peerFiles(t)
-	answerer := exec.Command("node", jsHarness, "answerer", offer, answer)
-	answerer.Stderr = os.Stderr
-	if err := answerer.Start(); err != nil {
-		t.Skipf("node unavailable: %v", err)
-	}
-	defer answerer.Process.Kill()
+func crossPeer(t *testing.T, goOffers bool, line string, other ...string) {
+	t.Helper()
 	goBin := buildGoHarness(t, "peer_echo")
-	reply := runEchoClient(t, exec.Command(goBin, "offerer", offer, answer), "go peer to js peer")
-	if reply != "re:go peer to js peer" {
+	offer, answer := peerFiles(t)
+	offerer, answerer := []string{goBin}, other
+	if !goOffers {
+		offerer, answerer = answerer, offerer
+	}
+	peer := func(argv []string, role string) *exec.Cmd {
+		return exec.Command(argv[0], append(argv[1:], role, offer, answer)...)
+	}
+	server := peer(answerer, "answerer")
+	server.Stderr = os.Stderr
+	startHarness(t, server)
+	if reply := runEchoClient(t, peer(offerer, "offerer"), line); reply != "re:"+line {
 		t.Fatalf("reply = %q", reply)
 	}
+}
+
+func TestCrossJsPeerGoOfferer(t *testing.T) {
+	crossPeer(t, true, "go peer to js peer", "node", externalHarness(t, "webrtc/js/examples/peer_echo.mjs"))
 }
 
 func TestCrossJsPeerGoAnswerer(t *testing.T) {
-	jsHarness := repoPath(t, "webrtc/js/examples/peer_echo.mjs")
-	if _, err := os.Stat(jsHarness); err != nil {
-		t.Skip("JS peer harness missing")
-	}
-	offer, answer := peerFiles(t)
-	goBin := buildGoHarness(t, "peer_echo")
-	answerer := exec.Command(goBin, "answerer", offer, answer)
-	answerer.Stderr = os.Stderr
-	if err := answerer.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer answerer.Process.Kill()
-	reply := runEchoClient(t, exec.Command("node", jsHarness, "offerer", offer, answer), "js peer to go peer")
-	if reply != "re:js peer to go peer" {
-		t.Fatalf("reply = %q", reply)
-	}
+	crossPeer(t, false, "js peer to go peer", "node", externalHarness(t, "webrtc/js/examples/peer_echo.mjs"))
 }
 
 func TestCrossRustPeerGoOfferer(t *testing.T) {
-	rustHarness := repoPath(t, "webrtc/rust/target/debug/examples/peer_echo")
-	if _, err := os.Stat(rustHarness); err != nil {
-		t.Skip("Rust peer_echo not built")
-	}
-	offer, answer := peerFiles(t)
-	answerer := exec.Command(rustHarness, "answerer", offer, answer)
-	answerer.Stderr = os.Stderr
-	if err := answerer.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer answerer.Process.Kill()
-	goBin := buildGoHarness(t, "peer_echo")
-	reply := runEchoClient(t, exec.Command(goBin, "offerer", offer, answer), "go peer to rust peer")
-	if reply != "re:go peer to rust peer" {
-		t.Fatalf("reply = %q", reply)
-	}
+	crossPeer(t, true, "go peer to rust peer", externalHarness(t, "webrtc/rust/target/debug/examples/peer_echo"))
 }
-
-var _ = io.EOF

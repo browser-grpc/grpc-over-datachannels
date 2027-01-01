@@ -3,6 +3,13 @@
 //! Crypto tables below were computed by the metaprogram (integer roots,
 //! GF(2^8) inversion, CRC polynomial expansion) and asserted by the generator's test suite.
 
+pub const MAX_SIDECAR_FRAME: usize = 16 * 1024 * 1024 + 9;
+
+pub const DC_CHUNK_MAGIC: u8 = 240;
+pub const DC_CHUNK_FINAL: u8 = 1;
+pub const MAX_DC_CHUNK_PAYLOAD: usize = 65536;
+pub const MAX_DC_ASSEMBLY_BYTES: usize = 4 * 16 * 1024 * 1024;
+
 pub mod stun_msg {
     pub const BINDING_REQUEST: u16 = 0x0001;
     pub const BINDING_SUCCESS: u16 = 0x0101;

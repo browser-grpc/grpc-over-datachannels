@@ -37,6 +37,114 @@ class CallClosed extends \Exception
 {
 }
 
+/** Native FFI stays dormant until explicitly selected at startup. */
+final class RustControl
+{
+    private static ?\FFI $lib = null;
+    private static ?\FFI $struct = null;
+    private static bool $browser = false;
+
+    public static function enableBrowser(): void
+    {
+        if (!function_exists("post_message_to_js") || PHP_INT_SIZE < 8) {
+            throw new \RuntimeException("Rust browser control requires php-wasm with 64-bit integers");
+        }
+        self::$lib = self::$struct = null;
+        self::$browser = true;
+    }
+
+    public static function enabled(): bool
+    {
+        return self::$lib !== null || self::$browser;
+    }
+
+    public static function browser(): bool
+    {
+        return self::$browser;
+    }
+
+    /** String-only bridge. Binary arguments use base64. Send 64-bit integers as two words. */
+    public static function invoke(string $name, string $text = "", int $a = 0, int $b = 0, int $c = 0): string
+    {
+        $input = json_encode([$name, $text, $a, $b, $c], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+        $result = \post_message_to_js($input);
+        if (!is_string($result)) throw new \RuntimeException("Rust browser control failed");
+        return $result;
+    }
+
+    /** Decode a signed count and the fixed-size output of a VM call. */
+    public static function counted(string $result): array
+    {
+        $raw = base64_decode($result, true);
+        if ($raw === false || strlen($raw) < 4) throw new \RuntimeException("invalid Rust browser result");
+        $n = unpack("V", $raw)[1];
+        return [$n > 0x7fffffff ? $n - 0x100000000 : $n, substr($raw, 4)];
+    }
+
+    public static function enable(?string $path = null, ?string $structPath = null): void
+    {
+        if (!class_exists(\FFI::class)) {
+            throw new \RuntimeException("Rust control requires PHP FFI in this process");
+        }
+        $structPath ??= getenv("GRPCDC_STRUCTDC_LIB") ?: "";
+        $codec = $structPath === "" ? null : \FFI::cdef(<<<'CDEF'
+int32_t grpcdc_struct_encode(const char *desc, size_t desc_len, const char *type_name, size_t type_len, const char *input, size_t input_len, uint8_t **out, size_t *out_len, char **err_out);
+int32_t grpcdc_struct_decode(const char *desc, size_t desc_len, const char *type_name, size_t type_len, const char *input, size_t input_len, uint8_t **out, size_t *out_len, char **err_out);
+void grpcdc_struct_free(uint8_t *ptr, size_t len);
+void grpcdc_struct_error_free(char *ptr);
+CDEF, $structPath);
+        self::$lib = \FFI::cdef(<<<'CDEF'
+int64_t dc_control_timeout_parts(const char *text, size_t len, uint32_t *nanos);
+size_t dc_control_timeout_encode(uint64_t ms, uint8_t *out, size_t cap);
+int32_t dc_control_traceparent(const char *text, size_t len);
+int64_t dc_control_frame_write(uint64_t kind, uint64_t id, uint64_t len, uint8_t *out, size_t cap);
+int64_t dc_control_frame_read(const char *header, size_t size, uint64_t total);
+int64_t dc_control_json(int32_t op, const char *data, size_t len, uint8_t *out, size_t cap);
+size_t dc_control_pb_write(uint64_t value, uint8_t *out, size_t cap);
+int64_t dc_control_pb_scan(const char *prefix, size_t size, size_t total, int32_t wire, uint8_t *out, size_t cap);
+CDEF, $path ?? (getenv("GRPC_DC_CONNECT_LIB") ?: "libdc_connect.so"));
+        self::$struct = $codec;
+        self::$browser = false;
+    }
+
+    public static function structLibrary(): ?\FFI
+    {
+        return self::$struct;
+    }
+
+    public static function library(): ?\FFI
+    {
+        return self::$lib;
+    }
+
+    public static function pbWrite(int $value): string
+    {
+        if (self::$browser) {
+            return base64_decode(self::invoke("pbWrite", "", $value & 0xffffffff, $value >> 32), true);
+        }
+        $out = self::$lib->new("uint8_t[10]");
+        $n = self::$lib->dc_control_pb_write($value, $out, 10);
+        return \FFI::string($out, $n);
+    }
+
+    /** @return array{int, int, int, int} size, tag, payload start, scalar bits */
+    public static function pbScan(string $data, int $pos, int $wire): array
+    {
+        $prefix = substr($data, $pos, 20);
+        $total = strlen($data) - $pos;
+        if (self::$browser) {
+            [$n, $raw] = self::counted(self::invoke("pbScan", base64_encode($prefix), $total, $wire));
+        } else {
+            $out = self::$lib->new("uint8_t[16]");
+            $n = self::$lib->dc_control_pb_scan($prefix, strlen($prefix), $total, $wire, $out, 16);
+            $raw = \FFI::string($out, 16);
+        }
+        if ($n <= 0) throw new \InvalidArgumentException("invalid protobuf field");
+        $v = unpack("Vtag/Vstart/Pbits", $raw);
+        return [$n, $v["tag"], $v["start"], $v["bits"]];
+    }
+}
+
 /** Canonical status names and conversions. */
 final class Status
 {
@@ -98,6 +206,12 @@ final class Status
     {
         if ($value === null) {
             return null;
+        }
+        if (RustControl::enabled()) {
+            $sampled = RustControl::browser()
+                ? (int)RustControl::invoke("traceparent", $value)
+                : RustControl::library()->dc_control_traceparent($value, strlen($value));
+            return $sampled < 0 ? null : [substr($value, 3, 32), substr($value, 36, 16), (bool)$sampled];
         }
         $parts = explode("-", $value, 5);
         if (count($parts) < 4 || ($parts[0] === "00" && count($parts) !== 4)
@@ -225,13 +339,29 @@ final class Codec
     /** Build one DataChannel message: header + payload. */
     public static function encodeFrame(int $frameType, int $streamId, string $payload): string
     {
-        if (!in_array($frameType, Wire::FRAME_NAMES, true)) {
-            throw new StatusError(Wire::CODE_INVALID_ARGUMENT, "unknown frame type $frameType");
+        $size = strlen($payload);
+        if (RustControl::browser()) {
+            [$result, $head] = $frameType < 0 || $frameType > 255 ? [-4, ""] :
+                RustControl::counted(RustControl::invoke("frameWrite", "", $frameType, $streamId & 0xffffffff, $size));
+            if ($result === self::HEADER_LEN) return $head . $payload;
+        } elseif ($native = RustControl::library()) {
+            $head = $native->new("uint8_t[" . self::HEADER_LEN . "]");
+            $result = $native->dc_control_frame_write($frameType, $streamId & 0xffffffff, $size, $head, self::HEADER_LEN);
+            if ($result === self::HEADER_LEN) return \FFI::string($head, self::HEADER_LEN) . $payload;
+        } elseif (!in_array($frameType, Wire::FRAME_NAMES, true)) {
+            $result = -4;
+        } elseif ($frameType === Wire::FRAME_DATA && $size > self::MAX_DATA_PAYLOAD) {
+            $result = -3;
+        } elseif ($size > 0xffffffff) {
+            $result = -5;
+        } else {
+            return pack("CNN", $frameType, $streamId, $size) . $payload;
         }
-        if ($frameType === Wire::FRAME_DATA && strlen($payload) > self::MAX_DATA_PAYLOAD) {
+        if ($result === -3) {
             throw new StatusError(Wire::CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB");
         }
-        return pack("CNN", $frameType, $streamId, strlen($payload)) . $payload;
+        throw new StatusError(Wire::CODE_INVALID_ARGUMENT,
+            $result === -4 ? "unknown frame type $frameType" : "payload length exceeds wire range");
     }
 
     /** Parse one DataChannel message -> [frameType, streamId, payload]. */
@@ -243,22 +373,78 @@ final class Codec
                 "frame shorter than 9-byte header: " . strlen($data) . " bytes"
             );
         }
-        $parts = unpack("Ctype/Nstream/Nlength", substr($data, 0, self::HEADER_LEN));
-        $length = $parts["length"];
-        if ($length !== strlen($data) - self::HEADER_LEN) {
-            throw new StatusError(
-                Wire::CODE_INVALID_ARGUMENT,
-                "payload length $length does not match message size " . strlen($data)
-            );
+        if (PHP_INT_SIZE >= 8 && RustControl::enabled()) {
+            $tag = RustControl::browser()
+                ? (int)RustControl::invoke("frameRead", base64_encode(substr($data, 0, self::HEADER_LEN)), strlen($data))
+                : RustControl::library()->dc_control_frame_read($data, self::HEADER_LEN, strlen($data));
+            if ($tag >= 0) return [$tag >> 32, $tag & 0xffffffff, substr($data, self::HEADER_LEN)];
+            $oversized = $tag === -3;
+        } else {
+            $parts = unpack("Ctype/Nstream/Nlength", $data);
+            $valid = $parts["length"] === strlen($data) - self::HEADER_LEN;
+            $oversized = $valid && $parts["type"] === Wire::FRAME_DATA && $parts["length"] > self::MAX_DATA_PAYLOAD;
+            if ($valid && !$oversized) return [$parts["type"], $parts["stream"], substr($data, self::HEADER_LEN)];
         }
-        if ($parts["type"] === Wire::FRAME_DATA && $length > self::MAX_DATA_PAYLOAD) {
+        if ($oversized) {
             throw new StatusError(Wire::CODE_RESOURCE_EXHAUSTED, "DATA payload exceeds 16 MiB");
         }
-        return [$parts["type"], $parts["stream"], substr($data, self::HEADER_LEN)];
+        $length = unpack("N", $data, 5)[1];
+        throw new StatusError(Wire::CODE_INVALID_ARGUMENT,
+            "payload length $length does not match message size " . strlen($data));
+    }
+
+    private static function controlJson(int $op, string $data): string
+    {
+        if (RustControl::browser()) {
+            $out = base64_decode(RustControl::invoke("json", base64_encode($data), $op), true);
+            if ($out === false || $out === "") throw new \JsonException("invalid control payload");
+            return $out;
+        }
+        $lib = RustControl::library();
+        $size = min(strlen($data) + 64, 4096);
+        while (true) {
+            $out = $lib->new("uint8_t[$size]");
+            $n = $lib->dc_control_json($op, $data, strlen($data), $out, $size);
+            if ($n < 0) throw new \JsonException("invalid control payload");
+            if ($n <= $size) return \FFI::string($out, $n);
+            $size = $n;
+        }
+    }
+
+    private static function readControl(int $kind, string $payload): array
+    {
+        $raw = self::controlJson($kind, $payload);
+        $offset = 1;
+        $next = static function () use ($raw, &$offset): string {
+            $len = unpack("V", $raw, $offset)[1];
+            $offset += 4 + $len;
+            return substr($raw, $offset - $len, $len);
+        };
+        $text = $next();
+        $md = [];
+        while ($offset < strlen($raw)) {
+            $key = $next();
+            $md[$key] = $next();
+        }
+        return [ord($raw[0]), $text, $md];
+    }
+
+    private static function writeControl(int $kind, int $tag, string $text, ?array $metadata): string
+    {
+        if ($tag < 0 || $tag > 255) throw new \JsonException("invalid control tag");
+        $raw = chr($tag) . pack("V", strlen($text)) . $text;
+        foreach ($metadata ?? [] as $key => $value) {
+            $raw .= pack("V", strlen((string)$key)) . $key . pack("V", strlen($value)) . $value;
+        }
+        return self::controlJson(-$kind, $raw);
     }
 
     public static function headersFrame(int $streamId, ?string $path, ?array $metadata): string
     {
+        if (RustControl::enabled()) {
+            $raw = self::writeControl(Wire::FRAME_HEADERS, (int)($path !== null), $path ?? "", $metadata);
+            return self::encodeFrame(Wire::FRAME_HEADERS, $streamId, $raw);
+        }
         $body = [];
         if ($path !== null) {
             $body["path"] = $path;
@@ -272,6 +458,10 @@ final class Codec
     public static function parseHeaders(string $payload): Headers
     {
         try {
+            if (RustControl::enabled()) {
+                [$present, $path, $md] = self::readControl(Wire::FRAME_HEADERS, $payload);
+                return new Headers($present ? $path : null, $md);
+            }
             $body = json_decode($payload, true, 512, JSON_THROW_ON_ERROR);
         } catch (\JsonException $e) {
             throw new StatusError(Wire::CODE_INVALID_ARGUMENT, "bad HEADERS payload: " . $e->getMessage());
@@ -292,6 +482,14 @@ final class Codec
     public static function encodeTimeout(float $seconds): string
     {
         if (!($seconds > 0)) return "0m";
+        if (RustControl::enabled()) {
+            $ms = (int)ceil(min($seconds * 1000, 359999996400000));
+            if (RustControl::browser()) return RustControl::invoke("timeoutEncode", (string)$ms);
+            $native = RustControl::library();
+            $buf = $native->new("uint8_t[10]");
+            $len = $native->dc_control_timeout_encode($ms, $buf, 10);
+            return \FFI::string($buf, $len);
+        }
         foreach (["m" => $seconds * 1000, "S" => $seconds, "M" => $seconds / 60, "H" => $seconds / 3600] as $unit => $value) {
             if ($value <= 99999999) return ((int)ceil($value)) . $unit;
         }
@@ -304,8 +502,21 @@ final class Codec
         if (!is_string($text) || strlen($text) < 2 || strlen($text) > 9) {
             return null;
         }
+        if (RustControl::browser()) {
+            $raw = RustControl::invoke("timeoutParts", $text);
+            if ($raw === "") return null;
+            [$seconds, $nanos] = explode(" ", $raw);
+            return (int)$seconds + (int)$nanos / 1e9;
+        }
+        if ($native = RustControl::library()) {
+            $nanos = $native->new("uint32_t");
+            $seconds = $native->dc_control_timeout_parts($text, strlen($text), \FFI::addr($nanos));
+            return $seconds < 0 ? null : $seconds + $nanos->cdata / 1e9;
+        }
         $digits = substr($text, 0, -1);
-        if (!ctype_digit($digits)) {
+        // grpc-timeout admits ASCII digits only. Minimal PHP and worker
+        // builds can omit ext-ctype.
+        if (strspn($digits, "0123456789") !== strlen($digits)) {
             return null;
         }
         $n = (float)$digits;
@@ -328,6 +539,10 @@ final class Codec
 
     public static function statusFrame(int $frameType, int $streamId, StatusError $status): string
     {
+        if (RustControl::enabled()) {
+            $raw = self::writeControl(Wire::FRAME_TRAILERS, $status->statusCode, $status->statusMessage, $status->trailers);
+            return self::encodeFrame($frameType, $streamId, $raw);
+        }
         $body = ["code" => $status->statusCode, "message" => $status->statusMessage];
         if (!empty($status->trailers)) {
             $body["metadata"] = $status->trailers;
@@ -338,6 +553,12 @@ final class Codec
     public static function parseStatus(string $payload): StatusError
     {
         try {
+            if (RustControl::enabled()) {
+                [$code, $message, $trailers] = self::readControl(Wire::FRAME_TRAILERS, $payload);
+                $status = new StatusError($code, $message);
+                $status->trailers = $trailers;
+                return $status;
+            }
             $body = json_decode($payload, true, 512, JSON_THROW_ON_ERROR);
             if (!is_array($body) || !isset($body["code"])) {
                 return new StatusError(Wire::CODE_UNKNOWN, "malformed trailers");

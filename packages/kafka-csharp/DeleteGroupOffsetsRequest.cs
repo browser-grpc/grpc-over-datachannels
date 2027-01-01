@@ -20,44 +20,31 @@ public sealed class DeleteGroupOffsetsRequest : IMarshaler, IUnmarshaler {
         var w = new KafkaPb.Writer();
         w.StringField(1, GroupId);
         w.StringField(2, Topic);
-        if (Partitions != null && Partitions.Count > 0) {
-            var payload = new KafkaPb.Writer();
-            foreach (var x in Partitions) payload.Varint(x);
-            w.BytesField(3, payload.ToBytes());
-        }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        w.Packed(3, Partitions, (pbOut, pbX) => pbOut.Varint(pbX));
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         GroupId = "";
         Topic = "";
         Partitions = new System.Collections.Generic.List<int>();
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     GroupId = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     Topic = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 3: {
-                    if (field.Wire == 2) {
-                        var sub = new KafkaPb.Reader(field.BytesValue);
-                        while (!sub.Done) {
-                            Partitions.Add((int) sub.Varint());
-                        }
-                    } else {
-                        Partitions.Add((int) field.VarintValue);
-                    }
+                case (3 << 3) | 0: case (3 << 3) | 2: {
+                    field.Numbers(0, pbValue => Partitions.Add((int) pbValue));
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

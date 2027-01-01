@@ -18,49 +18,36 @@ public sealed class ClientConfigureRequest : IMarshaler, IUnmarshaler {
     }
     public byte[] MarshalDc() {
         var w = new MessagesPb.Writer();
-        if (Types != null && Types.Count > 0) {
-            var payload = new MessagesPb.Writer();
-            foreach (var x in Types) payload.Varint((int) x);
-            w.BytesField(1, payload.ToBytes());
-        }
+        w.Packed(1, Types, (pbOut, pbX) => pbOut.Varint((int) pbX));
         if (Metadata_ != null) foreach (var x in Metadata_) w.BytesField(2, x.MarshalDc());
         if (TimeoutSec != 0) { w.Tag(3, 0); w.Varint(TimeoutSec); }
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Types = new System.Collections.Generic.List<RpcType>();
         Metadata_ = new System.Collections.Generic.List<ClientConfigureRequest.Metadata>();
         TimeoutSec = 0;
-        var r = new MessagesPb.Reader(data);
-        MessagesPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
-                    if (field.Wire == 2) {
-                        var sub = new MessagesPb.Reader(field.BytesValue);
-                        while (!sub.Done) {
-                            Types.Add((RpcType) (int) sub.Varint());
-                        }
-                    } else {
-                        Types.Add((RpcType) (int) field.VarintValue);
-                    }
+        UnknownFields = MessagesPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 0: case (1 << 3) | 2: {
+                    field.Numbers(0, pbValue => Types.Add((RpcType) (int) pbValue));
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     var item = new ClientConfigureRequest.Metadata();
                     item.UnmarshalDc(field.BytesValue);
                     Metadata_.Add(item);
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 0: {
                     TimeoutSec = (int) field.VarintValue;
                     break;
                 }
-                default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
     public sealed class Metadata : IMarshaler, IUnmarshaler {
         public RpcType Type = RpcType.EMPTY_CALL;
@@ -78,33 +65,31 @@ public sealed class ClientConfigureRequest : IMarshaler, IUnmarshaler {
         if ((int) Type != 0) { w.Tag(1, 0); w.Varint((int) Type); }
         w.StringField(2, Key);
         w.StringField(3, Value);
-            w.Raw(UnknownFields);
-            return w.ToBytes();
+            return w.Finish(UnknownFields);
         }
         public void UnmarshalDc(byte[] data) {
             UnknownFields = new byte[0];
             Type = RpcType.EMPTY_CALL;
             Key = "";
             Value = "";
-            var r = new MessagesPb.Reader(data);
-            MessagesPb.Field field;
-            while ((field = r.Next()) != null) {
-                switch (field.Number) {
-                case 1: {
+            UnknownFields = MessagesPb.ReadFields(data, field => {
+                switch (field.Tag) {
+                case (1 << 3) | 0: {
                     Type = (RpcType) (int) field.VarintValue;
                     break;
                 }
-                case 2: {
+                case (2 << 3) | 2: {
                     Key = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                case 3: {
+                case (3 << 3) | 2: {
                     Value = System.Text.Encoding.UTF8.GetString(field.BytesValue);
                     break;
                 }
-                    default: UnknownFields = MessagesPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                    default: return false;
                 }
-            }
+                return true;
+            });
         }
     }
     public enum RpcType {

@@ -10,71 +10,45 @@
 // dependency-free store-only zip writer packs it all up.
 
 import { asset } from "./download.mjs";
-import { generateFiles, describeFiles, buildPluginRequest, parsePluginResponse } from "./gen/generators.js";
+import { generateFiles, sharedCodecFiles, describeFiles, buildPluginRequest, parsePluginResponse } from "./gen/generators.js";
 import { lessons, cancellation, handlers as lessonHandlers } from "./gen/tutorials.js";
+import { createPluginRunner, RunnerUnavailable } from "./plugin-runner.mjs";
 import { starterProjectFiles } from "./starters.mjs";
 
-const ACTIVE_LANGS = [
-  ["js", "JavaScript"],
-  ["go", "Go"],
-  ["python", "Python"],
-  ["rust", "Rust"],
-  ["java", "Java"],
-  ["csharp", "C#"],
-  ["cpp", "C++"],
-  ["swift", "Swift"],
-  ["kotlin", "Kotlin"],
-  ["dart", "Dart"],
-  ["zig", "Zig"],
-  ["c", "C"],
-  ["lua", "Lua"],
-  ["ruby", "Ruby"],
-  ["php", "PHP"],
-  ["scala", "Scala"],
-  ["wasm-go", "Go (WASM facade)"],
-  ["wasm-zig", "Zig (WASM facade)"],
-  ["wasm-cpp", "C++ (WASM facade)"],
-  ["wasm-swift", "Swift (WASM facade)"],
-  ["wasm-kotlin", "Kotlin (WASM facade)"],
-  ["wasm-scala", "Scala.js (facade)"],
-  ["kotlin-native", "Kotlin/Native"],
-];
-// Facade browser generators not yet emitted.
+import {targets as ACTIVE_LANGS} from "./gen/targets.mjs";
 const PLANNED_LANGS = [];
 
 // Runtime files bundled per language, relative to assets/runtime/.
 // Generated from the single webapp asset table (the same table the
 // build's copy steps use); do not edit between the markers.
-const RUNTIME_FILES = {
 // @generated:runtime-files-begin
-  js: ["codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js", "connectmux.js", "connectdc.js", "rendezvous.js", "signaling.js"],
-  go: ["channel.go", "codec.go", "dynamic.go", "endpoint.go", "loopback.go", "server.go", "wire_gen.go", "webrtc_transport.go"],
-  python: ["__init__.py", "channel.py", "codec.py", "dynamic.py", "endpoint.py", "http2.py", "loopback.py", "server.py", "sidecar.py", "structdc.py", "wire_gen.py"],
-  rust: ["Cargo.toml", "src/channel.rs", "src/codec.rs", "src/dynamic.rs", "src/endpoint.rs", "src/lib.rs", "src/message.rs", "src/server.rs", "src/status.rs", "src/transport.rs", "src/webrtc_transport.rs", "src/wire_gen.rs"],
-  java: ["Channel.java", "Codec.java", "Dynamic.java", "Endpoint.java", "Marshaler.java", "MemoryTransport.java", "Server.java", "StatusException.java", "Transport.java", "Unmarshaler.java", "Wire.java"],
-  csharp: ["AsyncPump.cs", "Channel.cs", "Codec.cs", "Dynamic.cs", "Endpoint.cs", "Grpcdc.csproj", "MemoryTransport.cs", "Server.cs", "StatusException.cs", "Transport.cs", "Wire.cs"],
-  cpp: ["async.hpp", "channel.hpp", "codec.hpp", "dynamic.hpp", "endpoint.hpp", "memory_transport.hpp", "server.hpp", "status.hpp", "transport.hpp", "wire.hpp"],
-  swift: ["Channel.swift", "Codec.swift", "Dynamic.swift", "Endpoint.swift", "MemoryTransport.swift", "Server.swift", "Status.swift", "Transport.swift", "Wire.swift"],
-  kotlin: ["AsyncPump.kt", "Channel.kt", "Codec.kt", "Dynamic.kt", "Endpoint.kt", "MemoryTransport.kt", "Server.kt", "Status.kt", "Transport.kt", "Wire.kt"],
-  "kotlin-native": ["Channel.kt", "Codec.kt", "Endpoint.kt", "MemoryTransport.kt", "Server.kt", "Status.kt", "Transport.kt", "Wire.kt"],
-  dart: ["channel.dart", "codec.dart", "dynamic.dart", "endpoint.dart", "memory_transport.dart", "server.dart", "status.dart", "structdc.dart", "transport.dart", "wire.dart"],
-  zig: ["build.zig", "grpcdc/channel.zig", "grpcdc/codec.zig", "grpcdc/dynamic.zig", "grpcdc/endpoint.zig", "grpcdc/grpcdc.zig", "grpcdc/memory_transport.zig", "grpcdc/server.zig", "grpcdc/status.zig", "grpcdc/transport.zig", "grpcdc/wire.zig"],
-  c: ["grpcdc/grpcdc.h", "grpcdc/grpcdc.c", "grpcdc/memory_transport.h", "grpcdc/memory_transport.c"],
-  lua: ["grpcdc/channel.lua", "grpcdc/codec.lua", "grpcdc/dynamic.lua", "grpcdc/endpoint.lua", "grpcdc/memory_transport.lua", "grpcdc/server.lua", "grpcdc/status.lua", "grpcdc/structdc.lua", "grpcdc/transport.lua", "grpcdc/wire.lua"],
-  ruby: ["grpcdc.rb", "grpcdc/channel.rb", "grpcdc/codec.rb", "grpcdc/dynamic.rb", "grpcdc/endpoint.rb", "grpcdc/loopback.rb", "grpcdc/server.rb", "grpcdc/structdc.rb", "grpcdc/wire_gen.rb"],
-  php: ["grpcdc.php", "grpcdc/channel.php", "grpcdc/codec.php", "grpcdc/dynamic.php", "grpcdc/endpoint.php", "grpcdc/loopback.php", "grpcdc/server.php", "grpcdc/structdc.php", "grpcdc/wire_gen.php"],
-  scala: ["Channel.scala", "Codec.scala", "Dynamic.scala", "Endpoint.scala", "Futures.scala", "MemoryTransport.scala", "Server.scala", "Status.scala", "Transport.scala", "WireGen.scala"],
-  // Facades wrap the JS implementation: the "runtime" is the JS
-  // runtime plus its bridge (the page that hosts the wasm module
-  // wires the generated facade to these).
-  "wasm-go": ["wasm_bridge.js", "codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js"],
-  "wasm-zig": ["wasm_bridge.js", "codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js"],
-  "wasm-cpp": ["wasm_bridge.js", "codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js"],
-  "wasm-swift": ["wasm_bridge.js", "codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js"],
-  "wasm-kotlin": ["wasm_bridge.js", "codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js"],
-  "wasm-scala": ["wasm_bridge.js", "codec.js", "endpoint.js", "channel.js", "server.js", "loopback.js", "dynamic.js", "structdc.js"],
-// @generated:runtime-files-end
+const FACADE_FILES = ["flow.js","codec.js","endpoint.js","grpc-dc-protobuf.js","dynamic.js","structdc.js","channel.js","rpc_kinds.js","server.js","wasm_bridge.js","loopback.js"];
+const RUNTIME_FILES = {
+  js: ["flow.js","codec.js","endpoint.js","grpc-dc-protobuf.js","dynamic.js","structdc.js","channel.js","rpc_kinds.js","server.js","loopback.js","connectmux.js","connectdc.js","setup.js","rendezvous.js","signaling.js"],
+  go: ["go.mod","protobuf/protobuf.go","protobuf/wire.go","protobuf/wire_ffi.go","protobuf/wire_linked.go","protobuf/wire_js_wasm.go","structdc/transcode.go","structdc/transcode_nocgo.go","structdc/transcode_js_wasm.go","channel.go","codec.go","control.go","control_ffi.go","dcs1.go","dcs1_ffi.go","dynamic.go","endpoint.go","http2.go","loopback.go","monitor.go","registry.go","rendezvous_auth.go","server.go","sidecar.go","wire_gen.go","webrtc_transport.go","monitoring/dashboard.html","monitoring/monitor.go","monitoring/link_stats_gen.go","monitoring/http.go","monitoring/stream.go"],
+  python: ["__init__.py","channel.py","codec.py","dynamic.py","endpoint.py","http2.py","loopback.py","server.py","sidecar.py","structdc.py","wire_gen.py"],
+  rust: ["Cargo.toml","src/lib.rs","src/bin/grpc-dc-codec.rs","gen/events_pb.rs","src/channel.rs","src/codec.rs","src/compression.rs","src/protobuf.rs","src/control.rs","src/control_json.rs","src/frame.rs","src/control_probe.rs","src/dynamic.rs","src/dcs1.rs","src/structdc.rs","src/structdc_ffi.rs","src/endpoint.rs","src/eventbus.rs","src/eventbus_git.rs","src/message.rs","src/http2.rs","src/http2_tls.rs","src/tls.rs","src/link_stats.rs","src/server.rs","src/status.rs","src/transport.rs","src/wire_gen.rs"],
+  java: ["Channel.java","Codec.java","GrpcDcProtobuf.java","Dynamic.java","Endpoint.java","Marshaler.java","MemoryTransport.java","Server.java","StatusException.java","Tracing.java","Transport.java","Unmarshaler.java","Wire.java"],
+  csharp: ["AsyncPump.cs","Channel.cs","Codec.cs","GrpcDcProtobuf.cs","GrpcDcStructCodec.cs","Dynamic.cs","Endpoint.cs","Grpcdc.csproj","MemoryTransport.cs","Server.cs","StatusException.cs","Transport.cs","Wire.cs"],
+  cpp: ["async.hpp","channel.hpp","codec.hpp","dynamic.hpp","endpoint.hpp","memory_transport.hpp","server.hpp","status.hpp","transport.hpp","wire.hpp"],
+  swift: ["Channel.swift","Codec.swift","GrpcDcProtobuf.swift","Dynamic.swift","Endpoint.swift","MemoryTransport.swift","Server.swift","Status.swift","Transport.swift","Wire.swift"],
+  kotlin: ["AsyncPump.kt","Channel.kt","Codec.kt","GrpcDcProtobuf.kt","Dynamic.kt","Endpoint.kt","MemoryTransport.kt","Server.kt","Status.kt","Transport.kt","Wire.kt"],
+  "kotlin-native": ["Channel.kt","Codec.kt","GrpcDcProtobuf.kt","Endpoint.kt","MemoryTransport.kt","RustControl.kt","StructDc.kt","Server.kt","Status.kt","Transport.kt","Wire.kt"],
+  dart: ["channel.dart","codec.dart","grpc_dc_protobuf.dart","dynamic.dart","endpoint.dart","memory_transport.dart","server.dart","status.dart","rust_control.dart","rust_web.dart","structdc_native.dart","structdc.dart","transport.dart","wire.dart"],
+  zig: ["build.zig","grpcdc/channel.zig","grpcdc/codec.zig","grpcdc/connectmux.zig","grpcdc/dynamic.zig","grpcdc/endpoint.zig","grpcdc/grpcdc.zig","grpcdc/http2_transport.zig","grpcdc/kafka_native.zig","grpcdc/memory_transport.zig","grpcdc/server.zig","grpcdc/sidecar_transport.zig","grpcdc/status.zig","grpcdc/transport.zig","grpcdc/wire.zig"],
+  c: ["grpcdc/grpcdc.h","grpcdc/grpcdc.c","grpcdc/memory_transport.h","grpcdc/memory_transport.c"],
+  lua: ["grpcdc/channel.lua","grpcdc/codec.lua","grpcdc/dynamic.lua","grpcdc/endpoint.lua","grpcdc/memory_transport.lua","grpcdc/server.lua","grpcdc/status.lua","grpcdc/structdc.lua","grpcdc/transport.lua","grpcdc/wire.lua"],
+  ruby: ["grpcdc.rb","grpcdc/channel.rb","grpcdc/codec.rb","grpcdc/dynamic.rb","grpcdc/endpoint.rb","grpcdc/loopback.rb","grpcdc/server.rb","grpcdc/sidecar.rb","grpcdc/structdc.rb","grpcdc/wire_gen.rb"],
+  php: ["grpcdc.php","grpcdc/channel.php","grpcdc/codec.php","grpcdc/dynamic.php","grpcdc/endpoint.php","grpcdc/loopback.php","grpcdc/server.php","grpcdc/sidecar.php","grpcdc/structdc.php","grpcdc/wire_gen.php"],
+  scala: ["Channel.scala","Codec.scala","GrpcDcProtobuf.scala","Dynamic.scala","Endpoint.scala","Futures.scala","MemoryTransport.scala","Server.scala","Status.scala","Transport.scala","WireGen.scala"],
+  ...Object.fromEntries(["wasm-go","wasm-zig","wasm-cpp","wasm-swift","wasm-kotlin","wasm-scala"].map(id => [id, FACADE_FILES])),
 };
+// @generated:runtime-files-end
+
+function runtimeAsset(lang, name) {
+  const dir = RUNTIME_FILES[lang] === FACADE_FILES ? "js" : lang;
+  return "assets/runtime/" + dir + "/" + name;
+}
 
 // Generated message-type file per language (native plugin naming),
 // for zip completeness checks. Languages absent here (rust, the
@@ -140,6 +114,7 @@ const files = new Map(); // name -> source text
 let active = null;
 let compileTimer = 0;
 let lastSetBytes = null;
+let generating = false;
 let lastModels = [];
 let errorMark = null; // {file, line} parsed from the compiler error
 
@@ -300,8 +275,7 @@ function compile() {
     }
   }
   $("tree").textContent = lines.length ? lines.join("\n") : "(no services in schema)";
-  $("generate").disabled = false;
-  $("starter-kit").disabled = false;
+  $("generate").disabled = $("starter-kit").disabled = generating;
   setStatus("compiled " + names.length + " file(s) OK", "ok");
 }
 
@@ -348,7 +322,8 @@ function renderLangs() {
     const param = document.createElement("input");
     param.className = "lang-param";
     param.dataset.param = id;
-    param.placeholder = "plugin params (key=value,…)";
+    if (id === "rust") param.value = "shared_pb=runtime,impl_message=true";
+    param.placeholder = Object.hasOwn(sharedCodecFiles, id) ? "e.g. shared_pb=true" : "plugin params (key=value,…)";
     wrap.appendChild(param);
     const trace = document.createElement("select");
     trace.className = "lang-trace";
@@ -364,8 +339,8 @@ function renderLangs() {
     const struct = document.createElement("select");
     struct.className = "lang-struct";
     struct.dataset.struct = id;
-    struct.title = "struct codec plugin parameter (struct_codec=true: also generate the Cap'n-Proto-style packed struct layout per message; calls then negotiate dc-codec: struct-v1, see SPEC.md)";
-    for (const [value, text] of [["off", "struct: off"], ["on", "struct: on"]]) {
+    struct.title = "DCS1 binding adds a shared schema for codec=dcs1. Legacy struct adds typed helpers for struct_codec=true. See SPEC.md.";
+    for (const [value, text] of [["off", "Protobuf"], ["dcs1", "DCS1 binding"], ["on", "Legacy struct"]]) {
       const opt = document.createElement("option");
       opt.value = value;
       opt.textContent = text;
@@ -447,13 +422,13 @@ function makeZip(entries) {
 async function fetchRuntime(lang) {
   const out = [];
   for (const name of RUNTIME_FILES[lang]) {
-    const resp = await asset("assets/runtime/" + lang + "/" + name);
+    const resp = await asset(runtimeAsset(lang, name));
     out.push({ name: "runtime/" + lang + "/" + name, data: new Uint8Array(await resp.arrayBuffer()) });
   }
   return out;
 }
 
-function zipReadme(langs) {
+function zipReadme(langs, entries) {
   const lines = [
     "# Generated grpc-dc stubs",
     "",
@@ -463,29 +438,65 @@ function zipReadme(langs) {
     "",
     "- proto/    the schemas, as compiled",
     "- gen/      generated client/server stubs per language",
-    "- runtime/  the dependency-free grpc-dc runtime per language",
+    "- runtime/  runtime sources and build manifests for the selected languages",
     "",
-    "The JavaScript runtime also carries the Connect transport",
-    "(runtime/js/connectmux.js + connectdc.js: a connect-es client",
-    "over a DataChannel via connect-edge to an existing Connect",
-    "backend, or serveGeneratedService for handlers living in the",
-    "page) and the real-peer helpers (rendezvous.js, signaling.js:",
-    "rendezvousChannel / httpSignalingChannel return a Channel over",
-    "a real RTCPeerConnection, so generated clients move off the",
-    "loopback pair unchanged). With the struct toggle on, gen/ also",
-    "has the packed struct layout per message (struct_codec=true).",
+    "The JavaScript runtime includes Connect mux and WebRTC helpers.",
+    "Legacy struct generates per-message helpers (struct_codec=true).",
+    "DCS1 bindings describe matched methods for the optional shared codec.",
     "",
     "Every language also gets generated, dependency-free message",
     "types next to its stubs (gen/js/<base>_pb.js, gen/python/",
     "<base>_pb.py, gen/go/<base>_pb.go, gen/cpp/<base>_messages.hpp,",
     "and the <Base>Pb / <Base>Messages files of the JVM-family,",
-    "Dart, Zig, Lua, Ruby, PHP and Scala generators), so the zip",
-    "runs end-to-end as-is. manifest.json lists every file in the",
+    "Dart, Zig, Lua, Ruby, PHP and Scala generators).",
+    "manifest.json lists every file in the",
     "zip and reports anything expected but missing under \"missing\"",
     "",
     "Languages in this zip: " + langs.join(", ") + ".",
     "",
   ];
+  const has = path => entries.some(f => f.name === path);
+  for (const [id, helper] of Object.entries(sharedCodecFiles)) {
+    if (!has("gen/" + id + "/" + helper)) continue;
+    lines.push("Keep `" + helper + "` alongside the generated " + id + " files.");
+    if (id === "rust") lines.push("Declare `mod grpc_dc_protobuf;` in the parent module that declares the generated messages.");
+    lines.push("");
+  }
+  if (has("runtime/rust/Cargo.toml")) lines.push(
+    "Rust clients and servers depend on the included grpc-dc crate under runtime/rust.",
+    "For echo.proto, declare echo_pb.rs as mod pb and echo_grpc_dc.rs as mod stub at the crate root.",
+    "Keep the default Rust parameters for the SDK and its Message trait. Clear them for standalone messages.", "");
+  if (has("runtime/java/Tracing.java")) lines.push(
+    "Compile runtime/java/*.java alongside gen/java/*.java with javac -d classes.", "");
+  if (has("runtime/zig/grpcdc/grpcdc.zig")) lines.push(
+    "Use runtime/zig/grpcdc/grpcdc.zig as your grpcdc module. The default transport needs no native library.", "");
+  if (has("runtime/go/go.mod")) lines.push(
+    "Use runtime/go as a local module. Group gen/go/*.go by package declaration.",
+    "Put each package in a separate directory under runtime/go, then run go test ./... there.",
+    "The optional dc_webrtc tag requires the separate WebRTC stack.", "");
+  if (has("assets/app/dc_connect_wasm.js")) lines.push(
+    "## Rust controls for JavaScript", "",
+    "Serve this folder over HTTP with the Wasm MIME type or run the module in Node.",
+    "In a module next to this README, enable the linked codec once before making calls.", "",
+    "    import {installRustControl} from './runtime/js/rust_backend.js';",
+    "    const restore = await installRustControl(new URL('./assets/app/', import.meta.url));", "",
+    "Call restore() when finished. This SDK also includes loadRpcSession for custom event loops.", "");
+  if (entries.some(f => f.name.endsWith(".dcs1.json"))) {
+    lines.push("## DCS1", "",
+      "Both ends must use the same per-method layout. Protobuf remains the default.",
+      "Load a local gen/<language>/<name>.dcs1.json binding. Rebuild both ends after schema changes.", "");
+    if (has("runtime/js/rust_backend.js")) lines.push(
+      "From a browser module next to this README, import loadDcs1Schema and adaptDcs1DataChannel",
+      "from ./runtime/js/rust_backend.js. Pass a binding parsed from JSON as the second argument.", "",
+      "    const schema = await loadDcs1Schema(new URL('./assets/app/', import.meta.url), binding);",
+      "    const channel = adaptDcs1DataChannel(dc, schema);",
+      "    schema.free(); // the channel keeps its own reference", "");
+    if (has("runtime/rust/Cargo.toml")) lines.push(
+      "Build the stdio adapter with Cargo. Replace FILE and PROGRAM with the binding and endpoint command.", "",
+      "    cargo build --manifest-path runtime/rust/Cargo.toml --features codec-stdio",
+      "    runtime/rust/target/debug/grpc-dc-codec --dcs1 FILE -- PROGRAM", "",
+      "Go callers can link libgrpc_dc from runtime/rust/target/debug using cgo and the dc_dcs1 build tag.", "");
+  }
   return lines.join("\n");
 }
 
@@ -507,10 +518,11 @@ function langParams() {
     }
   }
   for (const select of $("langs").querySelectorAll("select[data-struct]")) {
-    if (select.value === "on") {
+    if (select.value !== "off") {
       const lang = select.dataset.struct;
       const typed = params.get(lang);
-      params.set(lang, typed ? typed + ",struct_codec=true" : "struct_codec=true");
+      const param = select.value === "dcs1" ? "codec=dcs1" : "struct_codec=true";
+      params.set(lang, typed ? typed + "," + param : param);
     }
   }
   return params;
@@ -523,140 +535,7 @@ function langParams() {
 // sends one framed job batch. If the runtime cannot start
 // (no SharedArrayBuffer, assets missing), generation falls back
 // to the built-in JS generators; ?gen=js forces that path.
-const RUNNER_LANGS = ["js", "go", "python", "rust", "java", "csharp", "cpp", "swift", "kotlin", "dart", "zig", "c", "lua", "ruby", "php", "scala", "wasm-go", "wasm-zig", "wasm-cpp", "wasm-swift", "wasm-kotlin", "wasm-scala", "kotlin-native"];
-let runnerState = null;
-
-function runnerRingDrain(state) {
-  const H = state.heap;
-  const tail = Atomics.load(H, state.outBase + 1);
-  if (tail === state.outHead) return;
-  const chunk = new Uint8Array(tail - state.outHead);
-  for (let i = 0; state.outHead !== tail; state.outHead++, i++) {
-    chunk[i] = H[state.outBase + 2 + (state.outHead % state.outCap)] & 0xff;
-  }
-  Atomics.store(H, state.outBase + 0, state.outHead);
-  if (!chunk.length) return;
-  const prev = state.buf;
-  state.buf = new Uint8Array(prev.length + chunk.length);
-  state.buf.set(prev);
-  state.buf.set(chunk, prev.length);
-  runnerParse(state);
-}
-
-function runnerParse(state) {
-  if (state.bootTimer) { clearTimeout(state.bootTimer); state.bootTimer = 0; }
-  for (;;) {
-    if (state.expectBytes !== null) {
-      if (state.buf.length < state.expectBytes) return;
-      const body = state.buf.slice(0, state.expectBytes);
-      state.buf = state.buf.slice(state.expectBytes);
-      const frame = state.expectFrame;
-      state.expectBytes = null;
-      state.expectFrame = null;
-      state.onFrame(frame.lang, frame.err ? new Error(new TextDecoder().decode(body)) : body);
-      continue;
-    }
-    const nl = state.buf.indexOf(10);
-    if (nl < 0) return;
-    const line = new TextDecoder().decode(state.buf.slice(0, nl));
-    state.buf = state.buf.slice(nl + 1);
-    if (line === "GRPCDC-RUNNER-READY") {
-      state.onReady();
-    } else {
-      const m = line.match(/^GRPCDC\/1 (\S+) (\d+)$/) || line.match(/^GRPCDC-ERR (\S+) (\d+)$/);
-      if (!m) throw new Error("bad runner frame: " + line.slice(0, 80));
-      state.expectFrame = { lang: m[1], err: line.startsWith("GRPCDC-ERR") };
-      state.expectBytes = Number(m[2]);
-    }
-  }
-}
-
-async function ensureRunner() {
-  if (runnerState) return runnerState.ready;
-  if (typeof SharedArrayBuffer === "undefined") throw new Error("SharedArrayBuffer unavailable (serve with COOP/COEP headers)");
-  const state = {
-    heap: null, outBase: 0, outCap: 0, outHead: 0, buf: new Uint8Array(0),
-    expectBytes: null, expectFrame: null, batch: null, poll: 0,
-    ready: null, onReady: null, onFrame: null,
-  };
-  runnerState = state;
-  state.ready = (async () => {
-    const texts = new Map();
-    const fetches = [["/tmp/main.rkt", "assets/racket/runner.rkt"]];
-    for (const lang of RUNNER_LANGS) fetches.push([`/tmp/plugins/${lang}.rkt`, `assets/plugins/${lang}.rkt`]);
-    await Promise.all(fetches.map(async ([dest, url]) => {
-      const resp = await fetch(url);
-      if (!resp.ok) throw new Error("missing runner asset " + url);
-      texts.set(dest, await resp.text());
-    }));
-    const files = {};
-    for (const [dest, text] of texts) files[dest] = text;
-    const readyPromise = new Promise((resolve, reject) => {
-      state.onReady = resolve;
-      state.onBootError = reject;
-      // Boot timeout: in WPE WebKit the runtime posts "ready" then
-      // dies mounting its OPFS home (UnknownError), leaving this
-      // promise pending forever and Generate hanging. Bound the
-      // wait so buildBundle's catch falls back to the built-in
-      // generators, which produce byte-identical output (pinned
-      // by webapp_browse in all three engines).
-      state.bootTimer = setTimeout(() => {
-        try { state.worker?.terminate(); } catch {}
-        if (runnerState === state) runnerState = null;
-        reject(new Error("Racket runtime boot timed out (OPFS unavailable in this engine?)"));
-      }, 30000);
-    });
-    const worker = new Worker("assets/racket/shell-worker.js");
-    state.worker = worker;
-    worker.onerror = (event) => {
-      if (state.heap) return; // post-boot errors surface via frames/exit
-      clearTimeout(state.bootTimer);
-      if (runnerState === state) runnerState = null;
-      state.onBootError?.(new Error(event.message || "Racket worker failed to boot"));
-    };
-    worker.onmessage = (event) => {
-      const msg = event.data;
-      if (msg.type === "ready") {
-        state.heap = new Int32Array(msg.heap);
-        state.inBase = msg.inBase;
-        state.inCap = msg.inCap;
-        state.outBase = msg.outBase;
-        state.outCap = msg.outCap;
-        state.outHead = Atomics.load(state.heap, state.outBase + 0);
-        state.poll = setInterval(() => runnerRingDrain(state), 16);
-      } else if (msg.type === "fs-error") {
-        throw new Error("runner fs error at " + msg.path + ": " + msg.error);
-      } else if (msg.type === "exit") {
-        if (state.batch) state.batch.reject(new Error("racket runtime exited (code " + (msg.code | 0) + ")"));
-      }
-    };
-    worker.postMessage({ type: "init", argv: ["-u", "/tmp/main.rkt"], files });
-    await readyPromise;
-  })();
-  return state.ready;
-}
-
-async function runnerGenerate(jobs) {
-  await ensureRunner();
-  const state = runnerState;
-  return new Promise((resolve, reject) => {
-    const results = new Map();
-    let remaining = jobs.length;
-    state.batch = { reject };
-    state.onFrame = (lang, body) => {
-      if (body instanceof Error) { state.batch = null; reject(new Error(lang + ": " + body.message)); return; }
-      try {
-        results.set(lang, parsePluginResponse(body));
-      } catch (e) {
-        state.batch = null;
-        reject(new Error(lang + ": " + e.message));
-        return;
-      }
-      if (--remaining === 0) { state.batch = null; resolve(results); }
-    };
-    runnerWriteInput(state, JSON.stringify({ jobs: jobs.map((j) => ({ lang: j.lang, requestB64: j.requestB64 })) }) + "\n");
-  });
-}
+const runnerGenerate = createPluginRunner(ACTIVE_LANGS.map(([lang]) => lang), parsePluginResponse);
 
 function bytesToB64(bytes) {
   let s = "";
@@ -666,41 +545,34 @@ function bytesToB64(bytes) {
   return btoa(s);
 }
 
-function runnerWriteInput(state, text) {
-  // The page side of the stdin ring (same protocol as ide.js).
-  const H = state.heap;
-  const bytes = new TextEncoder().encode(text);
-  let tail = Atomics.load(H, state.inBase + 1);
-  for (let i = 0; i < bytes.length; i++) {
-    H[state.inBase + 2 + (tail % state.inCap)] = bytes[i];
-    tail++;
-  }
-  Atomics.store(H, state.inBase + 1, tail);
-  Atomics.notify(H, state.inBase + 1);
-}
-
 // Corpus schema currently loaded in the editor (deep link or
 // Browse -> Open in Generator), for starter-kit examples.
 let starterSchemaId = null;
 
-async function buildBundle(langs, params = langParams()) {
+async function buildBundle(langs, params = langParams(), rustControls = false) {
   saveEditor();
   const enc = new TextEncoder();
   const entries = [];
   const generated = [];
   const names = [...files.keys()];
-  for (const name of names) entries.push({ name: "proto/" + name, data: enc.encode(files.get(name)) });
+  const descriptors = lastSetBytes;
+  const schemas = new Map(files);
+  for (const name of names) entries.push({ name: "proto/" + name, data: enc.encode(schemas.get(name)) });
   const useRacket = new URLSearchParams(location.search).get("gen") !== "js";
+  let fallbackReason;
   let generatedVia = "built-in generators";
   if (useRacket) {
     try {
       setStatus("starting plugin runtime (first use loads ~84MB of local assets)...", "");
-      const jobs = langs.map((lang) => ({
-        lang,
-        requestB64: bytesToB64(buildPluginRequest(lastSetBytes, names, params.get(lang) || "")),
-      }));
+      // Encode one request at a time. The editor may change during boot.
+      function* jobs() {
+        for (const lang of langs) {
+          const request = buildPluginRequest(descriptors, names, params.get(lang) || "");
+          yield {lang, requestB64: bytesToB64(request)};
+        }
+      }
       const t0 = performance.now();
-      const results = await runnerGenerate(jobs);
+      const results = await runnerGenerate(jobs());
       for (const lang of langs) {
         for (const f of results.get(lang) || []) {
           const entry = { name: "gen/" + lang + "/" + f.name, data: f.content };
@@ -710,16 +582,23 @@ async function buildBundle(langs, params = langParams()) {
       }
       generatedVia = "full plugins in-browser (" + (performance.now() - t0).toFixed(0) + "ms)";
     } catch (e) {
-      setStatus("Plugin runtime unavailable (" + e.message + "); falling back to built-in generators", "err");
+      if (!(e instanceof RunnerUnavailable)) throw e;
+      fallbackReason = e.message;
+      setStatus("Trying built-in generators. " + fallbackReason, "");
     }
   }
   if (!generated.length) {
-    for (const lang of langs) {
-      for (const f of generateFiles(lang, lastSetBytes, names, params.get(lang) || "")) {
-        const entry = { name: "gen/" + lang + "/" + f.name, data: enc.encode(f.content) };
-        entries.push(entry);
-        generated.push(entry);
+    try {
+      for (const lang of langs) {
+        for (const f of generateFiles(lang, descriptors, names, params.get(lang) || "")) {
+          const entry = { name: "gen/" + lang + "/" + f.name, data: enc.encode(f.content) };
+          entries.push(entry);
+          generated.push(entry);
+        }
       }
+    } catch (error) {
+      if (!fallbackReason) throw error;
+      throw new Error(fallbackReason + " " + error.message, {cause: error});
     }
   } else {
     setStatus("generated via " + generatedVia, "ok");
@@ -737,21 +616,35 @@ async function buildBundle(langs, params = langParams()) {
       }
     }
   }
-  for (const lang of langs) {
-    entries.push(...(await fetchRuntime(lang)));
+  // A strict native binding can run with any stdio service through the
+  // standalone adapter. Web clients use its Wasm implementation.
+  const runtimes = new Set(langs);
+  const dcs1 = langs.filter(lang => generated.some(entry =>
+    entry.name.startsWith("gen/" + lang + "/") && entry.name.endsWith(".dcs1.json")));
+  const browser = lang => lang === "js" || RUNTIME_FILES[lang] === FACADE_FILES;
+  if (dcs1.some(lang => !browser(lang))) runtimes.add("rust");
+  const webDcs1 = dcs1.some(browser);
+  if (webDcs1 || rustControls) {
+    runtimes.add("js");
+    const {backendAssets} = await import("./project/core.mjs");
+    for (const [src, name] of backendAssets({codec:webDcs1 ? "dcs1" : "protobuf", rustControls})) {
+      const resp = await asset(src);
+      entries.push({name, data:new Uint8Array(await resp.arrayBuffer())});
+    }
   }
+  for (const lang of runtimes) entries.push(...(await fetchRuntime(lang)));
   // The JS-family runtimes import ../wire_gen.js, which resolves to
   // runtime/wire_gen.js in the zip layout; bundle it once.
-  if (langs.some((l) => (RUNTIME_FILES[l] || []).includes("codec.js"))) {
+  if ([...runtimes].some((l) => (RUNTIME_FILES[l] || []).includes("codec.js"))) {
     const resp = await asset("assets/runtime/wire_gen.js");
     entries.push({ name: "runtime/wire_gen.js", data: new Uint8Array(await resp.arrayBuffer()) });
   }
   window.__generatedVia = generatedVia;
   renderResults(generated);
   previewJsBundle(entries);
-  entries.push({ name: "README.md", data: enc.encode(zipReadme(langs)) });
+  entries.push({ name: "README.md", data: enc.encode(zipReadme(langs, entries)) });
   const bases = names.map((n) => n.split("/").pop().replace(/\.proto$/, ""));
-  const messageBases = bases.filter((b, i) => /\b(message|enum)\s/.test(files.get(names[i])));
+  const messageBases = bases.filter((b, i) => /\b(message|enum)\s/.test(schemas.get(names[i])));
   const missing = zipCompleteness(
     [...entries, { name: "manifest.json", data: new Uint8Array(0) }],
     langs, bases, messageBases);
@@ -811,8 +704,7 @@ $("pair-download").onclick = async () => {
 $("lab-download").onclick = async () => {
   try {
     const paths = ["lab.html", "lab.mjs", "style.css", "gen/echo_pb.js", "gen/echo_grpc_dc.js",
-      "assets/runtime/wire_gen.js", ...["channel", "server", "structdc", "codec", "endpoint", "dynamic", "connectmux"]
-        .map(name => "assets/runtime/js/" + name + ".js")];
+      "assets/runtime/wire_gen.js", ...RUNTIME_FILES.js.map(file => "assets/runtime/js/" + file)];
     const files = await Promise.all(paths.map(async p => [p, await (await asset(p)).text()]));
     const common = await (await asset("assets/pairs/common.json")).json();
     files.push(...common.filter(([p]) => p !== "run.mjs"));
@@ -832,40 +724,35 @@ function downloadZip(entries, filename, label) {
   setStatus(label + " (" + entries.length + " files)", "ok");
 }
 
-$("generate").addEventListener("click", async () => {
-  if (!lastSetBytes) return;
+async function generateDownload(starter) {
+  if (generating || !lastSetBytes) return;
   const langs = selectedLangs();
   if (!langs.length) return;
-  $("generate").disabled = true;
+  generating = true;
+  $("generate").disabled = $("starter-kit").disabled = true;
   try {
-    const { entries, missing } = await buildBundle(langs);
-    downloadZip(entries, "grpcdc-stubs.zip", "generated grpcdc-stubs.zip");
-    if (missing.length) {
-      setStatus("generated grpcdc-stubs.zip (" + entries.length + " files); missing: " + missing.join(", "), "err");
+    if (starter) {
+      await downloadStarter(langs, lastModels, starterSchemaId);
+    } else {
+      const { entries, missing } = await buildBundle(langs, langParams(), $("rust-controls").checked);
+      downloadZip(entries, "grpcdc-stubs.zip", "generated grpcdc-stubs.zip");
+      if (missing.length) {
+        setStatus("generated grpcdc-stubs.zip (" + entries.length + " files); missing: " + missing.join(", "), "err");
+      }
     }
   } catch (error) {
-    setStatus("Could not generate ZIP. " + error.message, "err");
+    setStatus("Could not generate " + (starter ? "starter" : "ZIP") + ". " + error.message, "err");
   } finally {
-    $("generate").disabled = !lastSetBytes;
+    generating = false;
+    $("generate").disabled = $("starter-kit").disabled = !lastSetBytes;
   }
-});
+}
 
-// Starter kit: the stub bundle plus, for a bundled corpus
-// schema, that language's example server/client sources and
-// a RUN.md with the per-language Docker quickstart.
-$("starter-kit").addEventListener("click", async () => {
-  if (!lastSetBytes) return;
-  const langs = selectedLangs();
-  if (!langs.length) return;
-  try {
-    await downloadStarter(langs);
-  } catch (error) {
-    setStatus("Could not generate starter. " + error.message, "err");
-  }
-});
+$("generate").addEventListener("click", () => generateDownload(false));
+$("starter-kit").addEventListener("click", () => generateDownload(true));
 
-async function downloadStarter(langs) {
-  const { entries } = await buildBundle(langs);
+async function downloadStarter(langs, models, schemaId) {
+  const { entries } = await buildBundle(langs, langParams(), $("rust-controls").checked);
   const enc = new TextEncoder();
   // Runnable starter projects for this schema (web/node/python/go),
   // vendoring the generated go/python files they import.
@@ -873,10 +760,10 @@ async function downloadStarter(langs) {
     .filter((e) => e.name.startsWith("gen/" + lang + "/"))
     .map((e) => ({ name: e.name.split("/").pop(), content: e.data }));
   entries.push(...starterProjectFiles(
-    lastModels,
+    models,
     langs.includes("go") ? vendored("go") : [],
     langs.includes("python") ? vendored("python") : []));
-  if (starterSchemaId && browse.manifest) {
+  if (schemaId && browse.manifest) {
     for (const lang of langs) {
       const entry = browse.manifest.languages[lang];
       if (!entry) continue;
@@ -902,7 +789,7 @@ async function downloadStarter(langs) {
     "",
     ...langs.map((l) => "    docker build -f docker/" + l + ".Dockerfile -t grpc-dc-" + l + " .\n    docker run --rm grpc-dc-" + l),
     "",
-    starterSchemaId
+    schemaId
       ? "examples/ holds this schema's example server/client sources per language."
       : "See each language directory in the public repo for examples.",
     "",
@@ -936,7 +823,7 @@ async function previewJsBundle(entries) {
   // Runtime modules the generated code may import (struct-on
   // bundles import the struct codec): blob them in dependency
   // order so their own relative imports resolve by basename.
-  const runtimeOrder = ["wire_gen.js", "codec.js", "endpoint.js", "dynamic.js", "structdc.js", "channel.js", "server.js", "loopback.js", "connectmux.js", "connectdc.js", "rendezvous.js", "signaling.js"];
+  const runtimeOrder = ["wire_gen.js", ...RUNTIME_FILES.js];
   const repoint = (text) => text.replace(/(from\s+")(?:\.\/|\.\.\/)(?:src\/)?([^"]+)(")/g, (m, a, spec, q) => {
     const target = urls.get(spec.split("/").pop());
     return target ? a + target + q : m;
@@ -1130,7 +1017,7 @@ async function corpusFiles(lang, schemaId) {
     files.push({
       group: "Runtime",
       name,
-      url: "assets/runtime/" + lang + "/" + name,
+      url: runtimeAsset(lang, name),
     });
   }
   const entry = browse.manifest.languages[lang];
@@ -1450,12 +1337,12 @@ async function openBuilder() {
     const {mountBuilder}=await import("./app-builder.mjs");
     appBuilder ??= mountBuilder({
       schema:()=>lastSetBytes, languages:ACTIVE_LANGS,download:downloadZip,
-      async build(langs) {
+      async build(langs,codec) {
         for (const name of files.keys()) {
           if (!/^[a-zA-Z0-9_./-]+[.]proto$/.test(name) || name.split("/").some(p=>!p || p==="." || p===".."))
             throw Error("Use relative .proto paths with letters, numbers, _, - or .");
         }
-        return buildBundle(langs,new Map(langs.map(id=>[id,"transport=all"])));
+        return buildBundle(langs,new Map(langs.map(id=>[id,codec==="dcs1" ? "transport=all,codec=dcs1" : "transport=all"])));
       },
     });
   } catch (err) { $("app-status").textContent=err.message; }
@@ -1986,20 +1873,9 @@ async function firstRun() {
       }
       return urls.get(name);
     };
-    // Dependencies first: a Blob module importing ./codec.js
-    // needs codec's Blob URL to exist when its source text is
-    // rewritten. resolve() creates leaf URLs lazily, and the
-    // explicit order below covers the rest.
-    // Dependencies first (codec <- endpoint/dynamic <-
-    // structdc <- channel/server <- connect/rendezvous):
-    // a blob module embeds the blob URLs of its imports, so
-    // every dependency must already have its final URL when
-    // a module is rewritten, and embedded URLs are never
-    // revoked afterwards.
-    const order = ["wire_gen.js", "codec.js", "endpoint.js",
-      "dynamic.js", "structdc.js", "channel.js", "server.js",
-      "loopback.js", "connectmux.js", "connectdc.js", "rendezvous.js",
-      "signaling.js", "wasm_bridge.js", "index.js", pb.name, stub.name, "z-run.mjs"];
+    // RUNTIME_FILES.js is emitted in dependency order. Blob imports
+    // must point to the final URL of each dependency.
+    const order = ["wire_gen.js", ...RUNTIME_FILES.js, "wasm_bridge.js", "index.js", pb.name, stub.name, "z-run.mjs"];
     const names0 = [...sources.keys()]
       .sort((a, b) => order.indexOf(a) - order.indexOf(b));
     for (const name of names0) {

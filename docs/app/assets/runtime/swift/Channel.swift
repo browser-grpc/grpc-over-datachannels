@@ -7,6 +7,44 @@ import Foundation
 import Dispatch
 #endif
 #if canImport(Foundation)
+/// Synchronous transports wait on condition variables. Never occupy the
+/// cooperative executor while the client is waiting for its peer.
+public func GrpcBlocking<T>(_ body: @escaping () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global().async {
+            continuation.resume(with: Result { try body() })
+        }
+    }
+}
+
+/// A pull-driven reader keeps at most one blocking receive in flight.
+/// Release the stream on early break, including cancellation inside next().
+private final class GrpcResponseReader<T> {
+    let receive: () throws -> T
+    let cancel: () -> Void
+    init(_ receive: @escaping () throws -> T, _ cancel: @escaping () -> Void) {
+        self.receive = receive
+        self.cancel = cancel
+    }
+    deinit { cancel() }
+
+    func next() async throws -> T? {
+        try await withTaskCancellationHandler(operation: {
+            try Task.checkCancellation()
+            do {
+                return try await GrpcBlocking(receive)
+            } catch is EndOfStreamError {
+                return nil
+            }
+        }, onCancel: { self.cancel() })
+    }
+}
+
+public func GrpcResponseStream<T>(_ receive: @escaping () throws -> T, cancel: @escaping () -> Void) -> AsyncThrowingStream<T, Error> {
+    let reader = GrpcResponseReader(receive, cancel)
+    return AsyncThrowingStream(unfolding: { try await reader.next() })
+}
+
 /// Run an async operation to completion on a blocking thread.
 /// Shared by generated stubs and tests; defined once here (it was
 /// previously emitted per stub file, which collided when several
@@ -92,14 +130,29 @@ public final class Channel {
         public var deadlineMs: Double? = nil
         public var traceCtx: Tracing.TraceContext? = nil
         public var tracePath: String? = nil
+        private let finishLock = GrpcLock()
         private var traceEnded = false
         private var terminated = false
         public var structCodec: Bool = false
 
         public func EndTrace(_ status: String) {
-            if !traceEnded {
-                traceEnded = true
-                Tracing.TraceEnd("client", tracePath ?? "", traceCtx, status)
+            finishLock.lock()
+            let notify = !traceEnded
+            traceEnded = true
+            finishLock.unlock()
+            if notify { Tracing.TraceEnd("client", tracePath ?? "", traceCtx, status) }
+        }
+
+        // Recv may be blocked on another thread during Cancel. Only the
+        // first terminal transition ends the trace or resets the stream.
+        private func finish(_ status: String, reset: Bool = false) {
+            finishLock.lock()
+            let first = !terminated
+            terminated = true
+            finishLock.unlock()
+            if first {
+                EndTrace(status)
+                if reset { endpoint.CancelStream(streamId) }
             }
         }
 
@@ -122,13 +175,7 @@ public final class Channel {
         /// Abort this stream (sends RST, wakes a pending Recv).
         /// After normal completion this just closes locally.
         public func Cancel() {
-            if terminated {
-                endpoint.CloseStream(streamId)
-                return
-            }
-            terminated = true
-            EndTrace("CANCELLED")
-            endpoint.CancelStream(streamId)
+            finish("CANCELLED", reset: true)
         }
 
         /// Abandon this stream: RST CANCELLED unless it already completed.
@@ -143,9 +190,7 @@ public final class Channel {
                 if let deadlineMs {
                     let result = input.Get(deadlineMs: deadlineMs)
                     if result.timedOut {
-                        terminated = true
-                        EndTrace("DEADLINE_EXCEEDED")
-                        endpoint.CancelStream(streamId)
+                        finish("DEADLINE_EXCEEDED", reset: true)
                         throw StatusException(Wire.CodeDeadlineExceeded, "deadline exceeded")
                     }
                     event = result.event
@@ -153,8 +198,7 @@ public final class Channel {
                     event = input.Get()
                 }
                 guard let event else {
-                    terminated = true
-                    EndTrace("UNAVAILABLE")
+                    finish("UNAVAILABLE")
                     throw StatusException(Wire.CodeUnavailable, "data channel closed")
                 }
                 switch event.kind {
@@ -164,18 +208,16 @@ public final class Channel {
                     try Codec.UnmarshalForCodec(structCodec, event.payload, resp)
                     return
                 case .trailers:
-                    terminated = true
                     trailers = event.status?.trailers
-                    EndTrace(Wire.StatusName(event.status?.code ?? Wire.CodeOk))
+                    finish(Wire.StatusName(event.status?.code ?? Wire.CodeOk))
                     if let status = event.status, status.code != Wire.CodeOk {
                         throw status
                     }
                     throw EndOfStreamError()
                 case .rst:
-                    terminated = true
                     let status = event.status ?? StatusException(Wire.CodeUnavailable, "stream reset")
                     trailers = status.trailers
-                    EndTrace(Wire.StatusName(status.code))
+                    finish(Wire.StatusName(status.code))
                     throw status
                 default:
                     continue

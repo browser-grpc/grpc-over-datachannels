@@ -15,23 +15,21 @@ public sealed class DescribeAclsRequest : IMarshaler, IUnmarshaler {
     public byte[] MarshalDc() {
         var w = new KafkaPb.Writer();
         if (Filter != null) w.BytesField(1, Filter.MarshalDc());
-        w.Raw(UnknownFields);
-        return w.ToBytes();
+        return w.Finish(UnknownFields);
     }
     public void UnmarshalDc(byte[] data) {
         UnknownFields = new byte[0];
         Filter = null;
-        var r = new KafkaPb.Reader(data);
-        KafkaPb.Field field;
-        while ((field = r.Next()) != null) {
-            switch (field.Number) {
-                case 1: {
+        UnknownFields = KafkaPb.ReadFields(data, field => {
+            switch (field.Tag) {
+                case (1 << 3) | 2: {
                     Filter = new Acl();
                     Filter.UnmarshalDc(field.BytesValue);
                     break;
                 }
-                default: UnknownFields = KafkaPb.ConcatBytes(UnknownFields, field.RawValue); break;
+                default: return false;
             }
-        }
+            return true;
+        });
     }
 }

@@ -16,7 +16,7 @@ static inline grpcdc_status EchoClient_unary(EchoClient *c, const EchoRequest *r
     EchoPbBytes rb = EchoRequest_marshal_for_codec(c->channel->struct_codec, req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/echo.Echo/Unary", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); EchoResponse_unmarshal_for_codec(c->channel->struct_codec, resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(EchoResponse_unmarshal_for_codec_checked(c->channel->struct_codec, resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -31,7 +31,7 @@ static inline grpcdc_status EchoClient_server_stream(EchoClient *c, const EchoRe
 
 static inline int EchoServerStreamClient_recv(EchoServerStreamClient *s, EchoResponse *resp, grpcdc_status *st) {
     grpcdc_bytes out; int r = grpcdc_stream_recv(s->raw, &out, st);
-    if (r == 1) { memset(resp, 0, sizeof(*resp)); EchoResponse_unmarshal_for_codec(grpcdc_stream_struct_codec(s->raw), resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (r == 1) { memset(resp, 0, sizeof(*resp)); if (!(EchoResponse_unmarshal_for_codec_checked(grpcdc_stream_struct_codec(s->raw), resp, out.data, out.len))) { r = -1; if (st) *st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); } grpcdc_bytes_free(&out); }
     return r;
 }
 
@@ -48,12 +48,8 @@ static inline grpcdc_status EchoClient_client_stream(EchoClient *c, const EchoRe
         st = grpcdc_stream_send(raw, rb.data, rb.len); free(rb.data);
         if (st.code != 0) { grpcdc_stream_free(raw); return st; }
     }
-    st = grpcdc_stream_close_send(raw);
-    if (st.code != 0) { grpcdc_stream_free(raw); return st; }
-    grpcdc_bytes out; int r = grpcdc_stream_recv(raw, &out, &st);
-    if (r == 1) { memset(resp, 0, sizeof(*resp)); EchoResponse_unmarshal_for_codec(c->channel->struct_codec, resp, out.data, out.len); grpcdc_bytes_free(&out); }
-    grpcdc_stream_free(raw);
-    if (r == 0) return grpcdc_status_make(2, "missing response");
+    grpcdc_bytes out; st = grpcdc_stream_finish_one(raw, &out);
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(EchoResponse_unmarshal_for_codec_checked(c->channel->struct_codec, resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -73,7 +69,7 @@ static inline grpcdc_status EchoClient_bidi(EchoClient *c, const EchoRequest *re
 
 static inline int EchoBidiClient_recv(EchoBidiClient *s, EchoResponse *resp, grpcdc_status *st) {
     grpcdc_bytes out; int r = grpcdc_stream_recv(s->raw, &out, st);
-    if (r == 1) { memset(resp, 0, sizeof(*resp)); EchoResponse_unmarshal_for_codec(grpcdc_stream_struct_codec(s->raw), resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (r == 1) { memset(resp, 0, sizeof(*resp)); if (!(EchoResponse_unmarshal_for_codec_checked(grpcdc_stream_struct_codec(s->raw), resp, out.data, out.len))) { r = -1; if (st) *st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); } grpcdc_bytes_free(&out); }
     return r;
 }
 
@@ -85,11 +81,11 @@ typedef struct { grpcdc_server_stream *raw; } EchoServerStreamStream;
 static inline grpcdc_status EchoServerStreamStream_send(EchoServerStreamStream *s, const EchoResponse *resp) { EchoPbBytes rb = EchoResponse_marshal_for_codec(grpcdc_server_stream_struct_codec(s->raw), resp); grpcdc_status st = grpcdc_server_stream_send(s->raw, rb.data, rb.len); free(rb.data); return st; }
 
 typedef struct { grpcdc_server_stream *raw; } EchoClientStreamStream;
-static inline int EchoClientStreamStream_recv(EchoClientStreamStream *s, EchoRequest *req, grpcdc_status *st) { grpcdc_bytes out; int r = grpcdc_server_stream_recv(s->raw, &out, st); if (r == 1) { memset(req, 0, sizeof(*req)); EchoRequest_unmarshal_for_codec(grpcdc_server_stream_struct_codec(s->raw), req, out.data, out.len); grpcdc_bytes_free(&out); } return r; }
+static inline int EchoClientStreamStream_recv(EchoClientStreamStream *s, EchoRequest *req, grpcdc_status *st) { grpcdc_bytes out; int r = grpcdc_server_stream_recv(s->raw, &out, st); if (r == 1) { memset(req, 0, sizeof(*req)); if (!(EchoRequest_unmarshal_for_codec_checked(grpcdc_server_stream_struct_codec(s->raw), req, out.data, out.len))) { r = -1; if (st) *st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid request"); } grpcdc_bytes_free(&out); } return r; }
 
 typedef struct { grpcdc_server_stream *raw; } EchoBidiStream;
 static inline grpcdc_status EchoBidiStream_send(EchoBidiStream *s, const EchoResponse *resp) { EchoPbBytes rb = EchoResponse_marshal_for_codec(grpcdc_server_stream_struct_codec(s->raw), resp); grpcdc_status st = grpcdc_server_stream_send(s->raw, rb.data, rb.len); free(rb.data); return st; }
-static inline int EchoBidiStream_recv(EchoBidiStream *s, EchoRequest *req, grpcdc_status *st) { grpcdc_bytes out; int r = grpcdc_server_stream_recv(s->raw, &out, st); if (r == 1) { memset(req, 0, sizeof(*req)); EchoRequest_unmarshal_for_codec(grpcdc_server_stream_struct_codec(s->raw), req, out.data, out.len); grpcdc_bytes_free(&out); } return r; }
+static inline int EchoBidiStream_recv(EchoBidiStream *s, EchoRequest *req, grpcdc_status *st) { grpcdc_bytes out; int r = grpcdc_server_stream_recv(s->raw, &out, st); if (r == 1) { memset(req, 0, sizeof(*req)); if (!(EchoRequest_unmarshal_for_codec_checked(grpcdc_server_stream_struct_codec(s->raw), req, out.data, out.len))) { r = -1; if (st) *st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid request"); } grpcdc_bytes_free(&out); } return r; }
 
 typedef struct {
     void *ctx;
@@ -101,18 +97,25 @@ typedef struct {
 
 static grpcdc_status Echo_unary_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     EchoServerImpl *impl_ = (EchoServerImpl *)impl;
-    EchoRequest req; memset(&req, 0, sizeof(req)); EchoRequest_unmarshal_for_codec(grpcdc_current_struct_codec(), &req, reqb.data, reqb.len);
+    EchoRequest req; memset(&req, 0, sizeof(req)); if (!(EchoRequest_unmarshal_for_codec_checked(grpcdc_current_struct_codec(), &req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     EchoResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->unary(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { EchoPbBytes rb = EchoResponse_marshal_for_codec(grpcdc_current_struct_codec(), &resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    EchoRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status Echo_server_stream_sstream_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_server_stream *raw) {
     EchoServerImpl *impl_ = (EchoServerImpl *)impl;
-    EchoRequest req; memset(&req, 0, sizeof(req)); EchoRequest_unmarshal_for_codec(grpcdc_server_stream_struct_codec(raw), &req, reqb.data, reqb.len);
+    EchoRequest req; memset(&req, 0, sizeof(req)); if (!(EchoRequest_unmarshal_for_codec_checked(grpcdc_server_stream_struct_codec(raw), &req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     EchoServerStreamStream stream; stream.raw = raw;
-    return impl_->server_stream(impl_->ctx, md, md_count, &req, &stream);
+    grpcdc_status st = impl_->server_stream(impl_->ctx, md, md_count, &req, &stream);
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    EchoRequest_clear_decoded(&req);
+#endif
+    return st;
 }
 
 static grpcdc_status Echo_client_stream_cstream_adapter(void *impl, grpcdc_server_stream *raw, grpcdc_bytes *respb) {

@@ -14,19 +14,15 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 
 import { Channel } from "../index.js";
-import { dec, enc, sleep, tcpChannelForAddr } from "./kafka_helpers.js";
+import { consume, dec, enc, makeTopic, sleep, tcpChannelForAddr } from "./kafka_helpers.js";
 import { KafkaClient } from "../src/kafka_grpc_dc.js";
 import { KafkaNativeClient } from "../src/kafka_native.js";
 import {
   Acks,
-  ConsumeRequest,
-  CreateTopicsRequest,
   DeleteTopicsRequest,
   CloseShareGroupRequest,
   DescribeShareGroupsRequest,
   EndTransactionRequest,
-  ListOffsetsRequest,
-  NewTopic,
   OpenProducerRequest,
   OpenShareGroupRequest,
   ProduceRequest,
@@ -45,31 +41,11 @@ function proxyClient() {
   return { client: new KafkaClient(new Channel(dc)), dc };
 }
 
-async function consumeNative(native, topic, offset, want) {
-  const values = [];
-  const stream = native.consume(new ConsumeRequest({
-    topic, partition: 0, offset: BigInt(offset), maxRecords: 10, maxWaitMs: 2000,
-  }));
-  for await (const chunk of stream) {
-    assert.equal(chunk.errorCode, 0);
-    for (const r of chunk.records) values.push(dec(r.value));
-    if (values.length >= want) break;
-  }
-  stream.close();
-  return values;
-}
-
-async function consumeProxy(proxy, topic, offset, want) {
-  const values = [];
-  const stream = await proxy.consume(new ConsumeRequest({
-    topic, partition: 0, offset: BigInt(offset), maxRecords: 10, maxWaitMs: 2000,
-  }));
-  for await (const chunk of stream) {
-    assert.equal(chunk.errorCode, 0);
-    for (const r of chunk.records) values.push(dec(r.value));
-    if (values.length >= want) break;
-  }
-  return values;
+async function values(client, topic, offset, want, readCommitted = false) {
+  const records = await consume(client, topic, offset, want, {
+    maxRecords: 10, maxWaitMs: 2000, readCommitted,
+  });
+  return records.map(r => dec(r.value));
 }
 
 test("js differential: proxy vs native record-for-record", { skip: SKIP }, async (t) => {
@@ -84,20 +60,7 @@ test("js differential: proxy vs native record-for-record", { skip: SKIP }, async
     dc.close();
   });
 
-  const created = await native.createTopics(new CreateTopicsRequest({
-    topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-    timeoutMs: 15000,
-  }));
-  assert.equal(created.results[0].errorCode, 0);
-  const deadline = Date.now() + 15000;
-  for (;;) {
-    const latest = await native.listOffsets(new ListOffsetsRequest({
-      topic, partition: 0, timestamp: -1n,
-    }));
-    if (latest.errorCode === 0) break;
-    assert.ok(Date.now() < deadline, "topic never ready");
-    await sleep(250);
-  }
+  await makeTopic(native, topic);
 
   // Proxy produces, native consumes.
   let produced = await proxy.produce(new ProduceRequest({
@@ -107,7 +70,7 @@ test("js differential: proxy vs native record-for-record", { skip: SKIP }, async
     acks: Acks.ACKS_ALL,
   }));
   assert.equal(produced.errorCode, 0);
-  assert.deepEqual(await consumeNative(native, topic, -2, 2), ["p1", "p2"]);
+  assert.deepEqual(await values(native, topic, -2, 2), ["p1", "p2"]);
 
   // Native produces, proxy consumes.
   produced = await native.produce(new ProduceRequest({
@@ -117,7 +80,7 @@ test("js differential: proxy vs native record-for-record", { skip: SKIP }, async
     acks: Acks.ACKS_ALL,
   }));
   assert.equal(produced.errorCode, 0);
-  assert.deepEqual(await consumeProxy(proxy, topic, 2, 1), ["n1"]);
+  assert.deepEqual(await values(proxy, topic, 2, 1), ["n1"]);
 
   // Compressed batch through the proxy, read natively.
   const payload = ["z1", "z2", "z3"];
@@ -129,7 +92,7 @@ test("js differential: proxy vs native record-for-record", { skip: SKIP }, async
     compression: 4, // COMPRESSION_ZSTD
   }));
   assert.equal(produced.errorCode, 0);
-  assert.deepEqual(await consumeNative(native, topic, 3, 3), payload);
+  assert.deepEqual(await values(native, topic, 3, 3), payload);
 });
 
 test("js differential: transactional read_committed across proxy and native", { skip: SKIP }, async (t) => {
@@ -143,11 +106,7 @@ test("js differential: transactional read_committed across proxy and native", { 
     native.close();
     dc.close();
   });
-  const created = await native.createTopics(new CreateTopicsRequest({
-    topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-    timeoutMs: 15000,
-  }));
-  assert.equal(created.results[0].errorCode, 0);
+  await makeTopic(native, topic);
 
   // Transactional produce through one form factor,
   // read_committed consume through the other (mirrors the
@@ -174,51 +133,23 @@ test("js differential: transactional read_committed across proxy and native", { 
     assert.equal(ended.errorCode, 0, String(ended.errorCode));
   }
 
-  async function consumeCommitted(client, isNative, want) {
-    const values = [];
-    const deadline = Date.now() + 20000;
-    while (Date.now() < deadline) {
-      const stream = isNative
-        ? native.consume(new ConsumeRequest({
-          topic, partition: 0, offset: -2n, maxRecords: 10, maxWaitMs: 1000, readCommitted: true,
-        }))
-        : await client.consume(new ConsumeRequest({
-          topic, partition: 0, offset: -2n, maxRecords: 10, maxWaitMs: 1000, readCommitted: true,
-        }));
-      try {
-        for await (const chunk of stream) {
-          assert.equal(chunk.errorCode, 0);
-          for (const r of chunk.records) values.push(dec(r.value));
-          if (values.length >= want) break;
-        }
-      } finally {
-        stream.close?.();
-      }
-      if (values.length >= want) break;
-      values.length = 0;
-      await sleep(250);
-    }
-    return values;
-  }
-
   await txn(proxy, "tx-proxy-commit", true);
   await txn(proxy, "tx-proxy-abort", false);
-  assert.deepEqual(await consumeCommitted(native, true, 1), ["tx-proxy-commit"]);
+  assert.deepEqual(await values(native, topic, -2, 1, true), ["tx-proxy-commit"]);
 
   await txn(native, "tx-native-commit", true);
   await txn(native, "tx-native-abort", false);
   assert.deepEqual(
-    await consumeCommitted(proxy, false, 2),
+    await values(proxy, topic, -2, 2, true),
     ["tx-proxy-commit", "tx-native-commit"],
   );
 });
 
-test("js differential: share groups across proxy and native (KIP-932 77/78/79)", { skip: SKIP }, async (t) => {
+test("js differential: share groups across proxy and native (KIP-932 76/78/79)", { skip: SKIP }, async (t) => {
   // Share APIs through both form factors against one broker:
   // proxy produces, the native client share-consumes and
   // ACCEPTs; native produces, the proxy share-consumes,
-  // RELEASEs, and sees redelivery. Brokers without share-group
-  // support refuse the open; skip there (mirrors kafka.test.js).
+  // RELEASEs, and sees redelivery. This leg requires share support.
   const native = new KafkaNativeClient(BROKER);
   const { client: proxy, dc } = proxyClient();
   const topic = `js-kafka-share-${randomUUID().slice(0, 8)}`;
@@ -229,21 +160,12 @@ test("js differential: share groups across proxy and native (KIP-932 77/78/79)",
     native.close();
     dc.close();
   });
-  const created = await native.createTopics(new CreateTopicsRequest({
-    topics: [new NewTopic({ name: topic, numPartitions: 1, replicationFactor: 1 })],
-    timeoutMs: 15000,
-  }));
-  assert.equal(created.results[0].errorCode, 0);
+  await makeTopic(native, topic);
 
   async function shareRound(client, label) {
     const group = `js-share-diff-${label}-${randomUUID().slice(0, 8)}`;
-    let opened;
-    try {
-      opened = await client.openShareGroup(new OpenShareGroupRequest({ groupId: group, topics: [topic] }));
-    } catch (err) {
-      return { skipped: `share group open raised: ${err.message}` };
-    }
-    if (opened.errorCode !== 0) return { skipped: `broker refused share group (error ${opened.errorCode})` };
+    const opened = await client.openShareGroup(new OpenShareGroupRequest({ groupId: group, topics: [topic] }));
+    assert.equal(opened.errorCode, 0, "share group open");
     const session = opened.sessionId;
     assert.ok(session);
     const poll = async (want) => {
@@ -276,7 +198,6 @@ test("js differential: share groups across proxy and native (KIP-932 77/78/79)",
 
   // Proxy produces -> native share-consumes + ACCEPT retires.
   const nativeRound = await shareRound(native, "native");
-  if (nativeRound.skipped) return t.skip(nativeRound.skipped);
   await produce(proxy, ["s1", "s2"]);
   const first = await nativeRound.poll(2);
   assert.equal(first.length, 2, "native share delivery timed out");
@@ -294,7 +215,6 @@ test("js differential: share groups across proxy and native (KIP-932 77/78/79)",
 
   // Native produces -> proxy share-consumes, RELEASE redelivers.
   const proxyRound = await shareRound(proxy, "proxy");
-  if (proxyRound.skipped) return t.skip(proxyRound.skipped);
   await produce(native, ["s3"]);
   const third = await proxyRound.poll(1);
   assert.equal(third.length, 1, "proxy share delivery timed out");

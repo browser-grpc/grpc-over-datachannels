@@ -5,62 +5,23 @@
 #[path = "../gen/echo_pb.rs"]
 mod pb;
 
-#[path = "../examples/echo_demo/pb_message_impl.rs"]
-mod pb_message_impl;
-
 #[path = "../gen/echo_grpc_dc.rs"]
 mod stub;
 
-use grpc_dc::{loopback_pair, CallCtx, Channel, Status};
+use grpc_dc::{loopback_pair, Channel, Status};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use stub::{echo_service, Echo, EchoClient};
+use stub::{echo_service, EchoClient};
 
-static HANDLED: AtomicUsize = AtomicUsize::new(0);
-
-struct EchoService;
-
-#[grpc_dc::async_trait]
-impl Echo for EchoService {
-    async fn unary(
-        &self,
-        req: pb::EchoRequest,
-        _ctx: CallCtx,
-    ) -> Result<pb::EchoResponse, Status> {
-        HANDLED.fetch_add(1, Ordering::SeqCst);
-        Ok(pb::EchoResponse { message: format!("echo: {}", req.message), index: 0, ..Default::default() })
-    }
-
-    async fn server_stream(
-        &self,
-        _req: pb::EchoRequest,
-        _ctx: CallCtx,
-    ) -> Result<grpc_dc::ResponseStream<pb::EchoResponse>, Status> {
-        Ok(Box::pin(futures_util::stream::empty()))
-    }
-
-    async fn client_stream(
-        &self,
-        _reqs: grpc_dc::RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<pb::EchoResponse, Status> {
-        Ok(pb::EchoResponse::default())
-    }
-
-    async fn bidi(
-        &self,
-        _reqs: grpc_dc::RequestStream<pb::EchoRequest>,
-        _ctx: CallCtx,
-    ) -> Result<grpc_dc::ResponseStream<pb::EchoResponse>, Status> {
-        Ok(Box::pin(futures_util::stream::empty()))
-    }
-}
+#[path = "support/echo_service.rs"]
+pub mod fixture;
+use fixture::UnaryOnly;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interceptor_rejects_before_handler() {
-    HANDLED.store(0, Ordering::SeqCst);
+    let handled = Arc::new(AtomicUsize::new(0));
     let (a, b) = loopback_pair();
-    let handle = grpc_dc::Server::serve_handle(Arc::new(b), vec![echo_service(Arc::new(EchoService))]);
+    let handle = grpc_dc::Server::serve_handle(Arc::new(b), vec![echo_service(Arc::new(UnaryOnly(Some(handled.clone()))))]);
     let order = Arc::new(std::sync::Mutex::new(Vec::new()));
     let o1 = order.clone();
     handle.add_interceptor(Arc::new(move |path, _md| {
@@ -78,30 +39,29 @@ async fn interceptor_rejects_before_handler() {
 
     let client = EchoClient::new(Channel::new(Arc::new(a)));
     let resp = client
-        .unary(pb::EchoRequest { message: "hi".into(), ..Default::default() })
+        .unary(fixture::req("hi", 0))
         .await
         .unwrap();
     assert_eq!(resp.message, "echo: hi");
-    assert_eq!(HANDLED.load(Ordering::SeqCst), 1);
+    assert_eq!(handled.load(Ordering::SeqCst), 1);
     assert_eq!(
         order.lock().unwrap().join(","),
         "first:/echo.Echo/Unary,second",
         "interceptors must run in install order"
     );
 
-    // Blocked call: metadata is not part of the generated
-    // client API surface here, so assert through a second
-    // handle whose interceptor always rejects.
-    let (a2, b2) = loopback_pair();
-    let handle2 = grpc_dc::Server::serve_handle(Arc::new(b2), vec![echo_service(Arc::new(EchoService))]);
-    handle2.add_interceptor(Arc::new(|_path, _md| {
-        Err(Status::new(grpc_dc::Code::Unauthenticated, "blocked by interceptor"))
-    }));
-    let client2 = EchoClient::new(Channel::new(Arc::new(a2)));
-    let err = client2
-        .unary(pb::EchoRequest { message: "hi".into(), ..Default::default() })
+    // Exercise the conditional interceptor on the very same service.
+    let mut options = grpc_dc::CallOptions::default();
+    options.metadata.insert("x-block".into(), "yes".into());
+    let err = client
+        .unary_with_options(fixture::req("hi", 0), options)
         .await
         .unwrap_err();
     assert_eq!(err.code, grpc_dc::Code::Unauthenticated);
-    assert_eq!(HANDLED.load(Ordering::SeqCst), 1, "handler must not run when an interceptor rejects");
+    assert_eq!(handled.load(Ordering::SeqCst), 1, "a rejected call reached the handler");
+    assert_eq!(
+        &order.lock().unwrap()[2..],
+        ["first:/echo.Echo/Unary", "second"],
+        "a blocked call must still run the preceding interceptor"
+    );
 }

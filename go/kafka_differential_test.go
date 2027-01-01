@@ -228,13 +228,15 @@ func TestKafkaDifferentialShare(t *testing.T) {
 	opened, err := native.OpenShareGroup(&kafkav1.OpenShareGroupRequest{
 		GroupId: "go-share-diff-native-" + topic[len(topic)-8:], Topics: []string{topic}})
 	if err != nil {
-		t.Skipf("share group open raised: %v", err)
+		t.Fatalf("share group open raised: %v", err)
 	}
 	if opened.ErrorCode != 0 {
-		t.Skipf("broker refused share group (error %d)", opened.ErrorCode)
+		t.Fatalf("broker refused share group (error %d)", opened.ErrorCode)
 	}
 	session := opened.SessionId
-	_, _ = native.SharePoll(&kafkav1.SharePollRequest{SessionId: session, MaxRecords: 10, MaxWaitMs: 500})
+	if init, err := native.SharePoll(&kafkav1.SharePollRequest{SessionId: session, MaxRecords: 10, MaxWaitMs: 500}); err != nil || init.ErrorCode != 0 {
+		t.Fatalf("native share initialization: %+v %v", init, err)
+	}
 	produceProxy("s1", "s2")
 	var first []*kafkav1.SharePollRecord
 	deadline := time.Now().Add(30 * time.Second)
@@ -242,6 +244,9 @@ func TestKafkaDifferentialShare(t *testing.T) {
 		resp, err := native.SharePoll(&kafkav1.SharePollRequest{SessionId: session, MaxRecords: 10, MaxWaitMs: 500})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if resp.ErrorCode != 0 {
+			t.Fatalf("native share poll: %+v", resp)
 		}
 		first = append(first, resp.Records...)
 		if len(first) == 0 {
@@ -266,23 +271,34 @@ func TestKafkaDifferentialShare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if described.ErrorCode != 0 {
+	if described.ErrorCode != 0 || len(described.Groups) != 1 || described.Groups[0].ErrorCode != 0 {
 		t.Fatalf("describe share groups: %+v", described)
 	}
-	_, _ = native.CloseShareGroup(&kafkav1.CloseShareGroupRequest{SessionId: session})
+	members := described.Groups[0].Members
+	if len(members) != 1 || len(members[0].Assignment) != 1 {
+		t.Fatalf("unexpected share group members: %+v", members)
+	}
+	if part := members[0].Assignment[0]; part.Topic != topic || part.Partition != 0 {
+		t.Fatalf("unexpected share assignment: %+v", part)
+	}
+	if closed, err := native.CloseShareGroup(&kafkav1.CloseShareGroupRequest{SessionId: session}); err != nil || closed.ErrorCode != 0 {
+		t.Fatalf("native share close: %+v %v", closed, err)
+	}
 
 	// Native produces, proxy share-consumes; RELEASE redelivers.
 	pOpened, err := proxy.OpenShareGroup(ctx, &kafkav1.OpenShareGroupRequest{
 		GroupId: "go-share-diff-proxy-" + topic[len(topic)-8:], Topics: []string{topic}})
 	if err != nil {
-		t.Skipf("share group open raised: %v", err)
+		t.Fatalf("share group open raised: %v", err)
 	}
 	if pOpened.ErrorCode != 0 {
-		t.Skipf("broker refused share group (error %d)", pOpened.ErrorCode)
+		t.Fatalf("broker refused share group (error %d)", pOpened.ErrorCode)
 	}
 	pSession := pOpened.SessionId
-	_, _ = proxy.SharePoll(ctx, &kafkav1.SharePollRequest{SessionId: pSession, MaxRecords: 10, MaxWaitMs: 500})
-	produceNative("s3")
+	if init, err := proxy.SharePoll(ctx, &kafkav1.SharePollRequest{SessionId: pSession, MaxRecords: 10, MaxWaitMs: 500}); err != nil || init.ErrorCode != 0 {
+		t.Fatalf("proxy share initialization: %+v %v", init, err)
+	}
+	produceNative("s3", "s4", "s5")
 	pollProxy := func(want int) []*kafkav1.SharePollRecord {
 		out := []*kafkav1.SharePollRecord{}
 		deadline := time.Now().Add(30 * time.Second)
@@ -291,6 +307,9 @@ func TestKafkaDifferentialShare(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if resp.ErrorCode != 0 {
+				t.Fatalf("proxy share poll: %+v", resp)
+			}
 			out = append(out, resp.Records...)
 			if len(out) == 0 {
 				time.Sleep(200 * time.Millisecond)
@@ -298,22 +317,48 @@ func TestKafkaDifferentialShare(t *testing.T) {
 		}
 		return out
 	}
-	third := pollProxy(1)
-	if len(third) != 1 || string(third[0].Value) != "s3" {
-		t.Fatalf("proxy share delivery = %+v", third)
+	// One Kafka batch can contain both retired and released records.
+	// On redelivery the broker may send the whole batch again.
+	ackProxy := func(records []*kafkav1.SharePollRecord, types ...int32) {
+		t.Helper()
+		req := &kafkav1.ShareAckRequest{SessionId: pSession}
+		for i, r := range records {
+			req.Entries = append(req.Entries, &kafkav1.ShareAckEntry{
+				Topic: topic, Partition: 0, Offset: r.Offset, AckType: types[i],
+			})
+		}
+		if ack, err := proxy.ShareAck(ctx, req); err != nil || ack.ErrorCode != 0 {
+			t.Fatalf("proxy share ack: %+v %v", ack, err)
+		}
 	}
-	released, err := proxy.ShareAck(ctx, &kafkav1.ShareAckRequest{
-		SessionId: pSession,
-		Entries:   []*kafkav1.ShareAckEntry{{Topic: topic, Partition: 0, Offset: third[0].Offset, AckType: 2}}})
-	if err != nil {
-		t.Fatal(err)
+	batch := pollProxy(3)
+	if len(batch) != 3 {
+		t.Fatalf("proxy share delivery = %+v", batch)
 	}
-	if released.ErrorCode != 0 {
-		t.Fatalf("share release: %+v", released)
+	for i, want := range []string{"s3", "s4", "s5"} {
+		if string(batch[i].Value) != want || batch[i].DeliveryCount != 1 {
+			t.Fatalf("proxy share record %d = %+v", i, batch[i])
+		}
 	}
+	// An out-of-range acknowledgement must not wrap to ACCEPT on
+	// the wire. Duplicate offsets must not consume a session epoch.
+	entry := func(ackType int32) *kafkav1.ShareAckEntry {
+		return &kafkav1.ShareAckEntry{Topic: topic, Offset: batch[1].Offset, AckType: ackType}
+	}
+	for _, invalid := range [][]*kafkav1.ShareAckEntry{{entry(257)}, {entry(1), entry(2)}} {
+		_, err := proxy.ShareAck(ctx, &kafkav1.ShareAckRequest{SessionId: pSession, Entries: invalid})
+		if err == nil || grpcdc.Status(err).Code != grpcdc.CodeInvalidArgument {
+			t.Fatalf("expected invalid share ack, got %v", err)
+		}
+	}
+	ackProxy(batch, 1, 2, 1)
 	redelivered := pollProxy(1)
-	if len(redelivered) != 1 || redelivered[0].Offset != third[0].Offset || redelivered[0].DeliveryCount != 2 {
+	if len(redelivered) != 1 || string(redelivered[0].Value) != "s4" ||
+		redelivered[0].Offset != batch[1].Offset || redelivered[0].DeliveryCount != 2 {
 		t.Fatalf("redelivery = %+v", redelivered)
 	}
-	_, _ = proxy.CloseShareGroup(ctx, &kafkav1.CloseShareGroupRequest{SessionId: pSession})
+	ackProxy(redelivered, 1)
+	if closed, err := proxy.CloseShareGroup(ctx, &kafkav1.CloseShareGroupRequest{SessionId: pSession}); err != nil || closed.ErrorCode != 0 {
+		t.Fatalf("proxy share close: %+v %v", closed, err)
+	}
 }

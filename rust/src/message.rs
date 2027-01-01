@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The message contract generated code relies on.
 //!
-//! Hand-written message types implement this directly; the
-//! generated message types (`rust/gen/echo_pb.rs`) get impls from
-//! `examples/echo_demo/pb_message_impl.rs`. With the `prost`
-//! feature, every `prost::Message` type implements it automatically.
+//! The generated protobuf types implement this with `impl_message=true`.
+//! With the `prost` feature, call `grpc_dc::impl_message_via_prost!`
+//! once per local prost message.
 //! Raw `Bytes` and `Vec<u8>` pass through unchanged for byte-level callers.
 
 use crate::status::Status;
@@ -59,12 +58,61 @@ impl Message for Vec<u8> {
     }
 }
 
+/// Attach the generated protobuf codec to the RPC runtime. Use the
+/// `impl_message=true` generator option for automatic registration.
+/// Invoke this macro directly only for local types generated without it.
+///
+/// ```
+/// #[derive(Debug, PartialEq)]
+/// struct Local(Vec<u8>);
+/// impl Local {
+///     fn encode(&self) -> Vec<u8> { self.0.clone() }
+///     fn decode(data: &[u8]) -> Result<Self, String> { Ok(Self(data.to_vec())) }
+/// }
+/// grpc_dc::impl_message_via_pb!(Local);
+/// assert_eq!(<Local as grpc_dc::Message>::decode(b"ok").unwrap(), Local(b"ok".to_vec()));
+/// ```
+#[macro_export]
+macro_rules! impl_message_via_pb {
+    ($t:ty $(, $codec:ident)?) => {
+        impl $crate::Message for $t {
+            fn encode(&self) -> ::std::vec::Vec<u8> {
+                <$t>::encode(self)
+            }
+            fn decode(bytes: &[u8]) -> ::core::result::Result<Self, $crate::Status> {
+                <$t>::decode(bytes).map_err($crate::Status::invalid_argument)
+            }
+            $($crate::impl_message_via_pb!(@$codec $t);)?
+        }
+    };
+    (@struct_codec $t:ty) => {
+        fn encode_struct(&self) -> ::core::result::Result<::std::vec::Vec<u8>, $crate::Status> {
+            Ok(<$t>::marshal_struct(self))
+        }
+        fn decode_struct(bytes: &[u8]) -> ::core::result::Result<Self, $crate::Status> {
+            <$t>::unmarshal_struct(bytes).map_err($crate::Status::invalid_argument)
+        }
+    };
+}
+
 /// With the `prost` feature, implement [`Message`] for prost-generated
 /// types with one line per message (a blanket impl would violate coherence
 /// against the raw `Bytes`/`Vec<u8>` impls above):
 ///
-/// ```ignore
-/// grpc_dc::impl_message_via_prost!(crate::pb::EchoRequest);
+/// The macro resolves `prost` at the call site. Import the re-export
+/// below or keep using the version that generated your messages.
+///
+/// ```
+/// use grpc_dc::{Message, prost};
+/// #[derive(Clone, PartialEq, prost::Message)]
+/// #[prost(prost_path = "grpc_dc::prost")]
+/// struct Request {
+///     #[prost(string, tag = "1")]
+///     text: String,
+/// }
+/// grpc_dc::impl_message_via_prost!(Request);
+/// let request = Request { text: "hi".into() };
+/// assert_eq!(Request::decode(&request.encode()).unwrap(), request);
 /// ```
 #[cfg(feature = "prost")]
 #[macro_export]

@@ -15,7 +15,7 @@ static inline grpcdc_status EventBusClient_publish(EventBusClient *c, const Publ
     EventsPbBytes rb = PublishRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpcdc.events.v1.EventBus/Publish", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); PublishReply_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(PublishReply_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -30,7 +30,7 @@ static inline grpcdc_status EventBusClient_subscribe(EventBusClient *c, const Su
 
 static inline int EventBusSubscribeClient_recv(EventBusSubscribeClient *s, Event *resp, grpcdc_status *st) {
     grpcdc_bytes out; int r = grpcdc_stream_recv(s->raw, &out, st);
-    if (r == 1) { memset(resp, 0, sizeof(*resp)); Event_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (r == 1) { memset(resp, 0, sizeof(*resp)); if (!(Event_unmarshal_checked(resp, out.data, out.len))) { r = -1; if (st) *st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); } grpcdc_bytes_free(&out); }
     return r;
 }
 
@@ -49,18 +49,25 @@ typedef struct {
 
 static grpcdc_status EventBus_publish_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     EventBusServerImpl *impl_ = (EventBusServerImpl *)impl;
-    PublishRequest req; memset(&req, 0, sizeof(req)); PublishRequest_unmarshal(&req, reqb.data, reqb.len);
+    PublishRequest req; memset(&req, 0, sizeof(req)); if (!(PublishRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     PublishReply resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->publish(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { EventsPbBytes rb = PublishReply_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    PublishRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status EventBus_subscribe_sstream_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_server_stream *raw) {
     EventBusServerImpl *impl_ = (EventBusServerImpl *)impl;
-    SubscribeRequest req; memset(&req, 0, sizeof(req)); SubscribeRequest_unmarshal(&req, reqb.data, reqb.len);
+    SubscribeRequest req; memset(&req, 0, sizeof(req)); if (!(SubscribeRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     EventBusSubscribeStream stream; stream.raw = raw;
-    return impl_->subscribe(impl_->ctx, md, md_count, &req, &stream);
+    grpcdc_status st = impl_->subscribe(impl_->ctx, md, md_count, &req, &stream);
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    SubscribeRequest_clear_decoded(&req);
+#endif
+    return st;
 }
 
 static inline void EventBusServer_register(grpcdc_server *srv, EventBusServerImpl *impl) {

@@ -19,7 +19,7 @@
 // browser dialer lives in the grpc-dc JS runtime and uses a
 // native RTCPeerConnection with relay-only ICE (see SPEC-WEBRTC).
 
-import dgram from "node:dgram";
+import { bindBufferedSocket } from "./udp.js";
 import { sha256, udpPacketIo } from "./dtls_shared.js";
 import { loadRustCores } from "./rust_cores.js";
 import { DcEndpoint } from "./endpoint.js";
@@ -154,23 +154,6 @@ function serverConfig(certificate) {
   };
 }
 
-const bindSocket = (family, port, address) =>
-  new Promise((resolve, reject) => {
-    const socket = dgram.createSocket(family);
-    socket.once("error", reject);
-    socket.bind(port, address, () => {
-      // Large SCTP bursts (multi-hundred-KB messages) overflow
-      // default kernel buffers; drops then cost an RTO round.
-      try {
-        socket.setRecvBufferSize(4 * 1024 * 1024);
-        socket.setSendBufferSize(4 * 1024 * 1024);
-      } catch {
-        /* buffer sizes are a hint, not a requirement */
-      }
-      resolve(socket);
-    });
-  });
-
 // ---------------------------------------------------------------------------
 // listener + dialer
 // ---------------------------------------------------------------------------
@@ -224,7 +207,7 @@ export class DirectListener {
 
   static async bind({ address = "127.0.0.1", port = 0, certificate = Certificate.generate() } = {}) {
     const v6 = String(address).includes(":");
-    const socket = await bindSocket(v6 ? "udp6" : "udp4", port, address);
+    const socket = await bindBufferedSocket(v6 ? "udp6" : "udp4", port, address);
     return new DirectListener(socket, certificate);
   }
 
@@ -274,7 +257,7 @@ export async function directDial(remote, certhash, { certificate = Certificate.g
   const digest = parseCerthash(certhash);
   if (!digest) throw new Error("bad certhash");
   const v6 = String(remote.address).includes(":");
-  const socket = await bindSocket(v6 ? "udp6" : "udp4", 0, v6 ? "::" : "0.0.0.0");
+  const socket = await bindBufferedSocket(v6 ? "udp6" : "udp4", 0, v6 ? "::" : "0.0.0.0");
   try {
     const rust = await loadRustCores();
     const dtls = await rust.DtlsConnection.connect(
@@ -405,7 +388,7 @@ export async function directDialTurn(remote, certhash, { certificate = Certifica
   if (!digest) throw new Error("bad certhash");
   if (!turnCfg) throw new Error("directDialTurn: turn config required");
   const v6 = String(remote.address).includes(":");
-  const socket = await bindSocket(v6 ? "udp6" : "udp4", 0, v6 ? "::" : "0.0.0.0");
+  const socket = await bindBufferedSocket(v6 ? "udp6" : "udp4", 0, v6 ? "::" : "0.0.0.0");
   const peer = new TurnDirectPeer(socket);
   try {
     const client = await allocateTurn(peer, turnCfg, 5000);

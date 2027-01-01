@@ -26,6 +26,22 @@ import (
 )
 
 func TestHttp2GoClientCallsOfficialServer(t *testing.T) {
+	if text := os.Getenv("GRPC_DC_HTTP2_RESETS"); text != "" {
+		cases := strings.Split(text, ",")
+		probe, err := grpcdc.DialHttp2(cases[0], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer probe.Close()
+		client := echo.NewEchoClient(grpcdc.NewChannel(probe))
+		for i, want := range cases[1:] {
+			_, err = client.Unary(context.Background(), &echo.EchoRequest{Message: "reset"})
+			status, ok := err.(*grpcdc.StatusError)
+			if !ok || strconv.Itoa(int(status.Code)) != want {
+				t.Fatalf("reset %d: %v, want %s", i, err, want)
+			}
+		}
+	}
 	javaPort := freePort(t)
 	startJavaServer(t, javaPort)
 
@@ -76,6 +92,9 @@ func TestHttp2GoClientCallsOfficialServer(t *testing.T) {
 func TestHttp2GoClientTLS(t *testing.T) {
 	fixture := filepath.Join("..", "js", "test", "http2_tls_fixture.mjs")
 	cmd := exec.Command("node", fixture)
+	// The fixture is forcibly stopped. Its normal exit handler cannot
+	// remove the ephemeral localhost identity in that case.
+	cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

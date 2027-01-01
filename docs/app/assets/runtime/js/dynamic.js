@@ -11,6 +11,7 @@
 // string, bytes -> Uint8Array, message -> Map, fixed/float -> number,
 // bool -> boolean. GenericMessage wraps Map<number, values[]>.
 
+import { Reader, varintBytes, zz64, unzz64, textEncoder } from "./grpc-dc-protobuf.js";
 import { StatusError } from "./codec.js";
 import { StatusCode } from "../wire_gen.js";
 
@@ -30,65 +31,9 @@ for (const t of [7, 15, 2]) WIRE_TYPE.set(t, 5);
 
 const LABEL_REPEATED = 3;
 
-class PbReader {
-  constructor(buf) {
-    this.buf = buf;
-    this.pos = 0;
-  }
-
-  varint() {
-    let result = 0n;
-    let shift = 0n;
-    for (;;) {
-      if (this.pos >= this.buf.length) throw new Error("truncated varint");
-      const b = this.buf[this.pos++];
-      result |= BigInt(b & 0x7f) << shift;
-      if ((b & 0x80) === 0) return result;
-      shift += 7n;
-      if (shift >= 70n) throw new Error("varint too long");
-    }
-  }
-
-  bytesField() {
-    const n = Number(this.varint());
-    if (this.pos + n > this.buf.length) throw new Error("truncated bytes field");
-    const out = this.buf.subarray(this.pos, this.pos + n);
-    this.pos += n;
-    return out;
-  }
-
-  *fields() {
-    while (this.pos < this.buf.length) {
-      const start = this.pos;
-      const tag = this.varint();
-      const number = Number(tag >> 3n);
-      const wire = Number(tag & 7n);
-      if (wire === 0) {
-        const v = this.varint();
-        yield [number, wire, v, this.buf.slice(start, this.pos)];
-      } else if (wire === 2) {
-        const v = this.bytesField();
-        yield [number, wire, v, this.buf.slice(start, this.pos)];
-      } else if (wire === 1) {
-        if (this.pos + 8 > this.buf.length) throw new Error("truncated fixed64");
-        const value = this.buf.subarray(this.pos, this.pos + 8);
-        this.pos += 8;
-        yield [number, wire, value, this.buf.slice(start, this.pos)];
-      } else if (wire === 5) {
-        if (this.pos + 4 > this.buf.length) throw new Error("truncated fixed32");
-        const value = this.buf.subarray(this.pos, this.pos + 4);
-        this.pos += 4;
-        yield [number, wire, value, this.buf.slice(start, this.pos)];
-      } else {
-        throw new Error(`unsupported wire type ${wire}`);
-      }
-    }
-  }
-}
-
 function pbString(fields, number) {
   for (const [num, , value] of fields) {
-    if (num === number) return new TextDecoder().decode(value);
+    if (num === number) return decodeText(value);
   }
   return "";
 }
@@ -140,132 +85,138 @@ export class GenericMessage {
   }
 }
 
-function encodeVarint(value) {
-  let v = BigInt(value) & 0xffffffffffffffffn;
-  const out = [];
-  while (v > 0x7fn) {
-    out.push(Number((v & 0x7fn) | 0x80n));
-    v >>= 7n;
-  }
-  out.push(Number(v));
-  return Uint8Array.from(out);
+// Preserve UTF-8 byte order and leading U+FEFF in descriptor values.
+const strictDecoder = new TextDecoder("utf-8", {fatal:true, ignoreBOM:true});
+export function decodeText(data) {
+  try { return strictDecoder.decode(data); }
+  catch { throw StatusError.invalidArgument("invalid protobuf UTF-8"); }
 }
 
-function concatBytes(parts) {
-  const total = parts.reduce((n, p) => n + p.length, 0);
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const p of parts) {
-    out.set(p, offset);
-    offset += p.length;
-  }
-  return out;
-}
-
-function encodeValue(field, value, fileModel) {
+function writeValue(parts, field, value, fileModel, depth) {
   const wire = WIRE_TYPE.get(field.type);
-  const parts = [encodeVarint(BigInt((field.number << 3) | wire))];
+  if (wire === undefined) throw StatusError.invalidArgument("unknown protobuf type");
+  parts.push(varintBytes((BigInt(field.number) << 3n) | BigInt(wire)));
   if (wire === 0) {
-    if (field.type === FieldType.SINT32 || field.type === FieldType.SINT64) {
-      const v = BigInt(value);
-      parts.push(encodeVarint((v << 1n) ^ (v >> 63n)));
-    } else if (field.type === FieldType.BOOL) {
-      parts.push(encodeVarint(value ? 1 : 0));
-    } else {
-      parts.push(encodeVarint(BigInt(value)));
+    let n = BigInt(value);
+    if (field.type === FieldType.SINT32) n = zz64(BigInt.asIntN(32, n));
+    else if (field.type === FieldType.SINT64) n = zz64(BigInt.asIntN(64, n));
+    else if (field.type === FieldType.BOOL) n = n ? 1n : 0n;
+    parts.push(varintBytes(n));
+  } else if (wire === 2) {
+    let data = value;
+    if (field.type === FieldType.MESSAGE) {
+      data = encodeNested(fileModel.messages.get(field.typeName), value, fileModel, depth + 1);
+    } else if (field.type === FieldType.STRING || typeof data === "string") {
+      data = textEncoder.encode(value);
     }
-  } else if (wire === 1) {
-    const buf = new Uint8Array(8);
-    const view = new DataView(buf.buffer);
-    if (field.type === FieldType.DOUBLE) view.setFloat64(0, value, true);
-    else view.setBigUint64(0, BigInt(value), true);
-    parts.push(buf);
-  } else if (wire === 5) {
-    const buf = new Uint8Array(4);
-    const view = new DataView(buf.buffer);
-    if (field.type === FieldType.FLOAT) view.setFloat32(0, value, true);
-    else view.setUint32(0, value, true);
-    parts.push(buf);
+    parts.push(varintBytes(data.length), data);
   } else {
-    let data;
-    if (field.type === FieldType.STRING) data = new TextEncoder().encode(value);
-    else if (field.type === FieldType.MESSAGE) {
-      data = encodeGeneric(fileModel.messages.get(field.typeName), value, fileModel);
-    } else data = value;
-    parts.push(encodeVarint(data.length), data);
+    const buf = new Uint8Array(wire === 1 ? 8 : 4);
+    const view = new DataView(buf.buffer);
+    if (field.type === FieldType.DOUBLE) view.setFloat64(0, Number(value), true);
+    else if (field.type === FieldType.FLOAT) view.setFloat32(0, Number(value), true);
+    else if (wire === 1) view.setBigUint64(0, BigInt(value), true);
+    else view.setUint32(0, Number(BigInt.asUintN(32, BigInt(value))), true);
+    parts.push(buf);
   }
-  return concatBytes(parts);
 }
 
-export function encodeGeneric(model, message, fileModel) {
+export function checkMessageDepth(depth) {
+  if (depth >= 64) throw new StatusError(StatusCode.RESOURCE_EXHAUSTED, "message nesting limit");
+}
+
+function encodeNested(model, message, fileModel, depth) {
+  checkMessageDepth(depth);
   const parts = [];
   const numbers = [...message.values.keys()].sort((a, b) => a - b);
   for (const number of numbers) {
     const field = model.fields.get(number);
-    if (!field) {
-      throw new StatusError(StatusCode.INVALID_ARGUMENT, `unknown field ${number} for ${model.fullName}`);
-    }
-    const values = message.values.get(number);
-    if (field.repeated) {
-      for (const value of values) parts.push(encodeValue(field, value, fileModel));
-    } else if (values.length) {
-      parts.push(encodeValue(field, values[0], fileModel));
+    if (!field) throw StatusError.invalidArgument(`unknown field ${number} for ${model.fullName}`);
+    for (const value of message.values.get(number)) {
+      writeValue(parts, field, value, fileModel, depth);
+      if (!field.repeated) break;
     }
   }
   for (const chunk of message.unknown ?? []) parts.push(chunk);
-  return concatBytes(parts);
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
 }
 
-function decodeValue(field, wire, raw, fileModel) {
+export function encodeGeneric(model, message, fileModel) {
+  return encodeNested(model, message, fileModel, 0);
+}
+
+function decodeValue(field, wire, raw, fileModel, integer, depth) {
+  const type = field.type;
   if (wire === 0) {
-    if (field.type === FieldType.BOOL) return raw !== 0n;
-    if (field.type === FieldType.SINT32 || field.type === FieldType.SINT64) {
-      return Number((raw >> 1n) ^ -(raw & 1n));
-    }
-    if (field.type === FieldType.INT32 || field.type === FieldType.ENUM) {
-      return Number(BigInt.asIntN(32, raw));
-    }
-    if (field.type === FieldType.INT64) return Number(BigInt.asIntN(64, raw));
-    return Number(raw);
+    if (type === FieldType.BOOL) return raw !== 0n;
+    if (type === FieldType.SINT32 || type === FieldType.SINT64) return integer(unzz64(raw));
+    if (type === FieldType.INT32 || type === FieldType.ENUM) return integer(BigInt.asIntN(32, raw));
+    if (type === FieldType.INT64) return integer(BigInt.asIntN(64, raw));
+    return integer(raw);
   }
-  if (wire === 1) {
-    const view = new DataView(raw.buffer, raw.byteOffset, 8);
-    if (field.type === FieldType.DOUBLE) return view.getFloat64(0, true);
-    return Number(view.getBigUint64(0, true));
+  if (wire === 1 || wire === 5) {
+    const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+    if (type === FieldType.DOUBLE) return view.getFloat64(0, true);
+    if (type === FieldType.FLOAT) return view.getFloat32(0, true);
+    if (type === FieldType.SFIXED64) return integer(view.getBigInt64(0, true));
+    if (type === FieldType.SFIXED32) return integer(view.getInt32(0, true));
+    return integer(wire === 1 ? view.getBigUint64(0, true) : view.getUint32(0, true));
   }
-  if (wire === 5) {
-    const view = new DataView(raw.buffer, raw.byteOffset, 4);
-    if (field.type === FieldType.FLOAT) return view.getFloat32(0, true);
-    return view.getUint32(0, true);
-  }
-  if (field.type === FieldType.STRING) return new TextDecoder().decode(raw);
-  if (field.type === FieldType.MESSAGE) {
-    return decodeGeneric(fileModel.messages.get(field.typeName), raw, fileModel);
+  if (type === FieldType.STRING) return decodeText(raw);
+  if (type === FieldType.MESSAGE) {
+    return decodeNested(fileModel.messages.get(field.typeName), raw, fileModel, integer, depth + 1);
   }
   return new Uint8Array(raw);
 }
 
-export function decodeGeneric(model, data, fileModel) {
+// Both APIs read the same descriptors. Dynamic callers expect numbers.
+// DCS1 needs every bit of 64-bit integers during a wire round trip.
+function decodeNested(model, data, fileModel, integer, depth) {
+  checkMessageDepth(depth);
   const message = new GenericMessage(model);
-  for (const [number, wire, raw, chunk] of new PbReader(data).fields()) {
+  const reader = new Reader(data, StatusError.invalidArgument);
+  while (!reader.done) {
+    const [number, wire, raw, chunk] = reader.field(true);
     const field = model.fields.get(number);
     if (!field) {
-      // Unknown field: retain the raw encoded chunk verbatim.
-      message.unknown.push(chunk);
+      message.unknown.push(new Uint8Array(chunk));
       continue;
     }
-    if (!message.values.has(number)) message.values.set(number, []);
-    message.values.get(number).push(decodeValue(field, wire, raw, fileModel));
+    const expected = WIRE_TYPE.get(field.type);
+    if (field.repeated && wire === 2 && expected !== 2) {
+      const packed = new Reader(raw, StatusError.invalidArgument);
+      while (!packed.done) {
+        const value = packed.value(expected);
+        message.add(number, decodeValue(field, expected, value, fileModel, integer, depth));
+      }
+    } else {
+      if (wire !== expected) throw StatusError.invalidArgument("protobuf field has the wrong wire type");
+      message.add(number, decodeValue(field, wire, raw, fileModel, integer, depth));
+    }
   }
   return message;
+}
+
+export function decodeGeneric(model, data, fileModel) {
+  return decodeNested(model, data, fileModel, Number, 0);
+}
+
+export function decodeGenericS(model, data, fileModel) {
+  return decodeNested(model, data, fileModel, BigInt, 0);
 }
 
 export function parseDescriptorSet(data) {
   const fileModel = { messages: new Map(), services: new Map() };
   const pending = [];
-  for (const [number, , fileBytes] of new PbReader(data).fields()) {
+  for (const [number, , fileBytes] of new Reader(data).fields()) {
     if (number !== 1) continue;
-    const fields = [...new PbReader(fileBytes).fields()];
+    const fields = [...new Reader(fileBytes).fields()];
     const pkg = pbString(fields, 2);
     for (const [fnum, , fval] of fields) {
       if (fnum === 4) parseMessage(pkg, "", fval, fileModel);
@@ -279,14 +230,14 @@ export function parseDescriptorSet(data) {
 }
 
 function parseMessage(pkg, outer, data, fileModel) {
-  const fields = [...new PbReader(data).fields()];
+  const fields = [...new Reader(data).fields()];
   const name = pbString(fields, 1);
   const full = (pkg ? pkg + "." : "") + (outer ? outer + "." : "") + name;
   const model = { fullName: full, fields: new Map(), mapEntry: false };
   for (const [fnum, , fval] of fields) {
     if (fnum === 7) {
       // MessageOptions.map_entry (field 7) marks map entries.
-      for (const [onum, , oval] of new PbReader(fval).fields()) {
+      for (const [onum, , oval] of new Reader(fval).fields()) {
         if (onum === 7 && oval !== 0n) model.mapEntry = true;
       }
     }
@@ -304,7 +255,7 @@ function parseMessage(pkg, outer, data, fileModel) {
 }
 
 function parseField(data) {
-  const fields = [...new PbReader(data).fields()];
+  const fields = [...new Reader(data).fields()];
   return {
     number: Number(pbUint(fields, 3)),
     name: pbString(fields, 1),
@@ -322,14 +273,14 @@ function methodKind(clientStreaming, serverStreaming) {
 }
 
 function parseService(pkg, data, fileModel) {
-  const fields = [...new PbReader(data).fields()];
+  const fields = [...new Reader(data).fields()];
   const name = pbString(fields, 1);
   const full = pkg ? `${pkg}.${name}` : name;
   const service = { fullName: full, methods: new Map() };
   fileModel.services.set(full, service);
   for (const [fnum, , fval] of fields) {
     if (fnum !== 2) continue;
-    const mf = [...new PbReader(fval).fields()];
+    const mf = [...new Reader(fval).fields()];
     const mname = pbString(mf, 1);
     service.methods.set(mname, {
       name: mname,
@@ -367,28 +318,26 @@ export class DynamicClient {
     return method;
   }
 
-  async unary(serviceName, methodName, request, { metadata } = {}) {
+  async #call(kind, serviceName, methodName, input, options) {
     const method = this.#method(serviceName, methodName);
-    return this.#channel.unary(method.path, request,
-      boundType(method.input, this.#model), boundType(method.output, this.#model), { metadata });
+    return this.#channel[kind](method.path, input,
+      boundType(method.input, this.#model), boundType(method.output, this.#model), options);
   }
 
-  async serverStream(serviceName, methodName, request, { metadata } = {}) {
-    const method = this.#method(serviceName, methodName);
-    return this.#channel.serverStream(method.path, request,
-      boundType(method.input, this.#model), boundType(method.output, this.#model), { metadata });
+  unary(serviceName, methodName, request, options) {
+    return this.#call("unary", serviceName, methodName, request, options);
   }
 
-  async clientStream(serviceName, methodName, requests, { metadata } = {}) {
-    const method = this.#method(serviceName, methodName);
-    return this.#channel.clientStream(method.path, requests,
-      boundType(method.input, this.#model), boundType(method.output, this.#model), { metadata });
+  clientStream(serviceName, methodName, requests, options) {
+    return this.#call("clientStream", serviceName, methodName, requests, options);
   }
 
-  async bidi(serviceName, methodName, requests, { metadata } = {}) {
-    const method = this.#method(serviceName, methodName);
-    return this.#channel.bidi(method.path, requests,
-      boundType(method.input, this.#model), boundType(method.output, this.#model), { metadata });
+  serverStream(serviceName, methodName, request, options) {
+    return this.#call("serverStream", serviceName, methodName, request, options);
+  }
+
+  bidi(serviceName, methodName, requests, options) {
+    return this.#call("bidi", serviceName, methodName, requests, options);
   }
 }
 

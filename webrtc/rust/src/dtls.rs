@@ -22,6 +22,28 @@ use core::time::Duration;
 #[cfg(feature = "std")]
 use std::net::UdpSocket;
 
+/// Maximum number of application records sealed before handing control
+/// back to a transport. Shared by the outbound and Linux UDP batch paths.
+pub(crate) const RECORD_BATCH: usize = 16;
+
+/// An encrypted datagram. The parts are borrowed until send_records returns.
+/// A transport can submit them in one vectored write, without concatenation.
+pub struct SealedRecord {
+    prefix: Vec<u8>,
+    ciphertext: Vec<u8>,
+    tag: [u8; 16],
+}
+
+impl SealedRecord {
+    pub fn parts(&self) -> [&[u8]; 3] {
+        [&self.prefix, &self.ciphertext, &self.tag]
+    }
+
+    pub fn to_packet(&self) -> Vec<u8> {
+        self.parts().concat()
+    }
+}
+
 pub trait DtlsIo {
     fn send_packet(&mut self, packet: &[u8]) -> io::Result<()>;
     /// Send several packets, ideally in one syscall batch
@@ -33,8 +55,23 @@ pub trait DtlsIo {
         }
         Ok(())
     }
+    /// One datagram per record. Existing hosts receive contiguous packets.
+    fn send_records(&mut self, records: &[SealedRecord]) -> io::Result<()> {
+        send_contiguous(self, records)
+    }
     /// Ok(None) on timeout.
     fn recv_packet(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>>;
+}
+
+pub(crate) fn send_contiguous(
+    io: &mut (impl DtlsIo + ?Sized),
+    records: &[SealedRecord],
+) -> io::Result<()> {
+    match records {
+        [] => Ok(()),
+        [one] => io.send_packet(&one.to_packet()),
+        many => io.send_packets(&many.iter().map(SealedRecord::to_packet).collect::<Vec<_>>()),
+    }
 }
 
 #[cfg(feature = "std")]
@@ -52,6 +89,10 @@ impl DtlsIo for UdpDtlsIo {
     #[cfg(target_os = "linux")]
     fn send_packets(&mut self, packets: &[Vec<u8>]) -> io::Result<()> {
         crate::mux::batch::sendmmsg_batch(&self.socket, packets, self.peer)
+    }
+    #[cfg(target_os = "linux")]
+    fn send_records(&mut self, records: &[SealedRecord]) -> io::Result<()> {
+        crate::mux::batch::send_records(&self.socket, records, self.peer)
     }
     fn recv_packet(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
         self.socket.set_read_timeout(Some(timeout))?;
@@ -256,53 +297,54 @@ impl DtlsCore {
     }
 
     fn build_record(&mut self, content_type: u8, epoch: u16, body: &[u8]) -> io::Result<Vec<u8>> {
-        let packet = if epoch == 0 {
-            let mut out = vec![content_type];
-            out.extend_from_slice(&DTLS_1_2);
-            out.extend_from_slice(&0u16.to_be_bytes());
-            out.extend_from_slice(&self.epoch0_seq_next().to_be_bytes()[2..]);
-            // RFC 9146: once the peer's connection id is known
-            // it rides every record (the first ClientHello is
-            // the only exception — send_cid is unset then).
-            out.extend_from_slice(self.send_cid.as_deref().unwrap_or(&[]));
-            out.extend_from_slice(&(body.len() as u16).to_be_bytes());
-            out.extend_from_slice(body);
-            out
-        } else {
-            let keys = self.write_keys.as_ref().ok_or_else(|| err("no write keys"))?;
-            let seq = self.write_seq;
-            self.write_seq += 1;
-            let mut explicit = Vec::with_capacity(8);
-            explicit.extend_from_slice(&1u16.to_be_bytes());
-            explicit.extend_from_slice(&seq.to_be_bytes()[2..]);
-            let mut nonce = [0u8; 12];
-            nonce[..4].copy_from_slice(&keys.salt);
-            nonce[4..].copy_from_slice(&explicit);
-            // RFC 9146: once the peer's connection id is
-            // known, every record carries it between the
-            // sequence and the length (the first ClientHello
-            // predates the knowledge, so it is the only
-            // exception); the AAD covers it in our profile.
-            let cid: &[u8] = self.send_cid.as_deref().unwrap_or(&[]);
-            let mut aad = Vec::with_capacity(13 + cid.len());
-            aad.extend_from_slice(&explicit);
-            aad.extend_from_slice(cid);
-            aad.push(content_type);
-            aad.extend_from_slice(&DTLS_1_2);
-            aad.extend_from_slice(&(body.len() as u16).to_be_bytes());
-            let (ciphertext, tag) = aes128_gcm_encrypt(&keys.key, &nonce, body, &aad);
-            let mut out = vec![content_type];
-            out.extend_from_slice(&DTLS_1_2);
-            out.extend_from_slice(&1u16.to_be_bytes());
-            out.extend_from_slice(&seq.to_be_bytes()[2..]);
-            out.extend_from_slice(cid);
-            out.extend_from_slice(&((8 + ciphertext.len() + 16) as u16).to_be_bytes());
-            out.extend_from_slice(&explicit);
-            out.extend_from_slice(&ciphertext);
-            out.extend_from_slice(&tag);
-            out
-        };
-        Ok(packet)
+        if epoch != 0 {
+            return self.seal_record(content_type, body).map(|r| r.to_packet());
+        }
+        let mut out = vec![content_type];
+        out.extend_from_slice(&DTLS_1_2);
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&self.epoch0_seq_next().to_be_bytes()[2..]);
+        // RFC 9146: once the peer's connection id is known
+        // it rides every record (the first ClientHello is
+        // the only exception — send_cid is unset then).
+        out.extend_from_slice(self.send_cid.as_deref().unwrap_or(&[]));
+        out.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        out.extend_from_slice(body);
+        Ok(out)
+    }
+
+    fn seal_record(&mut self, content_type: u8, body: &[u8]) -> io::Result<SealedRecord> {
+        let keys = self.write_keys.as_ref().ok_or_else(|| err("no write keys"))?;
+        let seq = self.write_seq;
+        self.write_seq += 1;
+        let mut explicit = seq.to_be_bytes();
+        explicit[..2].copy_from_slice(&1u16.to_be_bytes());
+        let mut nonce = [0u8; 12];
+        nonce[..4].copy_from_slice(&keys.salt);
+        nonce[4..].copy_from_slice(&explicit);
+        // RFC 9146: once the peer's connection id is
+        // known, every record carries it between the
+        // sequence and the length (the first ClientHello
+        // predates the knowledge, so it is the only
+        // exception); the AAD covers it in our profile.
+        let cid: &[u8] = self.send_cid.as_deref().unwrap_or(&[]);
+        let mut aad = Vec::with_capacity(21 + cid.len());
+        aad.extend_from_slice(&explicit);
+        aad.extend_from_slice(cid);
+        aad.push(content_type);
+        aad.extend_from_slice(&DTLS_1_2);
+        aad.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        let (ciphertext, tag) = aes128_gcm_encrypt(&keys.key, &nonce, body, &aad);
+        // The AAD scratch buffer fits the header, CID and explicit nonce.
+        let mut prefix = aad;
+        prefix.clear();
+        prefix.push(content_type);
+        prefix.extend_from_slice(&DTLS_1_2);
+        prefix.extend_from_slice(&explicit);
+        prefix.extend_from_slice(cid);
+        prefix.extend_from_slice(&((8 + ciphertext.len() + 16) as u16).to_be_bytes());
+        prefix.extend_from_slice(&explicit);
+        Ok(SealedRecord { prefix, ciphertext, tag })
     }
 
     fn epoch0_seq_next(&mut self) -> u64 {
@@ -460,12 +502,9 @@ impl DtlsCore {
         }
     }
 
-    fn check_peer_fingerprint(&self, config: &DtlsConfig) -> io::Result<()> {
-        if let Some(expected) = &config.expected_peer_fingerprint {
-            let actual = self
-                .peer_certificate
-                .as_deref()
-                .map(fingerprint_of_der)
+    fn check_peer_fingerprint(&self, expected: Option<&str>) -> io::Result<()> {
+        if let Some(expected) = expected {
+            let actual = self.peer_fingerprint()
                 .ok_or_else(|| err("peer presented no certificate"))?;
             if !actual.eq_ignore_ascii_case(expected) {
                 return Err(err("peer certificate fingerprint mismatch"));
@@ -760,18 +799,7 @@ impl DtlsHandshake {
     }
 
     fn check_fingerprint(&self) -> io::Result<()> {
-        if let Some(expected) = &self.expected_fingerprint {
-            let actual = self
-                .core
-                .peer_certificate
-                .as_deref()
-                .map(fingerprint_of_der)
-                .ok_or_else(|| err("peer presented no certificate"))?;
-            if !actual.eq_ignore_ascii_case(expected) {
-                return Err(err("peer certificate fingerprint mismatch"));
-            }
-        }
-        Ok(())
+        self.core.check_peer_fingerprint(self.expected_fingerprint.as_deref())
     }
 
     /// Feed one inbound datagram; returns datagrams to send.
@@ -1700,27 +1728,9 @@ impl<I: DtlsIo> Dtls<I> {
         self.core.export_keying_material(label, context, len)
     }
 
-
-
-
-
-
-
-    fn send_record(&mut self, content_type: u8, epoch: u16, body: &[u8]) -> io::Result<Vec<u8>> {
-        let packet = self.core.build_record(content_type, epoch, body)?;
-        self.io.send_packet(&packet)?;
-        Ok(packet)
+    fn send_record(&mut self, content_type: u8, body: &[u8]) -> io::Result<()> {
+        self.io.send_records(&[self.core.seal_record(content_type, body)?])
     }
-
-
-
-
-
-
-
-
-
-
 }
 
 // ---------------------------------------------------------------------------
@@ -1888,22 +1898,26 @@ fn parse_first_cert(body: &[u8]) -> io::Result<Vec<u8>> {
 
 impl<I: DtlsIo> Dtls<I> {
     pub fn send_app(&mut self, data: &[u8]) -> io::Result<()> {
-        self.send_record(dtls_content::APPLICATION_DATA, 1, data)?;
-        Ok(())
+        self.send_record(dtls_content::APPLICATION_DATA, data)
     }
 
-    /// Encrypt and send several application payloads, one
-    /// DTLS record each, handed to the transport as a single
-    /// batch (one sendmmsg where supported).
+    /// Encrypt and send one application record per datagram in bounded
+    /// batches. The Linux UDP transport submits all parts in one syscall.
     pub fn send_app_batch(&mut self, datas: &[Vec<u8>]) -> io::Result<()> {
-        if datas.len() == 1 {
-            return self.send_app(&datas[0]);
+        match datas {
+            [] => return Ok(()),
+            [one] => return self.send_app(one),
+            _ => {}
         }
-        let mut records = Vec::with_capacity(datas.len());
-        for d in datas {
-            records.push(self.core.build_record(dtls_content::APPLICATION_DATA, 1, d)?);
+        let mut records = Vec::with_capacity(datas.len().min(RECORD_BATCH));
+        for batch in datas.chunks(RECORD_BATCH) {
+            records.clear();
+            for data in batch {
+                records.push(self.core.seal_record(dtls_content::APPLICATION_DATA, data)?);
+            }
+            self.io.send_records(&records)?;
         }
-        self.io.send_packets(&records)
+        Ok(())
     }
 
     /// Whether this connection came from an abbreviated
@@ -1916,7 +1930,7 @@ impl<I: DtlsIo> Dtls<I> {
     /// release the session — e.g. a `s_server -naccept 2` moves
     /// on to the next connection only once this one closes.
     pub fn close(&mut self) {
-        let _ = self.send_record(dtls_content::ALERT, 1, &[1, 0]);
+        let _ = self.send_record(dtls_content::ALERT, &[1, 0]);
     }
 
     pub fn recv_app(&mut self) -> io::Result<Vec<u8>> {

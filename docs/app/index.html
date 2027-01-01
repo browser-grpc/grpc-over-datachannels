@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="grpc-dc-version" content="0.59.0">
+<meta name="grpc-dc-version" content="0.60.0">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Generate browser and native RPC apps | grpc-dc</title>
 <meta name="description" content="Generate gRPC clients and servers that run in the browser over WebRTC DataChannels. Paste a .proto schema and get dependency-free stubs for JavaScript, Go, Rust, Python and 12 more languages — the real protoc plugins, running entirely in this page. No grpc-web proxy, no server.">
@@ -175,6 +175,10 @@
         <label>Server<select id="app-server"><option value="node">Native Node.js</option><option value="browser">Browser</option><option value="external">Existing server</option></select></label>
         <label>Protocol<select id="app-transport"></select></label>
         <label>Include<select id="app-service"></select></label>
+        <label>Payload<select id="app-codec"><option value="protobuf">Protobuf</option><option value="dcs1">DCS1 · matched schemas</option></select></label>
+        <small id="app-codec-info" hidden></small>
+        <label>RPC backend<select id="app-backend"><option value="js">JavaScript</option><option value="rust">Rust / WebAssembly</option></select></label>
+        <small id="app-backend-info"></small>
       </div>
       <p id="app-hint"></p>
       <details id="app-example">
@@ -244,12 +248,18 @@
         <fieldset id="rpc-options">
           <label>Transport
             <select id="rpc-protocol">
-              <option value="local">Echo in this tab</option>
+              <option value="local">Echo in this tab · Connect</option>
+              <option value="grpc-local">Echo in this tab · gRPC-DC</option>
               <option value="connect">Connect HTTP + WebSocket</option>
               <option value="grpc-web">gRPC-Web</option>
               <option value="connect-dc">Connect over WebRTC</option>
               <option value="grpc-dc">gRPC over WebRTC</option>
             </select>
+          </label>
+          <label>Payload<select id="rpc-codec"><option value="protobuf">Protobuf</option><option value="dcs1">DCS1 · matched schemas</option></select></label>
+          <small id="rpc-codec-info" hidden></small>
+          <label id="rpc-backend-row">RPC backend
+            <select id="rpc-backend"><option value="js">JavaScript</option><option value="rust">Rust / WebAssembly</option></select>
           </label>
           <label id="rpc-url-row" hidden>Service base URL
             <input type="url" id="rpc-url" placeholder="https://rpc.example.org" spellcheck="false">
@@ -290,6 +300,8 @@
     </label>
     <p class="hint">Connect adds a <code>.connect.json</code> route file alongside each service’s typed stubs. Individual plugin parameters take precedence.</p>
     <div id="langs" class="langs"></div>
+    <p><label><input id="rust-controls" type="checkbox">
+      Include Rust/Wasm helpers for JavaScript deadlines, tracing and RPC sessions</label></p>
     <button id="generate" type="button" disabled>Generate zip</button>
     <button id="starter-kit" type="button" disabled>Download starter kit</button>
     <div id="results" class="results"></div>
@@ -298,13 +310,12 @@
     <p class="hint">Stubs land in <code>gen/&lt;lang&gt;/</code>, the matching runtime in
        <code>runtime/&lt;lang&gt;/</code>, schemas in <code>proto/</code>.
        Generated message classes (<code>&lt;base&gt;_pb</code>) are included — see the zip's README.</p>
-    <p class="hint">Per language: <code>trace</code> wires tracing hooks, and
-       <code>struct: on</code> adds the packed struct codec
-       (<code>struct_codec=true</code>; see SPEC.md). The JavaScript runtime in
-       the zip also includes the Connect transport (<code>connectmux.js</code>:
-       a connect-es client over a DataChannel, via connect-gateway or in-page
-       handlers) and <code>rendezvous.js</code>/<code>signaling.js</code> for
-       real RTCPeerConnections.</p>
+    <p class="hint">Protobuf is the default. Choose <strong>DCS1 binding</strong>
+       for a shared codec with matching schemas on both peers, or
+       <strong>Legacy struct</strong> for per-message helpers. The ZIP’s README
+       explains how to enable the codec. The trace option adds tracing hooks.</p>
+    <p class="hint">The JavaScript runtime includes Connect over DataChannels
+       and helpers for WebRTC rendezvous and signaling.</p>
   </section>
 </main>
 <main id="browse-view" hidden>

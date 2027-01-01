@@ -10,26 +10,18 @@
 //! The offerer opens the "echo" channel and echoes stdin lines
 //! (prefixed like peer_echo's file-based harness).
 
+#[path = "support/echo.rs"]
+mod echo;
+
 use dc_webrtc::dcep::ChannelParams;
 use dc_webrtc::endpoint::EndpointEvent;
-use dc_webrtc::peer::{Peer, PeerConfig};
+use dc_webrtc::peer::Peer;
 use dc_webrtc::signaling::{read_signal, write_signal, SignalMessage};
 use std::io::{self, BufRead, Read, Write};
-use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 fn loopback_peer() -> Peer {
-    Peer::new(PeerConfig {
-        local_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
-        require_peer_certificate: true,
-        certificate: None,
-        session_resumption: false,
-        session_ticket_key: None,
-        resume_session: None,
-        stun_servers: Vec::new(),
-        turn_servers: Vec::new(),
-    })
-    .unwrap()
+    Peer::new(echo::loopback_config()).unwrap()
 }
 
 struct Stdio {
@@ -102,28 +94,7 @@ fn main() -> io::Result<()> {
             recv_candidates(&mut peer, &mut sig)?;
             let endpoint = peer.connect()?;
             eprintln!("CONNECTED");
-            let mut channels = std::collections::HashMap::new();
-            loop {
-                match endpoint.recv_event_timeout(Duration::from_secs(120)) {
-                    Some(EndpointEvent::ChannelOpened { channel }) => {
-                        eprintln!("CHANNEL_OPEN stream={}", channel.stream);
-                        channels.insert(channel.stream, channel);
-                    }
-                    Some(EndpointEvent::Message { stream, data, .. }) => {
-                        if let Some(channel) = channels.get(&stream) {
-                            let mut reply = b"re:".to_vec();
-                            reply.extend_from_slice(&data);
-                            channel.send_binary(&reply)?;
-                        }
-                    }
-                    Some(EndpointEvent::ChannelClosed { stream }) => {
-                        eprintln!("CHANNEL_CLOSED stream={stream}");
-                        channels.remove(&stream);
-                    }
-                    None => return Ok(()),
-                    _ => {}
-                }
-            }
+            echo::serve(endpoint, b"re:", Duration::from_secs(120), true)
         }
         "offerer" => {
             let mut peer = loopback_peer();
@@ -157,7 +128,7 @@ fn main() -> io::Result<()> {
                 if line.is_empty() {
                     continue;
                 }
-                channel.send_binary(line.as_bytes())?;
+                channel.send_binary_owned(line.into_bytes())?;
                 match endpoint.recv_event_timeout(Duration::from_secs(15)) {
                     Some(EndpointEvent::Message { data, .. }) => {
                         // Replies go to stderr: stdout is the

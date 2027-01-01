@@ -5,52 +5,12 @@ import Foundation
 #endif
 
 public enum KafkaPb {
-    public struct BadWireType: Error {}
-    public final class Writer {
-        private var out: [UInt8] = []
-        public func Varint(_ value: UInt64) { var v = value; while v > 0x7f { out.append(UInt8((v & 0x7f) | 0x80)); v >>= 7 }; out.append(UInt8(v)) }
-        public func Varint(_ value: Int64) { Varint(UInt64(bitPattern: value)) }
-        public func Tag(_ field: Int, _ wire: Int) { Varint(UInt64((field << 3) | wire)) }
-        public func BytesField(_ field: Int, _ payload: [UInt8]) { Tag(field, 2); Varint(UInt64(payload.count)); out += payload }
-        public func StringField(_ field: Int, _ value: String) { if value.isEmpty { return }; BytesField(field, [UInt8](value.utf8)) }
-        public func FixedInt32(_ value: Int32) { FixedUInt32(UInt32(bitPattern: value)) }
-        public func FixedUInt32(_ value: UInt32) { for i in 0..<4 { out.append(UInt8((value >> (8 * i)) & 0xff)) } }
-        public func FixedInt64(_ value: Int64) { FixedUInt64(UInt64(bitPattern: value)) }
-        public func FixedUInt64(_ value: UInt64) { for i in 0..<8 { out.append(UInt8((value >> (8 * i)) & 0xff)) } }
-        public func FixedFloat(_ value: Float) { FixedUInt32(value.bitPattern) }
-        public func FixedDouble(_ value: Double) { FixedUInt64(value.bitPattern) }
-        public func Raw(_ payload: [UInt8]) { out += payload }
-        public func ToBytes() -> [UInt8] { out }
-    }
-
-    public static func BitsToFloat(_ u: UInt32) -> Float { Float(bitPattern: u) }
-    public static func BitsToDouble(_ u: UInt64) -> Double { Double(bitPattern: u) }
-
-    public struct Field {
-        public var number: Int; var wire: Int; var varintValue: UInt64; var bytesValue: [UInt8]; var fixedValue: UInt64; var rawValue: [UInt8]
-    }
-
-    public final class Reader {
-        private let buf: [UInt8]; private var pos = 0
-        public init(_ buf: [UInt8]) { self.buf = buf }
-        public func Done() -> Bool { pos >= buf.count }
-        public func Varint() -> UInt64 { var result: UInt64 = 0; var shift: UInt64 = 0; while true { precondition(pos < buf.count, "truncated varint"); let b = buf[pos]; pos += 1; result |= UInt64(b & 0x7f) << shift; if (b & 0x80) == 0 { return result }; shift += 7; precondition(shift < 64, "varint too long") } }
-        public func Take(_ n: Int) -> [UInt8] { precondition(pos + n <= buf.count, "truncated field"); let v = [UInt8](buf[pos..<(pos + n)]); pos += n; return v }
-        public func Fixed32() -> UInt32 { let b = Take(4); return UInt32(b[0]) | (UInt32(b[1]) << 8) | (UInt32(b[2]) << 16) | (UInt32(b[3]) << 24) }
-        public func Fixed64() -> UInt64 { let b = Take(8); var v: UInt64 = 0; for i in 0..<8 { v |= UInt64(b[i]) << (8 * i) }; return v }
-        public func Next() throws -> Field? {
-            if pos >= buf.count { return nil }
-            let start = pos
-            let tag = Varint(); let number = Int(tag >> 3); let wire = Int(tag & 7)
-            switch wire {
-            case 0: let v = Varint(); return Field(number: number, wire: wire, varintValue: v, bytesValue: [], fixedValue: 0, rawValue: [UInt8](buf[start..<pos]))
-            case 2: let n = Int(Varint()); let b = Take(n); return Field(number: number, wire: wire, varintValue: 0, bytesValue: b, fixedValue: 0, rawValue: [UInt8](buf[start..<pos]))
-            case 1: let b = Take(8); var v: UInt64 = 0; for i in 0..<8 { v |= UInt64(b[i]) << (8 * i) }; return Field(number: number, wire: wire, varintValue: 0, bytesValue: b, fixedValue: v, rawValue: [UInt8](buf[start..<pos]))
-            case 5: let b = Take(4); let v = UInt64(UInt32(b[0]) | (UInt32(b[1]) << 8) | (UInt32(b[2]) << 16) | (UInt32(b[3]) << 24)); return Field(number: number, wire: wire, varintValue: 0, bytesValue: b, fixedValue: v, rawValue: [UInt8](buf[start..<pos]))
-            default: throw BadWireType()
-            }
-        }
-    }
+    public typealias Writer = GrpcDcProtobuf.Writer
+    public typealias Reader = GrpcDcProtobuf.Reader
+    public typealias Field = GrpcDcProtobuf.Field
+    public typealias BadWireType = GrpcDcProtobuf.BadWireType
+    public static func BitsToFloat(_ u: UInt32) -> Float { GrpcDcProtobuf.BitsToFloat(u) }
+    public static func BitsToDouble(_ u: UInt64) -> Double { GrpcDcProtobuf.BitsToDouble(u) }
 
 }
 
@@ -99,19 +59,17 @@ public final class Header: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         key = ""
         value = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 key = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 value = pbField.bytesValue
             default: unknownFields += pbField.rawValue
             }
@@ -143,7 +101,8 @@ public final class Record: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         key = []
         value = []
@@ -151,22 +110,19 @@ public final class Record: Marshaler, Unmarshaler {
         timestampMs = 0
         nullKey = false
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 key = pbField.bytesValue
-            case 2:
+            case 18:
                 value = pbField.bytesValue
-            case 3:
+            case 26:
                 let pbItem = Header()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 headers.append(pbItem)
-            case 4:
+            case 32:
                 timestampMs = Int64(bitPattern: pbField.varintValue)
-            case 5:
+            case 40:
                 nullKey = pbField.varintValue != 0
             default: unknownFields += pbField.rawValue
             }
@@ -201,7 +157,8 @@ public final class FetchedRecord: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         offset = 0
         timestampMs = 0
@@ -210,24 +167,21 @@ public final class FetchedRecord: Marshaler, Unmarshaler {
         headers = []
         keyNull = false
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 offset = Int64(bitPattern: pbField.varintValue)
-            case 2:
+            case 16:
                 timestampMs = Int64(bitPattern: pbField.varintValue)
-            case 3:
+            case 26:
                 key = pbField.bytesValue
-            case 4:
+            case 34:
                 value = pbField.bytesValue
-            case 5:
+            case 42:
                 let pbItem = Header()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 headers.append(pbItem)
-            case 6:
+            case 48:
                 keyNull = pbField.varintValue != 0
             default: unknownFields += pbField.rawValue
             }
@@ -250,19 +204,17 @@ public final class TopicPartition: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topic = ""
         partition = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topic = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 partition = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -285,19 +237,17 @@ public final class MetadataRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topics = []
         allowAutoTopicCreation = false
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topics.append(String(decoding: pbField.bytesValue, as: UTF8.self))
-            case 2:
+            case 16:
                 allowAutoTopicCreation = pbField.varintValue != 0
             default: unknownFields += pbField.rawValue
             }
@@ -326,25 +276,23 @@ public final class BrokerMetadata: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         nodeId = 0
         host = ""
         port = 0
         rack = ""
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 nodeId = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 2:
+            case 18:
                 host = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 24:
                 port = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 4:
+            case 34:
                 rack = String(decoding: pbField.bytesValue, as: UTF8.self)
             default: unknownFields += pbField.rawValue
             }
@@ -387,7 +335,8 @@ public final class PartitionMetadata: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         id = 0
         leaderId = 0
@@ -396,36 +345,35 @@ public final class PartitionMetadata: Marshaler, Unmarshaler {
         isr = []
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 id = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 2:
+            case 16:
                 leaderId = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 leaderEpoch = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 4:
+            case 32, 34:
                 if pbField.wire == 2 {
                     let pbSub = KafkaPb.Reader(pbField.bytesValue)
                     while !pbSub.Done() {
-                        replicas.append(Int32(truncatingIfNeeded: pbSub.Varint()))
+                        let raw = try pbSub.ReadVarint()
+                        replicas.append(Int32(truncatingIfNeeded: raw))
                     }
                 } else {
                     replicas.append(Int32(truncatingIfNeeded: pbField.varintValue))
                 }
-            case 5:
+            case 40, 42:
                 if pbField.wire == 2 {
                     let pbSub = KafkaPb.Reader(pbField.bytesValue)
                     while !pbSub.Done() {
-                        isr.append(Int32(truncatingIfNeeded: pbSub.Varint()))
+                        let raw = try pbSub.ReadVarint()
+                        isr.append(Int32(truncatingIfNeeded: raw))
                     }
                 } else {
                     isr.append(Int32(truncatingIfNeeded: pbField.varintValue))
                 }
-            case 6:
+            case 48:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -454,27 +402,25 @@ public final class TopicMetadata: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         name = ""
         isInternal = false
         errorCode = 0
         partitions = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 name = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 isInternal = pbField.varintValue != 0
-            case 3:
+            case 24:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 4:
+            case 34:
                 let pbItem = PartitionMetadata()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 partitions.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -506,7 +452,8 @@ public final class MetadataResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         throttleTimeMs = 0
         brokers = []
@@ -514,24 +461,21 @@ public final class MetadataResponse: Marshaler, Unmarshaler {
         controllerId = 0
         topics = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 throttleTimeMs = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 2:
+            case 18:
                 let pbItem = BrokerMetadata()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 brokers.append(pbItem)
-            case 3:
+            case 26:
                 clusterId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 4:
+            case 32:
                 controllerId = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 5:
+            case 42:
                 let pbItem = TopicMetadata()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 topics.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -554,19 +498,17 @@ public final class OpenProducerRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         transactionalId = ""
         transactionTimeoutMs = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 transactionalId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 transactionTimeoutMs = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -595,25 +537,23 @@ public final class OpenProducerResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         sessionId = ""
         producerId = 0
         producerEpoch = 0
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 sessionId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 producerId = Int64(bitPattern: pbField.varintValue)
-            case 3:
+            case 24:
                 producerEpoch = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 4:
+            case 32:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -633,16 +573,14 @@ public final class CloseProducerRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         sessionId = ""
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 sessionId = String(decoding: pbField.bytesValue, as: UTF8.self)
             default: unknownFields += pbField.rawValue
             }
@@ -662,16 +600,14 @@ public final class CloseProducerResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -694,19 +630,17 @@ public final class EndTransactionRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         sessionId = ""
         commit = false
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 sessionId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 commit = pbField.varintValue != 0
             default: unknownFields += pbField.rawValue
             }
@@ -726,16 +660,14 @@ public final class EndTransactionResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -776,7 +708,8 @@ public final class ProduceRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topic = ""
         partition = 0
@@ -787,28 +720,25 @@ public final class ProduceRequest: Marshaler, Unmarshaler {
         sessionId = ""
         transactionalId = ""
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topic = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 partition = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 26:
                 let pbItem = Record()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 records.append(pbItem)
-            case 4:
+            case 32:
                 acks = Acks(rawValue: Int32(truncatingIfNeeded: pbField.varintValue)) ?? Acks.ACKS_UNSPECIFIED
-            case 5:
+            case 40:
                 timeoutMs = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 6:
+            case 48:
                 compression = Compression(rawValue: Int32(truncatingIfNeeded: pbField.varintValue)) ?? Compression.COMPRESSION_NONE
-            case 7:
+            case 58:
                 sessionId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 8:
+            case 66:
                 transactionalId = String(decoding: pbField.bytesValue, as: UTF8.self)
             default: unknownFields += pbField.rawValue
             }
@@ -837,25 +767,23 @@ public final class ProduceResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         partition = 0
         baseOffset = 0
         logAppendTimeMs = 0
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 partition = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 2:
+            case 16:
                 baseOffset = Int64(bitPattern: pbField.varintValue)
-            case 3:
+            case 24:
                 logAppendTimeMs = Int64(bitPattern: pbField.varintValue)
-            case 4:
+            case 32:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -893,7 +821,8 @@ public final class ConsumeRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topic = ""
         partition = 0
@@ -903,24 +832,21 @@ public final class ConsumeRequest: Marshaler, Unmarshaler {
         minBytes = 0
         readCommitted = false
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topic = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 partition = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 offset = Int64(bitPattern: pbField.varintValue)
-            case 4:
+            case 32:
                 maxRecords = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 5:
+            case 40:
                 maxWaitMs = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 6:
+            case 48:
                 minBytes = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 7:
+            case 56:
                 readCommitted = pbField.varintValue != 0
             default: unknownFields += pbField.rawValue
             }
@@ -952,7 +878,8 @@ public final class ConsumeResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topic = ""
         partition = 0
@@ -960,22 +887,19 @@ public final class ConsumeResponse: Marshaler, Unmarshaler {
         errorCode = 0
         records = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topic = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 partition = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 highWatermark = Int64(bitPattern: pbField.varintValue)
-            case 4:
+            case 32:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 5:
+            case 42:
                 let pbItem = FetchedRecord()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 records.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -1016,7 +940,8 @@ public final class GroupSubscribeRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groupId = ""
         topics = []
@@ -1027,26 +952,23 @@ public final class GroupSubscribeRequest: Marshaler, Unmarshaler {
         readCommitted = false
         groupProtocol = ""
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 groupId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 topics.append(String(decoding: pbField.bytesValue, as: UTF8.self))
-            case 3:
+            case 26:
                 groupInstanceId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 4:
+            case 32:
                 sessionTimeoutMs = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 5:
+            case 40:
                 maxPollRecords = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 6:
+            case 50:
                 autoOffsetReset = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 7:
+            case 56:
                 readCommitted = pbField.varintValue != 0
-            case 8:
+            case 66:
                 groupProtocol = String(decoding: pbField.bytesValue, as: UTF8.self)
             default: unknownFields += pbField.rawValue
             }
@@ -1076,32 +998,30 @@ public final class GroupSubscribeResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         assignment = nil
         batch = nil
         groupError = nil
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 batch = nil
                 groupError = nil
                 assignment = Assignment()
-                assignment!.UnmarshalDc(pbField.bytesValue)
-            case 2:
+                try assignment!.UnmarshalDcChecked(pbField.bytesValue)
+            case 18:
                 assignment = nil
                 groupError = nil
                 batch = RecordBatch()
-                batch!.UnmarshalDc(pbField.bytesValue)
-            case 3:
+                try batch!.UnmarshalDcChecked(pbField.bytesValue)
+            case 26:
                 assignment = nil
                 batch = nil
                 groupError = GroupError()
-                groupError!.UnmarshalDc(pbField.bytesValue)
+                try groupError!.UnmarshalDcChecked(pbField.bytesValue)
             default: unknownFields += pbField.rawValue
             }
         }
@@ -1126,24 +1046,22 @@ public final class Assignment: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         generationId = 0
         memberId = ""
         partitions = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 generationId = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 2:
+            case 18:
                 memberId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 26:
                 let pbItem = TopicPartition()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 partitions.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -1172,27 +1090,25 @@ public final class RecordBatch: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topic = ""
         partition = 0
         highWatermark = 0
         records = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topic = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 partition = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 highWatermark = Int64(bitPattern: pbField.varintValue)
-            case 4:
+            case 34:
                 let pbItem = FetchedRecord()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 records.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -1215,19 +1131,17 @@ public final class GroupError: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCode = 0
         message = ""
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 2:
+            case 18:
                 message = String(decoding: pbField.bytesValue, as: UTF8.self)
             default: unknownFields += pbField.rawValue
             }
@@ -1256,25 +1170,23 @@ public final class ListOffsetsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topic = ""
         partition = 0
         timestamp = 0
         readCommitted = false
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topic = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 partition = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 timestamp = Int64(bitPattern: pbField.varintValue)
-            case 4:
+            case 32:
                 readCommitted = pbField.varintValue != 0
             default: unknownFields += pbField.rawValue
             }
@@ -1300,22 +1212,20 @@ public final class ListOffsetsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         offset = 0
         timestampMs = 0
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 offset = Int64(bitPattern: pbField.varintValue)
-            case 2:
+            case 16:
                 timestampMs = Int64(bitPattern: pbField.varintValue)
-            case 3:
+            case 24:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -1350,7 +1260,8 @@ public final class CommitOffsetRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groupId = ""
         topic = ""
@@ -1359,22 +1270,19 @@ public final class CommitOffsetRequest: Marshaler, Unmarshaler {
         metadata = ""
         sessionId = ""
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 groupId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 topic = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 24:
                 partition = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 4:
+            case 32:
                 committedOffset = Int64(bitPattern: pbField.varintValue)
-            case 5:
+            case 42:
                 metadata = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 6:
+            case 50:
                 sessionId = String(decoding: pbField.bytesValue, as: UTF8.self)
             default: unknownFields += pbField.rawValue
             }
@@ -1394,16 +1302,14 @@ public final class CommitOffsetResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -1429,22 +1335,20 @@ public final class FetchOffsetRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groupId = ""
         topic = ""
         partition = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 groupId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 topic = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 24:
                 partition = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -1470,22 +1374,20 @@ public final class FetchOffsetResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         committedOffset = 0
         metadata = ""
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 committedOffset = Int64(bitPattern: pbField.varintValue)
-            case 2:
+            case 18:
                 metadata = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 24:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -1511,22 +1413,20 @@ public final class NewTopic: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         name = ""
         numPartitions = 0
         replicationFactor = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 name = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 numPartitions = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 replicationFactor = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -1552,24 +1452,22 @@ public final class CreateTopicsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topics = []
         timeoutMs = 0
         validateOnly = false
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 let pbItem = NewTopic()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 topics.append(pbItem)
-            case 2:
+            case 16:
                 timeoutMs = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 validateOnly = pbField.varintValue != 0
             default: unknownFields += pbField.rawValue
             }
@@ -1592,19 +1490,17 @@ public final class TopicError: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         name = ""
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 name = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -1624,18 +1520,16 @@ public final class CreateTopicsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         results = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 let pbItem = TopicError()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 results.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -1658,19 +1552,17 @@ public final class DeleteTopicsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topics = []
         timeoutMs = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topics.append(String(decoding: pbField.bytesValue, as: UTF8.self))
-            case 2:
+            case 16:
                 timeoutMs = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -1690,18 +1582,16 @@ public final class DeleteTopicsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         results = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 let pbItem = TopicError()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 results.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -1724,19 +1614,17 @@ public final class ConfigEntry: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         name = ""
         value = ""
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 name = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 value = String(decoding: pbField.bytesValue, as: UTF8.self)
             default: unknownFields += pbField.rawValue
             }
@@ -1762,22 +1650,20 @@ public final class AlterConfigEntry: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         name = ""
         value = ""
         op = ConfigOp.CONFIG_OP_SET
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 name = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 value = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 24:
                 op = ConfigOp(rawValue: Int32(truncatingIfNeeded: pbField.varintValue)) ?? ConfigOp.CONFIG_OP_SET
             default: unknownFields += pbField.rawValue
             }
@@ -1806,25 +1692,23 @@ public final class DescribeConfigsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         resourceType = ConfigResourceType.CONFIG_RESOURCE_UNKNOWN
         resourceName = ""
         configKeys = []
         includeSynonyms = false
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 resourceType = ConfigResourceType(rawValue: Int32(truncatingIfNeeded: pbField.varintValue)) ?? ConfigResourceType.CONFIG_RESOURCE_UNKNOWN
-            case 2:
+            case 18:
                 resourceName = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 26:
                 configKeys.append(String(decoding: pbField.bytesValue, as: UTF8.self))
-            case 4:
+            case 32:
                 includeSynonyms = pbField.varintValue != 0
             default: unknownFields += pbField.rawValue
             }
@@ -1856,7 +1740,8 @@ public final class ConfigValue: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         name = ""
         value = ""
@@ -1864,20 +1749,17 @@ public final class ConfigValue: Marshaler, Unmarshaler {
         source = 0
         isSensitive = false
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 name = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 value = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 24:
                 readOnly = pbField.varintValue != 0
-            case 4:
+            case 32:
                 source = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 5:
+            case 40:
                 isSensitive = pbField.varintValue != 0
             default: unknownFields += pbField.rawValue
             }
@@ -1900,21 +1782,19 @@ public final class DescribeConfigsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCode = 0
         values = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 2:
+            case 18:
                 let pbItem = ConfigValue()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 values.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -1943,27 +1823,25 @@ public final class AlterConfigsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         resourceType = ConfigResourceType.CONFIG_RESOURCE_UNKNOWN
         resourceName = ""
         entries = []
         validateOnly = false
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 resourceType = ConfigResourceType(rawValue: Int32(truncatingIfNeeded: pbField.varintValue)) ?? ConfigResourceType.CONFIG_RESOURCE_UNKNOWN
-            case 2:
+            case 18:
                 resourceName = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 26:
                 let pbItem = AlterConfigEntry()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 entries.append(pbItem)
-            case 4:
+            case 32:
                 validateOnly = pbField.varintValue != 0
             default: unknownFields += pbField.rawValue
             }
@@ -1983,16 +1861,14 @@ public final class AlterConfigsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -2021,25 +1897,23 @@ public final class CreatePartitionsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topic = ""
         totalCount = 0
         validateOnly = false
         timeoutMs = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topic = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 totalCount = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 validateOnly = pbField.varintValue != 0
-            case 4:
+            case 32:
                 timeoutMs = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -2059,16 +1933,14 @@ public final class CreatePartitionsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -2094,22 +1966,20 @@ public final class DeleteRecordsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topic = ""
         partition = 0
         beforeOffset = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topic = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 partition = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 beforeOffset = Int64(bitPattern: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -2132,19 +2002,17 @@ public final class DeleteRecordsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         lowWatermark = 0
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 lowWatermark = Int64(bitPattern: pbField.varintValue)
-            case 2:
+            case 16:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -2159,14 +2027,12 @@ public final class ListGroupsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
             default: unknownFields += pbField.rawValue
             }
         }
@@ -2191,22 +2057,20 @@ public final class GroupListing: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groupId = ""
         protocolType = ""
         groupState = ""
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 groupId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 protocolType = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 26:
                 groupState = String(decoding: pbField.bytesValue, as: UTF8.self)
             default: unknownFields += pbField.rawValue
             }
@@ -2229,21 +2093,19 @@ public final class ListGroupsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCode = 0
         groups = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 2:
+            case 18:
                 let pbItem = GroupListing()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 groups.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -2263,16 +2125,14 @@ public final class DescribeGroupsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groupIds = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 groupIds.append(String(decoding: pbField.bytesValue, as: UTF8.self))
             default: unknownFields += pbField.rawValue
             }
@@ -2301,27 +2161,25 @@ public final class GroupMember: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         memberId = ""
         clientId = ""
         clientHost = ""
         assignment = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 memberId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 clientId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 26:
                 clientHost = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 4:
+            case 34:
                 let pbItem = TopicPartition()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 assignment.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -2356,7 +2214,8 @@ public final class DescribedGroup: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groupId = ""
         errorCode = 0
@@ -2365,24 +2224,21 @@ public final class DescribedGroup: Marshaler, Unmarshaler {
         `protocol` = ""
         members = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 groupId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 26:
                 groupState = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 4:
+            case 34:
                 protocolType = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 5:
+            case 42:
                 `protocol` = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 6:
+            case 50:
                 let pbItem = GroupMember()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 members.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -2402,18 +2258,16 @@ public final class DescribeGroupsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groups = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 let pbItem = DescribedGroup()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 groups.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -2433,16 +2287,14 @@ public final class DeleteGroupsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groupIds = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 groupIds.append(String(decoding: pbField.bytesValue, as: UTF8.self))
             default: unknownFields += pbField.rawValue
             }
@@ -2465,19 +2317,17 @@ public final class GroupErrorResult: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groupId = ""
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 groupId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -2497,18 +2347,16 @@ public final class DeleteGroupsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         results = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 let pbItem = GroupErrorResult()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 results.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -2538,26 +2386,25 @@ public final class DeleteGroupOffsetsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groupId = ""
         topic = ""
         partitions = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 groupId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 topic = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 24, 26:
                 if pbField.wire == 2 {
                     let pbSub = KafkaPb.Reader(pbField.bytesValue)
                     while !pbSub.Done() {
-                        partitions.append(Int32(truncatingIfNeeded: pbSub.Varint()))
+                        let raw = try pbSub.ReadVarint()
+                        partitions.append(Int32(truncatingIfNeeded: raw))
                     }
                 } else {
                     partitions.append(Int32(truncatingIfNeeded: pbField.varintValue))
@@ -2580,16 +2427,14 @@ public final class DeleteGroupOffsetsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -2627,7 +2472,8 @@ public final class Acl: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         resourceType = 0
         resourceName = ""
@@ -2637,24 +2483,21 @@ public final class Acl: Marshaler, Unmarshaler {
         operation = 0
         permissionType = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 resourceType = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 2:
+            case 18:
                 resourceName = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 3:
+            case 24:
                 patternType = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 4:
+            case 34:
                 principal = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 5:
+            case 42:
                 host = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 6:
+            case 48:
                 operation = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 7:
+            case 56:
                 permissionType = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -2674,18 +2517,16 @@ public final class DescribeAclsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         filter = nil
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 filter = Acl()
-                filter!.UnmarshalDc(pbField.bytesValue)
+                try filter!.UnmarshalDcChecked(pbField.bytesValue)
             default: unknownFields += pbField.rawValue
             }
         }
@@ -2707,21 +2548,19 @@ public final class DescribeAclsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCode = 0
         acls = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 2:
+            case 18:
                 let pbItem = Acl()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 acls.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -2741,18 +2580,16 @@ public final class CreateAclsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         acls = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 let pbItem = Acl()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 acls.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -2776,20 +2613,19 @@ public final class CreateAclsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCodes = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8, 10:
                 if pbField.wire == 2 {
                     let pbSub = KafkaPb.Reader(pbField.bytesValue)
                     while !pbSub.Done() {
-                        errorCodes.append(Int32(truncatingIfNeeded: pbSub.Varint()))
+                        let raw = try pbSub.ReadVarint()
+                        errorCodes.append(Int32(truncatingIfNeeded: raw))
                     }
                 } else {
                     errorCodes.append(Int32(truncatingIfNeeded: pbField.varintValue))
@@ -2812,18 +2648,16 @@ public final class DeleteAclsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         filters = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 let pbItem = Acl()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 filters.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -2847,20 +2681,19 @@ public final class DeleteAclsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCodes = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8, 10:
                 if pbField.wire == 2 {
                     let pbSub = KafkaPb.Reader(pbField.bytesValue)
                     while !pbSub.Done() {
-                        errorCodes.append(Int32(truncatingIfNeeded: pbSub.Varint()))
+                        let raw = try pbSub.ReadVarint()
+                        errorCodes.append(Int32(truncatingIfNeeded: raw))
                     }
                 } else {
                     errorCodes.append(Int32(truncatingIfNeeded: pbField.varintValue))
@@ -2878,14 +2711,12 @@ public final class ListTransactionsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
             default: unknownFields += pbField.rawValue
             }
         }
@@ -2910,22 +2741,20 @@ public final class TransactionListing: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         transactionalId = ""
         producerId = 0
         transactionState = ""
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 transactionalId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 producerId = Int64(bitPattern: pbField.varintValue)
-            case 3:
+            case 26:
                 transactionState = String(decoding: pbField.bytesValue, as: UTF8.self)
             default: unknownFields += pbField.rawValue
             }
@@ -2948,21 +2777,19 @@ public final class ListTransactionsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCode = 0
         transactions = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 2:
+            case 18:
                 let pbItem = TransactionListing()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 transactions.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -2982,16 +2809,14 @@ public final class DescribeTransactionsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         transactionalIds = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 transactionalIds.append(String(decoding: pbField.bytesValue, as: UTF8.self))
             default: unknownFields += pbField.rawValue
             }
@@ -3026,7 +2851,8 @@ public final class DescribedTransaction: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         transactionalId = ""
         errorCode = 0
@@ -3035,22 +2861,19 @@ public final class DescribedTransaction: Marshaler, Unmarshaler {
         transactionState = ""
         lastUpdateTimestampMs = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 transactionalId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 producerId = Int64(bitPattern: pbField.varintValue)
-            case 4:
+            case 32:
                 producerEpoch = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 5:
+            case 42:
                 transactionState = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 6:
+            case 48:
                 lastUpdateTimestampMs = Int64(bitPattern: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -3070,18 +2893,16 @@ public final class DescribeTransactionsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         transactions = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 let pbItem = DescribedTransaction()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 transactions.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -3110,25 +2931,23 @@ public final class OpenShareGroupRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groupId = ""
         topics = []
         groupInstanceId = ""
         sessionTimeoutMs = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 groupId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 topics.append(String(decoding: pbField.bytesValue, as: UTF8.self))
-            case 3:
+            case 26:
                 groupInstanceId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 4:
+            case 32:
                 sessionTimeoutMs = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -3154,24 +2973,22 @@ public final class OpenShareGroupResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         sessionId = ""
         errorCode = 0
         assignment = nil
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 sessionId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 26:
                 assignment = Assignment()
-                assignment!.UnmarshalDc(pbField.bytesValue)
+                try assignment!.UnmarshalDcChecked(pbField.bytesValue)
             default: unknownFields += pbField.rawValue
             }
         }
@@ -3196,22 +3013,20 @@ public final class SharePollRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         sessionId = ""
         maxRecords = 0
         maxWaitMs = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 sessionId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 maxRecords = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 maxWaitMs = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -3255,7 +3070,8 @@ public final class SharePollRecord: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topic = ""
         partition = 0
@@ -3267,30 +3083,27 @@ public final class SharePollRecord: Marshaler, Unmarshaler {
         deliveryCount = 0
         nullKey = false
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topic = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 partition = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 offset = Int64(bitPattern: pbField.varintValue)
-            case 4:
+            case 34:
                 key = pbField.bytesValue
-            case 5:
+            case 42:
                 value = pbField.bytesValue
-            case 6:
+            case 50:
                 let pbItem = Header()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 headers.append(pbItem)
-            case 7:
+            case 56:
                 timestampMs = Int64(bitPattern: pbField.varintValue)
-            case 8:
+            case 64:
                 deliveryCount = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 9:
+            case 72:
                 nullKey = pbField.varintValue != 0
             default: unknownFields += pbField.rawValue
             }
@@ -3313,21 +3126,19 @@ public final class SharePollResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         records = []
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 let pbItem = SharePollRecord()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 records.append(pbItem)
-            case 2:
+            case 16:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -3356,25 +3167,23 @@ public final class ShareAckEntry: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         topic = ""
         partition = 0
         offset = 0
         ackType = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 topic = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 partition = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 24:
                 offset = Int64(bitPattern: pbField.varintValue)
-            case 4:
+            case 32:
                 ackType = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -3397,21 +3206,19 @@ public final class ShareAckRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         sessionId = ""
         entries = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 sessionId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 18:
                 let pbItem = ShareAckEntry()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 entries.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -3431,16 +3238,14 @@ public final class ShareAckResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -3460,16 +3265,14 @@ public final class CloseShareGroupRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         sessionId = ""
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 sessionId = String(decoding: pbField.bytesValue, as: UTF8.self)
             default: unknownFields += pbField.rawValue
             }
@@ -3489,16 +3292,14 @@ public final class CloseShareGroupResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 8:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }
@@ -3533,7 +3334,8 @@ public final class ShareGroupMember: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         memberId = ""
         memberEpoch = 0
@@ -3542,24 +3344,21 @@ public final class ShareGroupMember: Marshaler, Unmarshaler {
         subscribedTopics = []
         assignment = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 memberId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 memberEpoch = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 26:
                 clientId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 4:
+            case 34:
                 clientHost = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 5:
+            case 42:
                 subscribedTopics.append(String(decoding: pbField.bytesValue, as: UTF8.self))
-            case 6:
+            case 50:
                 let pbItem = TopicPartition()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 assignment.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -3594,7 +3393,8 @@ public final class ShareGroupDescription: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groupId = ""
         errorCode = 0
@@ -3603,24 +3403,21 @@ public final class ShareGroupDescription: Marshaler, Unmarshaler {
         assignmentEpoch = 0
         members = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 groupId = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 2:
+            case 16:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 3:
+            case 26:
                 state = String(decoding: pbField.bytesValue, as: UTF8.self)
-            case 4:
+            case 32:
                 groupEpoch = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 5:
+            case 40:
                 assignmentEpoch = Int32(truncatingIfNeeded: pbField.varintValue)
-            case 6:
+            case 50:
                 let pbItem = ShareGroupMember()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 members.append(pbItem)
             default: unknownFields += pbField.rawValue
             }
@@ -3640,16 +3437,14 @@ public final class DescribeShareGroupsRequest: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groupIds = []
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 groupIds.append(String(decoding: pbField.bytesValue, as: UTF8.self))
             default: unknownFields += pbField.rawValue
             }
@@ -3672,21 +3467,19 @@ public final class DescribeShareGroupsResponse: Marshaler, Unmarshaler {
         pbW.Raw(unknownFields)
         return pbW.ToBytes()
     }
-    public func UnmarshalDc(_ data: [UInt8]) {
+    public func UnmarshalDc(_ data: [UInt8]) { try? UnmarshalDcChecked(data) }
+    public func UnmarshalDcChecked(_ data: [UInt8]) throws {
         unknownFields = []
         groups = []
         errorCode = 0
         let pbR = KafkaPb.Reader(data)
-        while true {
-            let next: KafkaPb.Field?
-            do { next = try pbR.Next() } catch { break }
-            guard let pbField = next else { break }
-            switch pbField.number {
-            case 1:
+        while let pbField = try pbR.Next() {
+            switch UInt32(pbField.number) << 3 | UInt32(pbField.wire) {
+            case 10:
                 let pbItem = ShareGroupDescription()
-                pbItem.UnmarshalDc(pbField.bytesValue)
+                try pbItem.UnmarshalDcChecked(pbField.bytesValue)
                 groups.append(pbItem)
-            case 2:
+            case 16:
                 errorCode = Int32(truncatingIfNeeded: pbField.varintValue)
             default: unknownFields += pbField.rawValue
             }

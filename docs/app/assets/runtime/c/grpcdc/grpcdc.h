@@ -38,25 +38,25 @@ extern "C" {
 #define GRPCDC_UNAUTHENTICATED 16
 
 
+/* One metadata key/value pair. */
+typedef struct {
+    const char *key;
+    const char *value;
+} grpcdc_kv;
+
 /* A gRPC status carried as a value (C has no exceptions). */
 typedef struct {
     int code;
     char message[256];
     /* Trailing metadata attached when this status is sent as
        TRAILERS (borrowed key/value pointers, at most 8). */
-    struct {
-        const char *key;
-        const char *value;
-    } trailers[8];
+    grpcdc_kv trailers[8];
     size_t trailers_count;
     /* Response initial metadata for unary / client-streaming
        handlers, whose HEADERS frame is deferred until the
        handler returns (borrowed pointers, at most 8). Streaming
        handlers use grpcdc_server_stream_set_header instead. */
-    struct {
-        const char *key;
-        const char *value;
-    } headers[8];
+    grpcdc_kv headers[8];
     size_t headers_count;
 } grpcdc_status;
 
@@ -81,8 +81,8 @@ typedef struct {
 void grpcdc_set_tracer(const grpcdc_tracer *tracer);
 bool grpcdc_tracing_enabled(void);
 
-/* Restrict traced methods: ';'-separated paths, a trailing '*'
-   means prefix match ('/echo.Echo/*'). Empty/NULL = trace all. */
+/* Separate trace paths with ';'. Append '*' to a prefix such as
+   '/echo.Echo/' to match the whole service. Empty/NULL traces all. */
 void grpcdc_set_trace_filter(const char *patterns);
 
 typedef struct {
@@ -94,6 +94,10 @@ typedef struct {
     int64_t start_ms;
     grpcdc_tracer observer; /* ctx must outlive in-flight spans */
 } grpcdc_trace_context;
+
+/* Decode the parent without starting a span. On success out contains
+   the incoming IDs and sampling bit, without a local observer. */
+bool grpcdc_parse_traceparent(const char *value, grpcdc_trace_context *out);
 
 /* Begin a span; parent_traceparent may be NULL. The returned
    context has active=0 when tracing is dormant. */
@@ -120,15 +124,13 @@ typedef struct {
 
 void grpcdc_bytes_free(grpcdc_bytes *b);
 
-/* One metadata key/value pair. */
-typedef struct {
-    const char *key;
-    const char *value;
-} grpcdc_kv;
-
 /* Transport: moves whole DataChannel messages. send returns 0 on
    success. recv returns 0 and a malloc'd message, or -1 when the
-   transport is closed. */
+   transport is closed. A gRPC-aware reader may return GRPCDC_RECV_DATA_LIMIT
+   after discarding one complete oversized DATA frame. In that case it
+   transfers a malloc'd four-byte big-endian stream ID for the RPC layer
+   to reset. Raw packet readers and Connect mux do not opt in. */
+#define GRPCDC_RECV_DATA_LIMIT (-3)
 typedef struct grpcdc_transport {
     void *ctx;
     int (*send)(void *ctx, const uint8_t *data, size_t len);
@@ -139,6 +141,21 @@ typedef struct grpcdc_transport {
     int (*recv_until)(void *ctx, uint8_t **out, size_t *len,
                       int64_t abs_deadline_ms);
 } grpcdc_transport;
+
+/* Optional scatter/gather IO without changing grpcdc_transport. Keep the
+   adapter and original context alive while its returned view is in use.
+   sendv receives the original context and two borrowed spans. Deliver them
+   in order as ONE message before returning zero. Empty spans may be NULL.
+   Already contiguous messages use the original send callback if present,
+   otherwise they go to sendv with an empty second span. */
+typedef int (*grpcdc_sendv_fn)(void *, const uint8_t *, size_t,
+                               const uint8_t *, size_t);
+typedef struct {
+    grpcdc_transport base;
+    grpcdc_sendv_fn sendv;
+} grpcdc_gather_transport;
+grpcdc_transport grpcdc_with_sendv(grpcdc_gather_transport *adapter,
+                                   grpcdc_transport base, grpcdc_sendv_fn sendv);
 
 /* Current CLOCK_MONOTONIC time in milliseconds. */
 int64_t grpcdc_now_ms(void);
@@ -159,6 +176,9 @@ grpcdc_status grpcdc_encode_frame(uint8_t type, uint32_t stream_id,
                                   grpcdc_bytes *out);
 grpcdc_status grpcdc_decode_frame(const uint8_t *data, size_t len,
                                   grpcdc_frame *out);
+/* Validate the nine-byte header against the outer packet length without
+   accessing the body. True only for an otherwise valid over-limit DATA. */
+bool grpcdc_over_limit_data(const uint8_t *header, size_t size, size_t total);
 grpcdc_status grpcdc_encode_data_message(const uint8_t *msg, size_t len,
                                          grpcdc_bytes *out);
 /* Decode one framed message from a DATA payload; *offset advances. */
@@ -225,6 +245,12 @@ void grpcdc_channel_set_struct_codec(grpcdc_channel *ch, bool enabled);
    thread) negotiated the struct codec; false outside dispatch. */
 bool grpcdc_current_struct_codec(void);
 
+/* During a handler, transfer a malloc-owned allocation to the active
+   call. The runtime frees it after serializing the response. False means
+   no ownership transfer. Do not register borrowed pointers, metadata or
+   allocations already owned by the request. */
+bool grpcdc_server_defer_free(void *owned);
+
 /* Parent this channel's outbound spans to ctx (usually the serving
    span from grpcdc_server_stream_trace_context, or a root from
    grpcdc_new_trace_context). Explicit call metadata still wins. */
@@ -265,6 +291,9 @@ grpcdc_status grpcdc_stream_close_send(grpcdc_stream *s);
 /* 1 = message in *out, 0 = clean end, -1 = *st holds the status. */
 int grpcdc_stream_recv(grpcdc_stream *s, grpcdc_bytes *out,
                        grpcdc_status *st);
+/* Half-close and consume one response followed by final status. Frees
+   the stream on all paths. Only OK transfers owned bytes to resp_out. */
+grpcdc_status grpcdc_stream_finish_one(grpcdc_stream *s, grpcdc_bytes *resp_out);
 void grpcdc_stream_free(grpcdc_stream *s);
 void grpcdc_stream_cancel(grpcdc_stream *s);
 
@@ -348,6 +377,25 @@ void grpcdc_server_add_service(grpcdc_server *srv, const char *full_name,
 grpcdc_status grpcdc_server_serve(grpcdc_server *srv,
                                   grpcdc_transport *transport);
 void grpcdc_server_free(grpcdc_server *srv);
+
+#ifdef GRPCDC_CONCURRENT
+/* Optional native multiplexing. Link dc-connect-ffi and build grpcdc.c
+   with GRPCDC_CONCURRENT. Supply 1..256 max calls per connection. A NULL
+   binding and zero length use grpc-dc. For Connect pass *.connect.json
+   and set connect on the server. Both modes use the same service table.
+
+   The transport must support a read alongside a write. For hard receive
+   deadlines it must implement recv_until. Configure channels, services and
+   hooks before sharing them. Use thread-safe handlers, hooks and contexts.
+   Different streams can run concurrently. Give each stream one owner.
+   The caller owns the transport until serve returns or the channel is freed.
+   Free the channel only after all client streams have been freed. */
+grpcdc_channel *grpcdc_concurrent_channel_new(grpcdc_transport *transport,
+    size_t max_calls, const uint8_t *binding, size_t binding_len);
+void grpcdc_concurrent_channel_free(grpcdc_channel *channel);
+grpcdc_status grpcdc_server_serve_concurrent(grpcdc_server *srv,
+    grpcdc_transport *transport, size_t max_calls, bool connect);
+#endif
 
 /* ---- Connect mux dispatch seam ----
    Dispatch one call against the registered handler

@@ -11,7 +11,7 @@ local util = require("test_util")
 --- uses output files (see test_util): Lua stdlib cannot read a
 --- child exit code, so the Java and Dart clients are graded on
 --- their "Test completed." marker and the Go client on the
---- absence of its FATAL failure line.
+--- shell success marker and absence of its FATAL failure line.
 local CASES = {
   "empty_unary",
   "large_unary",
@@ -37,16 +37,13 @@ local JAVA_ONLY = {
   "server_compressed_streaming",
 }
 
--- orca_oob is excluded: the case holds a FullDuplexCall open
--- while relying on the load balancer's concurrent OOB watch
--- stream, but the Lua runtime is single-threaded and cooperative
--- over a blocking stdio transport, so the concurrent streams
--- starve each other and the duplex call hits its deadline. The
--- generated C harness skips the ORCA cases for the same reason.
--- orca_per_rpc only needs the per-RPC trailer and stays in.
-local GO_ONLY = { "orca_per_rpc" }
+-- The oracle target builds the timed session used for concurrent streams.
+local GO_ONLY = { "orca_per_rpc", "orca_oob" }
 
 local function runClient(dir, tag, cmd, marker)
+  if marker == nil then
+    cmd = "( " .. cmd .. " && echo GRPC_DC_ORACLE_EXIT_OK )"
+  end
   local pid = util.spawnToFiles(cmd, dir .. "/" .. tag .. ".out", dir .. "/" .. tag .. ".err")
   util.check(pid ~= nil, "client spawn: " .. tag)
   local exited = util.waitPid(pid, 120)
@@ -57,7 +54,7 @@ local function runClient(dir, tag, cmd, marker)
     util.check(output:find(marker, 1, true) ~= nil,
       "client output for " .. tag .. ":\n" .. output)
   else
-    util.check(output:find("FATAL", 1, true) == nil,
+    util.check(output:find("GRPC_DC_ORACLE_EXIT_OK", 1, true) and output:find("FATAL", 1, true) == nil,
       "client output for " .. tag .. ":\n" .. output)
   end
 end
@@ -108,7 +105,6 @@ local function testInteropServerOracle()
           print("interop B case ok: " .. testCase .. " (go client)")
         end
       end
-      print("interop B case SKIP: orca_oob (go client; generated Lua server is single-threaded/cooperative, ORCA OOB needs concurrent streams)")
     end
     local dartClient = rootPath .. "/oracle/dart-interop/interop-client"
     if os.execute("test -f " .. dartClient) ~= true then

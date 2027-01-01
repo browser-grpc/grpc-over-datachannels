@@ -15,6 +15,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`bdd_scenarios.zig`](tests/bdd_scenarios.zig) — BDD scenario suite (generated)
 - [`bdd_schemas.zig`](tests/bdd_schemas.zig) — BDD scenario suite (generated)
 - [`fixtures.zig`](tests/fixtures.zig) — Generated suite/example
+- [`http2_tls_checks.zig`](tests/http2_tls_checks.zig) — HTTP/2 transport
 - [`interop_cases.zig`](tests/interop_cases.zig) — Cross-language interop
 - [`main.zig`](tests/main.zig) — Generated suite/example
 - [`oracle_scenarios.zig`](tests/oracle_scenarios.zig) — Official-implementation oracle, via the proxy
@@ -60,8 +61,11 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 - [`events_grpc_dc.zig`](examples/events_grpc_dc.zig) — Event bus end-to-end
 - [`events_messages.zig`](examples/events_messages.zig) — Event bus end-to-end
 - [`examples.zig`](examples/examples.zig) — Generated suite/example
+- [`grpc_dc_protobuf.zig`](examples/grpc_dc_protobuf.zig) — Generated suite/example
+- [`grpc_dc_struct.zig`](examples/grpc_dc_struct.zig) — Generated suite/example
 - [`empty_grpc_dc.zig`](examples/interop/empty_grpc_dc.zig) — Generated suite/example
 - [`empty_messages.zig`](examples/interop/empty_messages.zig) — Generated suite/example
+- [`grpc_dc_protobuf.zig`](examples/interop/grpc_dc_protobuf.zig) — Generated suite/example
 - [`messages_grpc_dc.zig`](examples/interop/messages_grpc_dc.zig) — Generated suite/example
 - [`messages_messages.zig`](examples/interop/messages_messages.zig) — Generated suite/example
 - [`orca_grpc_dc.zig`](examples/interop/orca_grpc_dc.zig) — Generated suite/example
@@ -85,7 +89,7 @@ propagation) is documented in [`TRACING.md`](TRACING.md).
 Beyond this language's own suites, the same generated 
 Echo stubs are exercised across languages:
 
-- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (15×15 stdio pairs)
+- [`interop-matrix.mjs`](../js/test/interop-matrix.mjs) — every language's client against every language's server (16×16 stdio pairs)
 - [`webrtc_matrix.test.mjs`](../browser-test/webrtc_matrix.test.mjs) — Go/JS/Rust WebRTC stacks over real ICE/DTLS
 - [`browser-test/`](../browser-test/) — browser client/server cells in Chromium and Firefox
 - [`examples/direct/`](../examples/direct/) — WebRTC-Direct, TURN, and sidecar examples

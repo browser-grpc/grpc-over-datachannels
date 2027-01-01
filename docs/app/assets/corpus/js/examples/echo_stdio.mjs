@@ -10,5 +10,11 @@ if (process.argv[2] === "server") {
   server.addService(createEchoService(handlers));
   server.serve(new StreamDataChannel(Duplex.from({ readable: process.stdin, writable: process.stdout })));
 } else if (process.argv[2] === "client") {
-  await exercise(new EchoClient(stdioChannel()), line => console.error(line));
+  try {
+    await exercise(new EchoClient(stdioChannel()), line => console.error(line));
+  } finally {
+    // A standalone IPC proxy keeps its write half open until this child exits.
+    // The last completed RPC is the client test's terminal condition.
+    process.stdin.unref?.();
+  }
 } else throw Error("expected client or server");

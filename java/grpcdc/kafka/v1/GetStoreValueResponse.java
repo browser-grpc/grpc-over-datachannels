@@ -20,8 +20,7 @@ public final class GetStoreValueResponse implements grpcdc.Marshaler, grpcdc.Unm
         if (found) { pbW.tag(1, 0); pbW.varint((found ? 1 : 0)); }
         pbW.stringField(2, key);
         if (value != 0) { pbW.tag(3, 0); pbW.varint(value); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -30,21 +29,20 @@ public final class GetStoreValueResponse implements grpcdc.Marshaler, grpcdc.Unm
         found = false;
         key = "";
         value = 0L;
-        Kafka_streamsPb.Reader pbR = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streamsPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     found = pbField.varintValue != 0;
                 }
-                case 2 -> {
+                case (2 << 3) | 2 -> {
                     key = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 3 -> {
+                case (3 << 3) | 0 -> {
                     value = pbField.varintValue;
                 }
-                default -> { unknownFields = Kafka_streamsPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

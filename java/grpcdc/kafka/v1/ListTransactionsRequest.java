@@ -9,19 +9,14 @@ public final class ListTransactionsRequest implements grpcdc.Marshaler, grpcdc.U
     @Override
     public byte[] marshalDc() {
         KafkaPb.Writer pbW = new KafkaPb.Writer();
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
-            }
-        }
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            return false;
+        });
     }
 }

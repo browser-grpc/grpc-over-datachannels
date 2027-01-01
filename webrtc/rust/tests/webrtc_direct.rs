@@ -319,59 +319,8 @@ fn direct_over_turn_echo_symmetric_nat_shape() {
 /// installs it, so CI always runs this leg).
 #[test]
 fn direct_over_real_turn_coturn() {
-    use std::io::Write as _;
-    // turnserver with --listening-port=0 picks an ephemeral port
-    // we cannot read back, so spawn_coturn probe-close allocates
-    // a port and verifies the child survived startup (retrying
-    // on a fresh port when it did not).
-    let Some((mut turn, port)) = spawn_coturn(&[
-        "--listening-ip=127.0.0.1".to_string(),
-        "--relay-ip=127.0.0.1".to_string(),
-    ]) else {
-        eprintln!("turnserver not on PATH (or failed to start); skipping coturn interop");
-        return;
-    };
-    let result = std::panic::catch_unwind(|| {
-        std::thread::sleep(Duration::from_millis(800));
-        let listener = DirectListener::bind(loopback(), Certificate::generate_self_signed("srv"))
-            .expect("bind listener");
-        let multiaddr = listener.multiaddr();
-        let server = echo_server(listener);
-        let cfg = TurnServerConfig::new(&format!("127.0.0.1:{port}"), TURN_USER, TURN_PASS);
-        let mut client = None;
-        for _ in 0..10 {
-            match direct_dial_turn_multiaddr(&multiaddr, Certificate::generate_self_signed("cli"), &cfg) {
-                Ok(ep) => {
-                    client = Some(ep);
-                    break;
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(500)),
-            }
-        }
-        let client = client.expect("direct dial over coturn");
-        let channel = client
-            .open_channel(dc_webrtc::dcep::ChannelParams { label: "echo".into(), ..Default::default() })
-            .expect("open channel");
-        channel.send_binary(b"via-coturn").expect("send");
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        let mut reply = None;
-        while std::time::Instant::now() < deadline {
-            if let Some(EndpointEvent::Message { data, .. }) =
-                client.recv_event_timeout(Duration::from_millis(200))
-            {
-                reply = Some(data);
-                break;
-            }
-        }
-        assert_eq!(reply.as_deref(), Some(&b"direct-reply"[..]));
-        assert_eq!(server.join().expect("server thread"), b"via-coturn");
-        client.shutdown();
-        let _ = std::io::stdout().flush();
-    });
-    let _ = turn.kill();
-    result.expect("coturn interop");
+    coturn_echo(loopback().ip(), None, b"via-coturn");
 }
-
 
 /// Echo one message on the first channel of an accepted endpoint.
 fn echo_one(endpoint: dc_webrtc::endpoint::DcEndpoint) -> Vec<u8> {
@@ -541,91 +490,136 @@ fn direct_dial_rejects_wrong_certhash() {
 // an IPv6 loopback) is unavailable; Dockerfile.ci provides all.
 // ---------------------------------------------------------------------------
 
-// coturn takes a numeric port, so the port is probe-close
-// allocated (see free-port note in dtls_openssl.rs): the race
-// is covered by verifying the child survived startup and
-// retrying on a fresh port when it did not (e.g. the probed
-// port was taken before coturn bound it).
-fn spawn_coturn(extra: &[String]) -> Option<(std::process::Child, u16)> {
-    for _ in 0..3 {
-        let probe = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
-        let port = probe.local_addr().ok()?.port();
-        drop(probe);
-        let mut args: Vec<String> = vec![
-            "-n".into(),
-            format!("--listening-port={port}"),
-            "--realm=dc.test".into(),
-            "--user=dcuser:dcpass".into(),
-            "--lt-cred-mech".into(),
-            "--allow-loopback-peers".into(),
-            "--no-cli".into(),
-        ];
-        args.extend(extra.iter().cloned());
-        let mut child = std::process::Command::new("turnserver")
-            .args(&args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .ok()?;
-        std::thread::sleep(Duration::from_millis(800));
-        match child.try_wait() {
-            Ok(None) => return Some((child, port)),
-            _ => continue,
-        }
-    }
-    None
+// Stop the relay on normal return, failed readiness and assertion failures.
+// Only a missing binary skips the test. An installed, unusable relay fails it.
+struct Coturn {
+    child: std::process::Child,
+    addr: SocketAddr,
+    _tcp: Option<std::net::TcpListener>,
 }
 
+impl Drop for Coturn {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
 
-fn spawn_coturn_turns(cert: &std::path::Path, key: &std::path::Path) -> Option<(std::process::Child, u16)> {
-    // Probe-close port + startup-liveness retry, as spawn_coturn.
-    // The plain listening port is pinned as well: left at its
-    // default (3478) it collides with any TURN server already
-    // running on the host network, which coturn handles by
-    // binding its TLS listener somewhere unreachable instead
-    // of failing, so the child looks alive but never listens.
+fn udp_ready(addr: SocketAddr) -> std::io::Result<bool> {
+    let probe = UdpSocket::bind((addr.ip(), 0))?;
+    probe.connect(addr)?;
+    probe.set_read_timeout(Some(Duration::from_millis(800)))?;
+    let request = Message::new(stun_msg::BINDING_REQUEST);
+    probe.send(&request.encode(None))?;
+    let mut buf = [0; 1024];
+    let n = probe.recv(&mut buf)?;
+    Ok(Message::decode(&buf[..n]).is_some_and(|reply| {
+        reply.msg_type == stun_msg::BINDING_SUCCESS
+            && reply.transaction_id == request.transaction_id
+    }))
+}
+
+fn spawn_coturn(ip: IpAddr, tls: Option<(&std::path::Path, &std::path::Path)>) -> Option<Coturn> {
+    use std::net::{TcpListener, TcpStream};
+    use std::process::{Command, Stdio};
+
+    assert!(ip.is_loopback());
     for _ in 0..3 {
-        let probe = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
-        let tls_port = probe.local_addr().ok()?.port();
-        drop(probe);
-        let probe = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
-        let plain_port = probe.local_addr().ok()?.port();
-        drop(probe);
-        let mut child = std::process::Command::new("turnserver")
-            .args([
-                "-n".to_string(),
-                "--listening-ip=127.0.0.1".to_string(),
-                "--relay-ip=127.0.0.1".to_string(),
-                format!("--listening-port={plain_port}"),
-                format!("--tls-listening-port={tls_port}"),
-                format!("--cert={}", cert.display()),
-                format!("--pkey={}", key.display()),
-                "--realm=dc.test".to_string(),
-                "--user=dcuser:dcpass".to_string(),
-                "--lt-cred-mech".to_string(),
-                "--allow-loopback-peers".to_string(),
-                "--no-cli".to_string(),
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .ok()?;
+        let mut command = Command::new("turnserver");
+        command.args([
+            "-n",
+            "--log-file=stdout",
+            "--pidfile=",
+            "--relay-threads=1",
+            "--realm=dc.test",
+            "--lt-cred-mech",
+            "--allow-loopback-peers",
+            "--no-cli",
+            "--no-dtls",
+        ]);
+        command.arg(format!("--user={TURN_USER}:{TURN_PASS}"));
+        command.arg(format!("--listening-ip={ip}"));
+        command.arg(format!("--relay-ip={ip}"));
+        let (addr, tcp) = if let Some((cert, key)) = tls {
+            // Reserve two distinct TCP ports. Leaving the plain port at
+            // 3478 can prevent coturn from ever starting its TLS listener.
+            let plain = TcpListener::bind((ip, 0)).unwrap();
+            let secure = TcpListener::bind((ip, 0)).unwrap();
+            let addr = secure.local_addr().unwrap();
+            command.arg("--no-udp");
+            command.arg(format!(
+                "--listening-port={}",
+                plain.local_addr().unwrap().port()
+            ));
+            command.arg(format!("--tls-listening-port={}", addr.port()));
+            command.arg(format!("--cert={}", cert.display()));
+            command.arg(format!("--pkey={}", key.display()));
+            (addr, None)
+        } else {
+            let udp = UdpSocket::bind((ip, 0)).unwrap();
+            let addr = udp.local_addr().unwrap();
+            // Exercise the shared-host case deliberately. A separate TCP
+            // listener on this number must not stall the UDP allocation.
+            let tcp = match TcpListener::bind(addr) {
+                Ok(listener) => listener,
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
+                Err(e) => panic!("reserve TCP port: {e}"),
+            };
+            command.args(["--no-tcp", "--no-tls"]);
+            command.arg(format!("--listening-port={}", addr.port()));
+            (addr, Some(tcp))
+        };
+        let child = match command.stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(child) => child,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => panic!("start coturn: {e}"),
+        };
+        let mut turn = Coturn {
+            child,
+            addr,
+            _tcp: tcp,
+        };
         std::thread::sleep(Duration::from_millis(800));
-        match child.try_wait() {
-            Ok(None) => {
-                // Liveness is not enough: confirm the TLS
-                // listener actually accepts before handing the
-                // port to the client (see above).
-                if std::net::TcpStream::connect(("127.0.0.1", tls_port)).is_ok() {
-                    return Some((child, tls_port));
-                }
-                let _ = child.kill();
-                continue;
-            }
-            _ => continue,
+        let ready = if tls.is_some() {
+            TcpStream::connect(addr).is_ok()
+        } else {
+            udp_ready(addr).unwrap_or(false)
+        };
+        if ready && turn.child.try_wait().unwrap().is_none() {
+            return Some(turn);
         }
     }
-    None
+    panic!("coturn did not answer after three startup attempts");
+}
+
+fn coturn_echo(ip: IpAddr, tls: Option<(&std::path::Path, &std::path::Path)>, payload: &[u8]) {
+    let Some(turn) = spawn_coturn(ip, tls) else {
+        eprintln!("turnserver not on PATH; skipping coturn interop");
+        return;
+    };
+    let listener = DirectListener::bind(
+        SocketAddr::new(ip, 0),
+        Certificate::generate_self_signed("srv"),
+    )
+    .expect("bind listener");
+    let multiaddr = listener.multiaddr();
+    if ip.is_ipv6() {
+        assert!(multiaddr.starts_with("/ip6/::1/udp/"), "{multiaddr}");
+    }
+    let server = echo_server(listener);
+    let mut cfg = TurnServerConfig::new(&turn.addr.to_string(), TURN_USER, TURN_PASS);
+    cfg.request_ipv6_relay = ip.is_ipv6();
+    if let Some((cert, _)) = tls {
+        cfg.transport = dc_webrtc::turn::TurnTransport::Tls;
+        cfg.server_name = Some("localhost".to_string());
+        cfg.root_certs_pem = Some(std::fs::read(cert).expect("read coturn cert"));
+    }
+    let client =
+        direct_dial_turn_multiaddr(&multiaddr, Certificate::generate_self_signed("cli"), &cfg)
+            .expect("direct dial over coturn");
+    echo_round_trip(&client, payload);
+    assert_eq!(server.join().expect("server thread"), payload);
+    client.shutdown();
 }
 
 fn echo_round_trip(client: &dc_webrtc::endpoint::DcEndpoint, payload: &[u8]) {
@@ -674,33 +668,7 @@ fn direct_over_turns_coturn() {
         eprintln!("openssl unavailable; skipping TURNS coturn leg");
         return;
     }
-    let Some((mut turn, port)) = spawn_coturn_turns(&cert, &key) else {
-        eprintln!("warning: coturn did not come up; skipping TURNS coturn leg");
-        return;
-    };
-    let result = std::panic::catch_unwind(|| {
-        let listener = DirectListener::bind(loopback(), Certificate::generate_self_signed("srv"))
-            .expect("bind listener");
-        let multiaddr = listener.multiaddr();
-        let server = echo_server(listener);
-        let mut cfg = TurnServerConfig::new(&format!("127.0.0.1:{port}"), TURN_USER, TURN_PASS);
-        cfg.transport = dc_webrtc::turn::TurnTransport::Tls;
-        cfg.server_name = Some("localhost".to_string());
-        cfg.root_certs_pem = Some(std::fs::read(&cert).expect("read coturn cert"));
-        let mut client = None;
-        for _ in 0..10 {
-            match direct_dial_turn_multiaddr(&multiaddr, Certificate::generate_self_signed("cli"), &cfg) {
-                Ok(ep) => { client = Some(ep); break; }
-                Err(e) => { eprintln!("TURNS dial retry: {e}"); std::thread::sleep(Duration::from_millis(500)) },
-            }
-        }
-        let client = client.expect("direct dial over TURNS");
-        echo_round_trip(&client, b"via-turns");
-        assert_eq!(server.join().expect("server thread"), b"via-turns");
-        client.shutdown();
-    });
-    let _ = turn.kill();
-    result.expect("TURNS coturn interop");
+    coturn_echo(loopback().ip(), Some((&cert, &key)), b"via-turns");
 }
 
 #[test]
@@ -709,36 +677,7 @@ fn direct_over_turn_ipv6_coturn() {
         eprintln!("no IPv6 loopback; skipping IPv6 coturn leg");
         return;
     }
-    let Some((mut turn, port)) = spawn_coturn(&[
-        "--listening-ip=::1".into(),
-        "--relay-ip=::1".into(),
-    ]) else {
-        eprintln!("turnserver not on PATH; skipping IPv6 coturn leg");
-        return;
-    };
-    let result = std::panic::catch_unwind(|| {
-        let v6_loopback = SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), 0);
-        let listener = DirectListener::bind(v6_loopback, Certificate::generate_self_signed("srv"))
-            .expect("bind v6 listener");
-        let multiaddr = listener.multiaddr();
-        assert!(multiaddr.starts_with("/ip6/::1/udp/"), "{multiaddr}");
-        let server = echo_server(listener);
-        let mut cfg = TurnServerConfig::new(&format!("[::1]:{port}"), TURN_USER, TURN_PASS);
-        cfg.request_ipv6_relay = true;
-        let mut client = None;
-        for _ in 0..10 {
-            match direct_dial_turn_multiaddr(&multiaddr, Certificate::generate_self_signed("cli"), &cfg) {
-                Ok(ep) => { client = Some(ep); break; }
-                Err(e) => { eprintln!("IPv6 TURN dial retry: {e}"); std::thread::sleep(Duration::from_millis(500)) },
-            }
-        }
-        let client = client.expect("direct dial over IPv6 TURN");
-        echo_round_trip(&client, b"via-ipv6-turn");
-        assert_eq!(server.join().expect("server thread"), b"via-ipv6-turn");
-        client.shutdown();
-    });
-    let _ = turn.kill();
-    result.expect("IPv6 coturn interop");
+    coturn_echo(std::net::Ipv6Addr::LOCALHOST.into(), None, b"via-ipv6-turn");
 }
 
 #[test]

@@ -10,6 +10,8 @@ import java.io.{EOFException, InputStream, OutputStream}
  * DataChannel message). Used by the cross-language interop harnesses.
  */
 class StdioTransport(private val out: OutputStream, private val inp: InputStream) extends Transport {
+  if (System.getenv("GRPC_DC_RUST_CORE") == "1") grpcdc.RustControl.install()
+
   /** Invoked once when the input reaches EOF (stdio harnesses exit on it). */
   var onEof: () => Unit = null
 

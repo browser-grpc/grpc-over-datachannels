@@ -99,6 +99,16 @@ async function startJavaServer(t, port) {
 }
 
 test("http2: JS client -> grpc-java server directly (h2c)", { timeout: 180000 }, async (t) => {
+  if (process.env.GRPC_DC_HTTP2_RESETS) {
+    const [authority, ...codes] = process.env.GRPC_DC_HTTP2_RESETS.split(",");
+    const probe = http2Channel(authority);
+    t.after(() => probe.endpoint.dataChannel.close());
+    const client = new EchoClient(probe);
+    for (const [index, expected] of codes.entries()) {
+      await assert.rejects(client.unary(new EchoRequest({ message: "reset" })),
+        { code: Number(expected) }, "reset " + index);
+    }
+  }
   const port = await freePort();
   if (!(await startJavaServer(t, port))) return;
   const channel = http2Channel(`127.0.0.1:${port}`);

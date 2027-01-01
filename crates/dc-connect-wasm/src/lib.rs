@@ -81,7 +81,24 @@ impl ConnectMux {
 
     #[wasm_bindgen(js_name = dataFrame)]
     pub fn data_frame(&self, stream: u32, payload: &JsValue) -> js_sys::Uint8Array {
-        out(&self.inner.data_frame(stream, bytes(payload), false))
+        // DataChannels need one contiguous JS message. Keep the application
+        // buffer on the JS side and let Rust supply just the wire prefix.
+        let converted;
+        let bytes = match payload.dyn_ref::<js_sys::Uint8Array>() {
+            Some(view) => view,
+            None => {
+                converted = js_sys::Uint8Array::new(payload);
+                &converted
+            }
+        };
+        let head = Mux::frame_header(stream, 0, bytes.length());
+        let offset = head.len() as u32;
+        let size = bytes.length().checked_add(offset)
+            .unwrap_or_else(|| wasm_bindgen::throw_str("frame length overflow"));
+        let output = js_sys::Uint8Array::new_with_length(size);
+        output.subarray(0, offset).copy_from(&head);
+        output.set(bytes, offset);
+        output
     }
 
     #[wasm_bindgen(js_name = halfCloseFrame)]
@@ -170,11 +187,141 @@ impl ConnectAdapter {
         Ok(Self { inner, client })
     }
 
+    /// Dispatch unknown procedures through the server registry so a
+    /// missing method returns UNIMPLEMENTED without closing the channel.
+    #[wasm_bindgen(js_name = forServer)]
+    pub fn for_server() -> ConnectAdapter {
+        Self { inner: dc_connect::adapter::Adapter::for_server(), client: false }
+    }
+
     pub fn encode(&self, frame: &[u8]) -> Result<Vec<u8>, JsValue> {
         self.inner.to_connect(self.client, frame).map_err(|e| JsValue::from_str(&e))
     }
 
     pub fn decode(&self, frame: &[u8]) -> Result<Vec<u8>, JsValue> {
         self.inner.to_grpc(!self.client, frame).map_err(|e| JsValue::from_str(&e))
+    }
+}
+
+/// Optional unary fan-out planner. Commands and batches have exactly the
+/// same representation as dc_scatter_step. No RPC payload crosses this API.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct Scatter {
+    inner: dc_connect::scatter::Session,
+}
+
+#[wasm_bindgen]
+impl Scatter {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Scatter {
+        Scatter::default()
+    }
+
+    pub fn step(&mut self, input: &str) -> String {
+        self.inner.step_json(input.as_bytes())
+    }
+}
+
+/// JavaScript clocks use fractional milliseconds. Preserve the wire
+/// precision for small inputs and avoid overflowing a nanosecond counter.
+#[wasm_bindgen(js_name = rpcTimeoutRead)]
+pub fn rpc_timeout_read(text: &str) -> Option<f64> {
+    let d = dc_connect::control::parse_timeout(text)?;
+    Some(d.as_secs() as f64 * 1000.0 + f64::from(d.subsec_nanos()) / 1e6)
+}
+
+/// Keep seconds and nanoseconds separate for hosts with exact durations.
+/// Both components fit in the exact integer range of JavaScript numbers.
+#[wasm_bindgen(js_name = rpcTimeoutParts)]
+pub fn rpc_timeout_parts(text: &str) -> Option<Vec<f64>> {
+    let d = dc_connect::control::parse_timeout(text)?;
+    Some(vec![d.as_secs() as f64, f64::from(d.subsec_nanos())])
+}
+
+#[wasm_bindgen(js_name = rpcTimeoutWrite)]
+pub fn rpc_timeout_write(ms: f64) -> String {
+    // Preserve the JS formatter's cap for NaN and positive infinity.
+    let ms = if ms.is_nan() { u64::MAX } else { ms.ceil() as u64 };
+    dc_connect::control::encode_timeout(std::time::Duration::from_millis(ms))
+}
+
+/// Keep the validated IDs in the host string.
+#[wasm_bindgen(js_name = rpcTraceparent)]
+pub fn rpc_traceparent(text: &str) -> i32 {
+    dc_connect::control::trace_fields(text).map_or(-1, |(_, _, sampled)| i32::from(sampled))
+}
+
+/// Pass only a header view. The payload stays in JS memory.
+#[wasm_bindgen(js_name = rpcFrameWrite)]
+pub fn rpc_frame_write(kind: u32, id: u32, len: u32, out: &mut [u8]) -> i32 {
+    use dc_connect::frame;
+    let Some(out) = out.get_mut(..frame::SIZE) else {
+        return frame::Error::Truncated.code() as i32;
+    };
+    match frame::encode(kind.into(), id.into(), len.into()) {
+        Ok(header) => {
+            out.copy_from_slice(&header);
+            header.len() as i32
+        }
+        Err(e) => e.code() as i32,
+    }
+}
+
+#[wasm_bindgen(js_name = rpcFrameRead)]
+pub fn rpc_frame_read(header: &[u8], total: f64) -> f64 {
+    use dc_connect::frame;
+    if !(0.0..=f64::from(u32::MAX) + frame::SIZE as f64).contains(&total) || total.fract() != 0.0 {
+        return frame::Error::Range.code() as f64;
+    }
+    frame::decode(header, total as u64).map_or_else(frame::Error::code, frame::Header::tag) as f64
+}
+
+/// See dc_control_json. A successful result always contains at least one byte.
+#[wasm_bindgen(js_name = rpcControlJson)]
+pub fn rpc_control_json(op: i32, data: &[u8]) -> Option<Vec<u8>> {
+    dc_connect::control_json::transcode(op, data)
+}
+
+#[wasm_bindgen(js_name = rpcPbWrite)]
+pub fn rpc_pb_write(value: u64, out: &mut [u8]) -> usize {
+    dc_connect::control::pb_write(value, out)
+}
+
+/// Pass at most 20 bytes from the current position. total includes
+/// the rest of the field, which stays in the caller's byte array.
+#[wasm_bindgen(js_name = rpcPbScan)]
+pub fn rpc_pb_scan(prefix: &[u8], total: f64, wire: i32, out: &mut [u8]) -> f64 {
+    use dc_connect::control;
+    if !(0.0..=f64::from(u32::MAX)).contains(&total) || total.fract() != 0.0 {
+        return control::PB_BUFFER as f64;
+    }
+    control::pb_scan(prefix, total as usize, wire, out) as f64
+}
+
+/// A worker may drive several streams on a single event loop. Call free()
+/// after close. The byte result is an owned copy, independent of Wasm memory.
+#[wasm_bindgen]
+pub struct RpcSession(dc_connect::session::Session);
+
+#[wasm_bindgen]
+impl RpcSession {
+    #[wasm_bindgen(constructor)]
+    pub fn new(incoming: bool, limit: u32) -> Result<RpcSession, JsValue> {
+        dc_connect::session::Session::new(incoming, limit as usize)
+            .map(RpcSession)
+            .ok_or_else(|| JsValue::from_str("invalid RPC concurrency limit"))
+    }
+
+    pub fn step(&mut self, op: u32, id: u32, arg: u32, input: &[u8]) -> f64 {
+        let Ok(op) = dc_connect::session::Operation::try_from(op) else {
+            self.0.take_output();
+            return dc_connect::session::INVALID as f64;
+        };
+        self.0.step(op, id, arg, input) as f64
+    }
+
+    pub fn output(&mut self) -> Vec<u8> {
+        self.0.take_output()
     }
 }

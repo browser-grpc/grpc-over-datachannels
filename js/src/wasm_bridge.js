@@ -22,43 +22,29 @@ import { StatusError } from "./codec.js";
 
 const identity = { encode: (bytes) => bytes, decode: (bytes) => bytes };
 
-async function* fromList(items) {
-  yield* items;
+async function deliver(responses, onMessage, cancelAfter) {
+  let seen = 0;
+  for await (const response of await responses) {
+    onMessage(response);
+    // Breaking iteration cancels the underlying RPC.
+    if (cancelAfter && ++seen >= cancelAfter) break;
+  }
 }
 
 export function createGrpcDcBridge(dcOrChannel) {
   const channel = dcOrChannel instanceof Channel ? dcOrChannel : new Channel(dcOrChannel);
-  const callOptions = (options) => ({
-    metadata: options?.metadata ?? {},
-    timeout: options?.timeout,
-  });
   return {
     async unary(path, payload, options) {
-      return channel.unary(path, payload, identity, identity, callOptions(options));
-    },
-    async serverStream(path, payload, onMessage, options) {
-      const responses = await channel.serverStream(path, payload, identity, identity, callOptions(options));
-      let seen = 0;
-      for await (const resp of responses) {
-        onMessage(resp);
-        seen++;
-        // cancelAfter: the caller aborts the stream after this
-        // many responses (breaking the iteration tears the call
-        // down); the promise then resolves normally.
-        if (options?.cancelAfter && seen >= options.cancelAfter) break;
-      }
+      return channel.unary(path, payload, identity, identity, options);
     },
     async clientStream(path, payloads, options) {
-      return channel.clientStream(path, fromList(payloads), identity, identity, callOptions(options));
+      return channel.clientStream(path, payloads, identity, identity, options);
+    },
+    async serverStream(path, payload, onMessage, options) {
+      return deliver(channel.serverStream(path, payload, identity, identity, options), onMessage, options?.cancelAfter);
     },
     async bidi(path, payloads, onMessage, options) {
-      const responses = await channel.bidi(path, fromList(payloads), identity, identity, callOptions(options));
-      let seen = 0;
-      for await (const resp of responses) {
-        onMessage(resp);
-        seen++;
-        if (options?.cancelAfter && seen >= options.cancelAfter) break;
-      }
+      return deliver(channel.bidi(path, payloads, identity, identity, options), onMessage, options?.cancelAfter);
     },
   };
 }

@@ -16,7 +16,7 @@ static inline grpcdc_status TestServiceClient_empty_call(TestServiceClient *c, c
     EmptyPbBytes rb = Empty_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpc.testing.TestService/EmptyCall", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); Empty_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(Empty_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -24,7 +24,7 @@ static inline grpcdc_status TestServiceClient_unary_call(TestServiceClient *c, c
     MessagesPbBytes rb = SimpleRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpc.testing.TestService/UnaryCall", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); SimpleResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(SimpleResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -32,7 +32,7 @@ static inline grpcdc_status TestServiceClient_cacheable_unary_call(TestServiceCl
     MessagesPbBytes rb = SimpleRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpc.testing.TestService/CacheableUnaryCall", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); SimpleResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(SimpleResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -47,7 +47,7 @@ static inline grpcdc_status TestServiceClient_streaming_output_call(TestServiceC
 
 static inline int TestServiceStreamingOutputCallClient_recv(TestServiceStreamingOutputCallClient *s, StreamingOutputCallResponse *resp, grpcdc_status *st) {
     grpcdc_bytes out; int r = grpcdc_stream_recv(s->raw, &out, st);
-    if (r == 1) { memset(resp, 0, sizeof(*resp)); StreamingOutputCallResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (r == 1) { memset(resp, 0, sizeof(*resp)); if (!(StreamingOutputCallResponse_unmarshal_checked(resp, out.data, out.len))) { r = -1; if (st) *st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); } grpcdc_bytes_free(&out); }
     return r;
 }
 
@@ -64,12 +64,8 @@ static inline grpcdc_status TestServiceClient_streaming_input_call(TestServiceCl
         st = grpcdc_stream_send(raw, rb.data, rb.len); free(rb.data);
         if (st.code != 0) { grpcdc_stream_free(raw); return st; }
     }
-    st = grpcdc_stream_close_send(raw);
-    if (st.code != 0) { grpcdc_stream_free(raw); return st; }
-    grpcdc_bytes out; int r = grpcdc_stream_recv(raw, &out, &st);
-    if (r == 1) { memset(resp, 0, sizeof(*resp)); StreamingInputCallResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
-    grpcdc_stream_free(raw);
-    if (r == 0) return grpcdc_status_make(2, "missing response");
+    grpcdc_bytes out; st = grpcdc_stream_finish_one(raw, &out);
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(StreamingInputCallResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -89,7 +85,7 @@ static inline grpcdc_status TestServiceClient_full_duplex_call(TestServiceClient
 
 static inline int TestServiceFullDuplexCallClient_recv(TestServiceFullDuplexCallClient *s, StreamingOutputCallResponse *resp, grpcdc_status *st) {
     grpcdc_bytes out; int r = grpcdc_stream_recv(s->raw, &out, st);
-    if (r == 1) { memset(resp, 0, sizeof(*resp)); StreamingOutputCallResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (r == 1) { memset(resp, 0, sizeof(*resp)); if (!(StreamingOutputCallResponse_unmarshal_checked(resp, out.data, out.len))) { r = -1; if (st) *st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); } grpcdc_bytes_free(&out); }
     return r;
 }
 
@@ -113,7 +109,7 @@ static inline grpcdc_status TestServiceClient_half_duplex_call(TestServiceClient
 
 static inline int TestServiceHalfDuplexCallClient_recv(TestServiceHalfDuplexCallClient *s, StreamingOutputCallResponse *resp, grpcdc_status *st) {
     grpcdc_bytes out; int r = grpcdc_stream_recv(s->raw, &out, st);
-    if (r == 1) { memset(resp, 0, sizeof(*resp)); StreamingOutputCallResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (r == 1) { memset(resp, 0, sizeof(*resp)); if (!(StreamingOutputCallResponse_unmarshal_checked(resp, out.data, out.len))) { r = -1; if (st) *st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); } grpcdc_bytes_free(&out); }
     return r;
 }
 
@@ -125,7 +121,7 @@ static inline grpcdc_status TestServiceClient_unimplemented_call(TestServiceClie
     EmptyPbBytes rb = Empty_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpc.testing.TestService/UnimplementedCall", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); Empty_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(Empty_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -133,15 +129,15 @@ typedef struct { grpcdc_server_stream *raw; } TestServiceStreamingOutputCallStre
 static inline grpcdc_status TestServiceStreamingOutputCallStream_send(TestServiceStreamingOutputCallStream *s, const StreamingOutputCallResponse *resp) { MessagesPbBytes rb = StreamingOutputCallResponse_marshal(resp); grpcdc_status st = grpcdc_server_stream_send(s->raw, rb.data, rb.len); free(rb.data); return st; }
 
 typedef struct { grpcdc_server_stream *raw; } TestServiceStreamingInputCallStream;
-static inline int TestServiceStreamingInputCallStream_recv(TestServiceStreamingInputCallStream *s, StreamingInputCallRequest *req, grpcdc_status *st) { grpcdc_bytes out; int r = grpcdc_server_stream_recv(s->raw, &out, st); if (r == 1) { memset(req, 0, sizeof(*req)); StreamingInputCallRequest_unmarshal(req, out.data, out.len); grpcdc_bytes_free(&out); } return r; }
+static inline int TestServiceStreamingInputCallStream_recv(TestServiceStreamingInputCallStream *s, StreamingInputCallRequest *req, grpcdc_status *st) { grpcdc_bytes out; int r = grpcdc_server_stream_recv(s->raw, &out, st); if (r == 1) { memset(req, 0, sizeof(*req)); if (!(StreamingInputCallRequest_unmarshal_checked(req, out.data, out.len))) { r = -1; if (st) *st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid request"); } grpcdc_bytes_free(&out); } return r; }
 
 typedef struct { grpcdc_server_stream *raw; } TestServiceFullDuplexCallStream;
 static inline grpcdc_status TestServiceFullDuplexCallStream_send(TestServiceFullDuplexCallStream *s, const StreamingOutputCallResponse *resp) { MessagesPbBytes rb = StreamingOutputCallResponse_marshal(resp); grpcdc_status st = grpcdc_server_stream_send(s->raw, rb.data, rb.len); free(rb.data); return st; }
-static inline int TestServiceFullDuplexCallStream_recv(TestServiceFullDuplexCallStream *s, StreamingOutputCallRequest *req, grpcdc_status *st) { grpcdc_bytes out; int r = grpcdc_server_stream_recv(s->raw, &out, st); if (r == 1) { memset(req, 0, sizeof(*req)); StreamingOutputCallRequest_unmarshal(req, out.data, out.len); grpcdc_bytes_free(&out); } return r; }
+static inline int TestServiceFullDuplexCallStream_recv(TestServiceFullDuplexCallStream *s, StreamingOutputCallRequest *req, grpcdc_status *st) { grpcdc_bytes out; int r = grpcdc_server_stream_recv(s->raw, &out, st); if (r == 1) { memset(req, 0, sizeof(*req)); if (!(StreamingOutputCallRequest_unmarshal_checked(req, out.data, out.len))) { r = -1; if (st) *st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid request"); } grpcdc_bytes_free(&out); } return r; }
 
 typedef struct { grpcdc_server_stream *raw; } TestServiceHalfDuplexCallStream;
 static inline grpcdc_status TestServiceHalfDuplexCallStream_send(TestServiceHalfDuplexCallStream *s, const StreamingOutputCallResponse *resp) { MessagesPbBytes rb = StreamingOutputCallResponse_marshal(resp); grpcdc_status st = grpcdc_server_stream_send(s->raw, rb.data, rb.len); free(rb.data); return st; }
-static inline int TestServiceHalfDuplexCallStream_recv(TestServiceHalfDuplexCallStream *s, StreamingOutputCallRequest *req, grpcdc_status *st) { grpcdc_bytes out; int r = grpcdc_server_stream_recv(s->raw, &out, st); if (r == 1) { memset(req, 0, sizeof(*req)); StreamingOutputCallRequest_unmarshal(req, out.data, out.len); grpcdc_bytes_free(&out); } return r; }
+static inline int TestServiceHalfDuplexCallStream_recv(TestServiceHalfDuplexCallStream *s, StreamingOutputCallRequest *req, grpcdc_status *st) { grpcdc_bytes out; int r = grpcdc_server_stream_recv(s->raw, &out, st); if (r == 1) { memset(req, 0, sizeof(*req)); if (!(StreamingOutputCallRequest_unmarshal_checked(req, out.data, out.len))) { r = -1; if (st) *st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid request"); } grpcdc_bytes_free(&out); } return r; }
 
 typedef struct {
     void *ctx;
@@ -157,36 +153,49 @@ typedef struct {
 
 static grpcdc_status TestService_empty_call_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     TestServiceServerImpl *impl_ = (TestServiceServerImpl *)impl;
-    Empty req; memset(&req, 0, sizeof(req)); Empty_unmarshal(&req, reqb.data, reqb.len);
+    Empty req; memset(&req, 0, sizeof(req)); if (!(Empty_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     Empty resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->empty_call(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { EmptyPbBytes rb = Empty_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    Empty_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status TestService_unary_call_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     TestServiceServerImpl *impl_ = (TestServiceServerImpl *)impl;
-    SimpleRequest req; memset(&req, 0, sizeof(req)); SimpleRequest_unmarshal(&req, reqb.data, reqb.len);
+    SimpleRequest req; memset(&req, 0, sizeof(req)); if (!(SimpleRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     SimpleResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->unary_call(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { MessagesPbBytes rb = SimpleResponse_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    SimpleRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status TestService_cacheable_unary_call_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     TestServiceServerImpl *impl_ = (TestServiceServerImpl *)impl;
-    SimpleRequest req; memset(&req, 0, sizeof(req)); SimpleRequest_unmarshal(&req, reqb.data, reqb.len);
+    SimpleRequest req; memset(&req, 0, sizeof(req)); if (!(SimpleRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     SimpleResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->cacheable_unary_call(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { MessagesPbBytes rb = SimpleResponse_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    SimpleRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status TestService_streaming_output_call_sstream_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_server_stream *raw) {
     TestServiceServerImpl *impl_ = (TestServiceServerImpl *)impl;
-    StreamingOutputCallRequest req; memset(&req, 0, sizeof(req)); StreamingOutputCallRequest_unmarshal(&req, reqb.data, reqb.len);
+    StreamingOutputCallRequest req; memset(&req, 0, sizeof(req)); if (!(StreamingOutputCallRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     TestServiceStreamingOutputCallStream stream; stream.raw = raw;
-    return impl_->streaming_output_call(impl_->ctx, md, md_count, &req, &stream);
+    grpcdc_status st = impl_->streaming_output_call(impl_->ctx, md, md_count, &req, &stream);
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    StreamingOutputCallRequest_clear_decoded(&req);
+#endif
+    return st;
 }
 
 static grpcdc_status TestService_streaming_input_call_cstream_adapter(void *impl, grpcdc_server_stream *raw, grpcdc_bytes *respb) {
@@ -212,10 +221,13 @@ static grpcdc_status TestService_half_duplex_call_bidi_adapter(void *impl, grpcd
 
 static grpcdc_status TestService_unimplemented_call_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     TestServiceServerImpl *impl_ = (TestServiceServerImpl *)impl;
-    Empty req; memset(&req, 0, sizeof(req)); Empty_unmarshal(&req, reqb.data, reqb.len);
+    Empty req; memset(&req, 0, sizeof(req)); if (!(Empty_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     Empty resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->unimplemented_call(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { EmptyPbBytes rb = Empty_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    Empty_clear_decoded(&req);
+#endif
     return st;
 }
 
@@ -240,7 +252,7 @@ static inline grpcdc_status UnimplementedServiceClient_unimplemented_call(Unimpl
     EmptyPbBytes rb = Empty_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpc.testing.UnimplementedService/UnimplementedCall", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); Empty_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(Empty_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -251,10 +263,13 @@ typedef struct {
 
 static grpcdc_status UnimplementedService_unimplemented_call_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     UnimplementedServiceServerImpl *impl_ = (UnimplementedServiceServerImpl *)impl;
-    Empty req; memset(&req, 0, sizeof(req)); Empty_unmarshal(&req, reqb.data, reqb.len);
+    Empty req; memset(&req, 0, sizeof(req)); if (!(Empty_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     Empty resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->unimplemented_call(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { EmptyPbBytes rb = Empty_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    Empty_clear_decoded(&req);
+#endif
     return st;
 }
 
@@ -272,7 +287,7 @@ static inline grpcdc_status ReconnectServiceClient_start(ReconnectServiceClient 
     MessagesPbBytes rb = ReconnectParams_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpc.testing.ReconnectService/Start", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); Empty_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(Empty_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -280,7 +295,7 @@ static inline grpcdc_status ReconnectServiceClient_stop(ReconnectServiceClient *
     EmptyPbBytes rb = Empty_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpc.testing.ReconnectService/Stop", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); ReconnectInfo_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(ReconnectInfo_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -292,19 +307,25 @@ typedef struct {
 
 static grpcdc_status ReconnectService_start_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     ReconnectServiceServerImpl *impl_ = (ReconnectServiceServerImpl *)impl;
-    ReconnectParams req; memset(&req, 0, sizeof(req)); ReconnectParams_unmarshal(&req, reqb.data, reqb.len);
+    ReconnectParams req; memset(&req, 0, sizeof(req)); if (!(ReconnectParams_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     Empty resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->start(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { EmptyPbBytes rb = Empty_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    ReconnectParams_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status ReconnectService_stop_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     ReconnectServiceServerImpl *impl_ = (ReconnectServiceServerImpl *)impl;
-    Empty req; memset(&req, 0, sizeof(req)); Empty_unmarshal(&req, reqb.data, reqb.len);
+    Empty req; memset(&req, 0, sizeof(req)); if (!(Empty_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     ReconnectInfo resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->stop(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { MessagesPbBytes rb = ReconnectInfo_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    Empty_clear_decoded(&req);
+#endif
     return st;
 }
 
@@ -323,7 +344,7 @@ static inline grpcdc_status LoadBalancerStatsServiceClient_get_client_stats(Load
     MessagesPbBytes rb = LoadBalancerStatsRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpc.testing.LoadBalancerStatsService/GetClientStats", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); LoadBalancerStatsResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(LoadBalancerStatsResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -331,7 +352,7 @@ static inline grpcdc_status LoadBalancerStatsServiceClient_get_client_accumulate
     MessagesPbBytes rb = LoadBalancerAccumulatedStatsRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpc.testing.LoadBalancerStatsService/GetClientAccumulatedStats", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); LoadBalancerAccumulatedStatsResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(LoadBalancerAccumulatedStatsResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -343,19 +364,25 @@ typedef struct {
 
 static grpcdc_status LoadBalancerStatsService_get_client_stats_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     LoadBalancerStatsServiceServerImpl *impl_ = (LoadBalancerStatsServiceServerImpl *)impl;
-    LoadBalancerStatsRequest req; memset(&req, 0, sizeof(req)); LoadBalancerStatsRequest_unmarshal(&req, reqb.data, reqb.len);
+    LoadBalancerStatsRequest req; memset(&req, 0, sizeof(req)); if (!(LoadBalancerStatsRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     LoadBalancerStatsResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->get_client_stats(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { MessagesPbBytes rb = LoadBalancerStatsResponse_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    LoadBalancerStatsRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status LoadBalancerStatsService_get_client_accumulated_stats_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     LoadBalancerStatsServiceServerImpl *impl_ = (LoadBalancerStatsServiceServerImpl *)impl;
-    LoadBalancerAccumulatedStatsRequest req; memset(&req, 0, sizeof(req)); LoadBalancerAccumulatedStatsRequest_unmarshal(&req, reqb.data, reqb.len);
+    LoadBalancerAccumulatedStatsRequest req; memset(&req, 0, sizeof(req)); if (!(LoadBalancerAccumulatedStatsRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     LoadBalancerAccumulatedStatsResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->get_client_accumulated_stats(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { MessagesPbBytes rb = LoadBalancerAccumulatedStatsResponse_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    LoadBalancerAccumulatedStatsRequest_clear_decoded(&req);
+#endif
     return st;
 }
 
@@ -374,7 +401,7 @@ static inline grpcdc_status XdsUpdateHealthServiceClient_set_serving(XdsUpdateHe
     EmptyPbBytes rb = Empty_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpc.testing.XdsUpdateHealthService/SetServing", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); Empty_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(Empty_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -382,7 +409,7 @@ static inline grpcdc_status XdsUpdateHealthServiceClient_set_not_serving(XdsUpda
     EmptyPbBytes rb = Empty_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpc.testing.XdsUpdateHealthService/SetNotServing", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); Empty_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(Empty_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -394,19 +421,25 @@ typedef struct {
 
 static grpcdc_status XdsUpdateHealthService_set_serving_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     XdsUpdateHealthServiceServerImpl *impl_ = (XdsUpdateHealthServiceServerImpl *)impl;
-    Empty req; memset(&req, 0, sizeof(req)); Empty_unmarshal(&req, reqb.data, reqb.len);
+    Empty req; memset(&req, 0, sizeof(req)); if (!(Empty_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     Empty resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->set_serving(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { EmptyPbBytes rb = Empty_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    Empty_clear_decoded(&req);
+#endif
     return st;
 }
 
 static grpcdc_status XdsUpdateHealthService_set_not_serving_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     XdsUpdateHealthServiceServerImpl *impl_ = (XdsUpdateHealthServiceServerImpl *)impl;
-    Empty req; memset(&req, 0, sizeof(req)); Empty_unmarshal(&req, reqb.data, reqb.len);
+    Empty req; memset(&req, 0, sizeof(req)); if (!(Empty_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     Empty resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->set_not_serving(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { EmptyPbBytes rb = Empty_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    Empty_clear_decoded(&req);
+#endif
     return st;
 }
 
@@ -425,7 +458,7 @@ static inline grpcdc_status XdsUpdateClientConfigureServiceClient_configure(XdsU
     MessagesPbBytes rb = ClientConfigureRequest_marshal(req);
     grpcdc_bytes out; grpcdc_status st = grpcdc_channel_unary(c->channel, "/grpc.testing.XdsUpdateClientConfigureService/Configure", rb.data, rb.len, md, md_count, deadline_ms, &out);
     free(rb.data);
-    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); ClientConfigureResponse_unmarshal(resp, out.data, out.len); grpcdc_bytes_free(&out); }
+    if (st.code == 0) { memset(resp, 0, sizeof(*resp)); if (!(ClientConfigureResponse_unmarshal_checked(resp, out.data, out.len))) st = grpcdc_status_make(GRPCDC_INTERNAL, "invalid response"); grpcdc_bytes_free(&out); }
     return st;
 }
 
@@ -436,10 +469,13 @@ typedef struct {
 
 static grpcdc_status XdsUpdateClientConfigureService_configure_unary_adapter(void *impl, const grpcdc_kv *md, size_t md_count, grpcdc_bytes reqb, grpcdc_bytes *respb) {
     XdsUpdateClientConfigureServiceServerImpl *impl_ = (XdsUpdateClientConfigureServiceServerImpl *)impl;
-    ClientConfigureRequest req; memset(&req, 0, sizeof(req)); ClientConfigureRequest_unmarshal(&req, reqb.data, reqb.len);
+    ClientConfigureRequest req; memset(&req, 0, sizeof(req)); if (!(ClientConfigureRequest_unmarshal_checked(&req, reqb.data, reqb.len))) return grpcdc_status_make(GRPCDC_INTERNAL, "invalid request");
     ClientConfigureResponse resp; memset(&resp, 0, sizeof(resp));
     grpcdc_status st = impl_->configure(impl_->ctx, md, md_count, &req, &resp);
     if (st.code == 0) { MessagesPbBytes rb = ClientConfigureResponse_marshal(&resp); respb->data = rb.data; respb->len = rb.len; }
+#ifdef GRPCDC_AUTO_CLEAR_REQUESTS
+    ClientConfigureRequest_clear_decoded(&req);
+#endif
     return st;
 }
 

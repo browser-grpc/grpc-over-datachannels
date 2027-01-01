@@ -29,8 +29,7 @@ public final class ShareGroupMember implements grpcdc.Marshaler, grpcdc.Unmarsha
         pbW.stringField(4, clientHost);
         if (subscribedTopics != null) for (String pbX : subscribedTopics) pbW.bytesField(5, pbX.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         if (assignment != null) for (TopicPartition pbX : assignment) pbW.bytesField(6, pbX.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -42,32 +41,31 @@ public final class ShareGroupMember implements grpcdc.Marshaler, grpcdc.Unmarsha
         clientHost = "";
         subscribedTopics = new java.util.ArrayList<>();
         assignment = new java.util.ArrayList<>();
-        KafkaPb.Reader pbR = new KafkaPb.Reader(data);
-        KafkaPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = KafkaPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     memberId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     memberEpoch = (int) pbField.varintValue;
                 }
-                case 3 -> {
+                case (3 << 3) | 2 -> {
                     clientId = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 4 -> {
+                case (4 << 3) | 2 -> {
                     clientHost = new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8);
                 }
-                case 5 -> {
+                case (5 << 3) | 2 -> {
                     subscribedTopics.add(new String(pbField.bytesValue, java.nio.charset.StandardCharsets.UTF_8));
                 }
-                case 6 -> {
+                case (6 << 3) | 2 -> {
                     TopicPartition pbItem = new TopicPartition();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     assignment.add(pbItem);
                 }
-                default -> { unknownFields = KafkaPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

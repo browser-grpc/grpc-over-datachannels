@@ -5,23 +5,27 @@
 # docker/interop.Dockerfile for cross-language runs.
 #   docker build -f docker/zig.Dockerfile -t grpc-dc-zig .
 #   docker run --rm grpc-dc-zig
-FROM debian:bookworm-slim
+FROM rust:1-bookworm AS runtime
 WORKDIR /src
-RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs build-essential && rm -rf /var/lib/apt/lists/*
-RUN apt-get update && apt-get install -y curl xz-utils ca-certificates && case "$(uname -m)" in x86_64) A=x86_64 ;; aarch64) A=aarch64 ;; esac && curl -fsSL "https://ziglang.org/download/0.15.1/zig-${A}-linux-0.15.1.tar.xz" -o /tmp/zig.tar.xz && mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 && rm /tmp/zig.tar.xz
-ENV PATH="/opt/zig:${PATH}"
-COPY zig ./zig
 COPY rust ./rust
 COPY crates/dc-connect ./crates/dc-connect
 COPY webrtc/rust ./webrtc/rust
 COPY crates/kafka-native ./crates/kafka-native
 COPY crates/kafka-service ./crates/kafka-service
+RUN cd rust && cargo build --release --locked --lib
+FROM debian:bookworm-slim
+WORKDIR /src
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler nodejs git build-essential && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y curl xz-utils ca-certificates && case "$(uname -m)" in x86_64) A=x86_64 ;; aarch64) A=aarch64 ;; esac && curl -fsSL "https://ziglang.org/download/0.15.1/zig-${A}-linux-0.15.1.tar.xz" -o /tmp/zig.tar.xz && mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1 && rm /tmp/zig.tar.xz
+ENV PATH="/opt/zig:${PATH}"
+COPY --from=runtime /src/rust/target/release/libgrpc_dc.so ./rust/target/release/libgrpc_dc.so
+ENV GRPCDC_STRUCTDC_LIB=/src/rust/target/release/libgrpc_dc.so
+COPY zig ./zig
 COPY fixtures ./fixtures
 COPY bin ./bin
 COPY webapp/testdata ./webapp/testdata
 COPY docs/app/protoc-gen-grpc-dc.mjs ./docs/app/protoc-gen-grpc-dc.mjs
 COPY docs/app/gen ./docs/app/gen
 COPY proto ./proto
-RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable && export PATH="$HOME/.cargo/bin:$PATH" && cd rust && cargo build --release
 RUN cd zig && zig build --prefix build
-CMD ["sh", "-c", "cd zig && ./build/bin/tests TestCodec && ./build/bin/tests TestClientInterceptors && ./build/bin/tests TestEcho && ./build/bin/tests TestBdd && ./build/bin/tests TestBddSchemas && ./build/bin/tests TestPbMessages"]
+CMD ["sh", "-c", "cd zig && ./build/bin/tests TestCodec && ./build/bin/tests TestClientInterceptors && ./build/bin/tests TestStructCodec && ./build/bin/tests TestEcho && ./build/bin/tests TestBdd && ./build/bin/tests TestDeadline && ./build/bin/tests TestTracing && ./build/bin/tests TestEventBus && ./build/bin/tests TestBddSchemas && ./build/bin/tests TestPbMessages"]

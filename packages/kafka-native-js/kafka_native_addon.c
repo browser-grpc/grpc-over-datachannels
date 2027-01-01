@@ -155,9 +155,11 @@ typedef struct {
   char *err;
   napi_async_work work;
   napi_deferred deferred;
+  napi_ref owner;
 } Job;
 
-static void job_free(Job *j) {
+static void job_free(napi_env env, Job *j) {
+  if (j->owner) napi_delete_reference(env, j->owner);
   free(j->method);
   free(j->req);
   free(j->err);
@@ -202,7 +204,7 @@ static void job_complete(napi_env env, napi_status status, void *data) {
     napi_reject_deferred(env, j->deferred, err);
   }
   napi_delete_async_work(env, j->work);
-  job_free(j);
+  job_free(env, j);
 }
 
 static napi_value start_job(napi_env env, napi_value promise_owner,
@@ -210,17 +212,20 @@ static napi_value start_job(napi_env env, napi_value promise_owner,
                             const char *name) {
   napi_value promise;
   if (napi_create_promise(env, &j->deferred, &promise) != napi_ok) {
-    job_free(j);
+    job_free(env, j);
     napi_throw_error(env, NULL, "kafka-native: promise failed");
     return NULL;
   }
   napi_value resource;
   napi_create_string_utf8(env, name, NAPI_AUTO_LENGTH, &resource);
-  if (napi_create_async_work(env, promise_owner, resource, exec,
+  /* A native call can outlive the client's close() or stream's cancel().
+   * Keep the external alive until the worker has returned. */
+  if (napi_create_reference(env, promise_owner, 1, &j->owner) != napi_ok ||
+      napi_create_async_work(env, promise_owner, resource, exec,
                              job_complete, j, &j->work) != napi_ok ||
       napi_queue_async_work(env, j->work) != napi_ok) {
-    napi_delete_async_work(env, j->work);
-    job_free(j);
+    if (j->work) napi_delete_async_work(env, j->work);
+    job_free(env, j);
     napi_throw_error(env, NULL, "kafka-native: async work failed");
     return NULL;
   }
@@ -284,7 +289,7 @@ static napi_value js_call(napi_env env, napi_callback_info info) {
   j->handle = (KafkaNativeHandle *)handle;
   if (get_string(env, argv[1], &j->method) != napi_ok ||
       !read_bytes_arg(env, argv[2], &j->req, &j->req_len)) {
-    job_free(j);
+    job_free(env, j);
     napi_throw_error(env, NULL, "kafka-native: bad call arguments");
     return NULL;
   }
@@ -358,6 +363,22 @@ static napi_value js_stream_next(napi_env env, napi_callback_info info) {
   return start_job(env, argv[0], j, next_execute, "kafkaNativeStreamNext");
 }
 
+/* Interrupt a pending read. The finalizer frees the handle only once
+ * the last async job releases its reference. */
+static napi_value js_stream_cancel(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg, result;
+  void *stream = NULL;
+  napi_get_cb_info(env, info, &argc, &arg, NULL, NULL);
+  if (!argc || napi_get_value_external(env, arg, &stream) != napi_ok || !stream) {
+    napi_throw_error(env, NULL, "kafka-native: bad stream");
+    return NULL;
+  }
+  kafka_native_stream_cancel((KafkaNativeStream *)stream);
+  napi_get_undefined(env, &result);
+  return result;
+}
+
 static napi_value js_last_error(napi_env env, napi_callback_info info) {
   (void)info;
   napi_value v;
@@ -380,6 +401,9 @@ static napi_value init_module(napi_env env, napi_value exports) {
   napi_create_function(env, "streamNext", NAPI_AUTO_LENGTH,
                        js_stream_next, NULL, &fn);
   napi_set_named_property(env, exports, "streamNext", fn);
+  napi_create_function(env, "streamCancel", NAPI_AUTO_LENGTH,
+                       js_stream_cancel, NULL, &fn);
+  napi_set_named_property(env, exports, "streamCancel", fn);
   napi_create_function(env, "lastError", NAPI_AUTO_LENGTH,
                        js_last_error, NULL, &fn);
   napi_set_named_property(env, exports, "lastError", fn);

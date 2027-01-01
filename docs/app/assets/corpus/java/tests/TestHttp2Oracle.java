@@ -6,17 +6,14 @@ import echo.EchoResponse;
 import grpcdc.Channel;
 import grpcdc.Http2Transport;
 import java.io.BufferedReader;
-import java.io.File;
 import java.io.FileInputStream;
-import java.io.InputStreamReader;
-import java.net.ServerSocket;
+import java.io.IOException;
+import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
-import java.util.List;
-import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 
@@ -31,45 +28,55 @@ import javax.net.ssl.TrustManagerFactory;
 public final class TestHttp2Oracle {
     private TestHttp2Oracle() {}
 
-    private static final Path ROOT = Path.of("..").toAbsolutePath().normalize();
-
     private static void check(boolean condition, String what) {
         if (!condition) {
             throw new AssertionError(what);
         }
     }
 
-    private static String javaClasspath() throws Exception {
-        Path target = ROOT.resolve("oracle/java/target");
-        Path cpFile = target.resolve("cp.txt");
-        if (!Files.exists(cpFile) || !Files.isDirectory(target.resolve("classes"))) {
-            return null;
+    // Exercise the announcement contract even on hosts without grpc-java.
+    private static void checkReadiness() throws IOException {
+        String banner = "Picked up JAVA_TOOL_OPTIONS: -Dprobe=READY\nREADY 4567\n";
+        String expected = "READY 456";
+        try (var input = new BufferedReader(new StringReader(banner + expected + "\ntrailing\n"))) {
+            check(OracleProcess.readAnnouncement(input, expected::equals).equals(expected), "wrong port");
+            check("trailing".equals(input.readLine()), "unexpected extra read");
         }
-        return target.resolve("classes") + File.pathSeparator + Files.readString(cpFile).strip();
-    }
-
-    private static int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
+        try (var input = new BufferedReader(new StringReader(banner))) {
+            OracleProcess.readAnnouncement(input, expected::equals);
+            throw new AssertionError("missing server accepted");
+        } catch (IOException ok) {
+            // The process closed its stream before the requested port was ready.
         }
     }
 
     public static void main(String[] args) throws Exception {
-        String cp = javaClasspath();
+        checkReadiness();
+        String resets = System.getenv("GRPC_DC_HTTP2_RESETS");
+        if (resets != null) {
+            String[] cases = resets.split(",");
+            var transport = Http2Transport.dial(cases[0]);
+            try {
+                var client = new EchoGrpcDc.EchoClient(new Channel(transport));
+                for (int i = 1; i < cases.length; i++) {
+                    try {
+                        client.Unary(new EchoRequest("reset", 0, 0));
+                        throw new AssertionError("missing HTTP/2 reset");
+                    } catch (grpcdc.StatusException e) {
+                        check(e.code == Integer.parseInt(cases[i]), "reset " + i + ": " + e);
+                    }
+                }
+            } finally {
+                transport.close();
+            }
+        }
+        String cp = OracleProcess.classpath();
         if (cp == null) {
             System.out.println("TestHttp2Oracle SKIP (oracle not built)");
             return;
         }
-        int port = freePort();
-        Process server = new ProcessBuilder("java", "-cp", cp, "dc.oracle.OracleServer",
-                Integer.toString(port))
-                .redirectErrorStream(true)
-                .start();
-        try {
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(server.getInputStream()))) {
-                String line = reader.readLine();
-                check(line != null && line.startsWith("READY"), "java oracle did not start: " + line);
-            }
+        int port = OracleProcess.freePort();
+        try (var server = OracleProcess.server(cp, port)) {
             Http2Transport transport = Http2Transport.dial("127.0.0.1:" + port);
             try {
                 EchoGrpcDc.EchoClient client = new EchoGrpcDc.EchoClient(new Channel(transport));
@@ -100,33 +107,19 @@ public final class TestHttp2Oracle {
             } finally {
                 transport.close();
             }
-        } finally {
-            server.destroyForcibly();
-            server.waitFor(5, TimeUnit.SECONDS);
         }
         tlsLeg();
         System.out.println("TestHttp2Oracle OK");
     }
 
     private static void tlsLeg() throws Exception {
-        Path fixture = ROOT.resolve("js/test/http2_tls_fixture.mjs");
+        Path fixture = OracleProcess.ROOT.resolve("js/test/http2_tls_fixture.mjs");
         if (!Files.exists(fixture)) {
             System.out.println("TestHttp2Oracle TLS SKIP (fixture missing)");
             return;
         }
-        Process proc = new ProcessBuilder("node", fixture.toString())
-                .redirectErrorStream(false)
-                .start();
-        try {
-            String line;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
-                line = reader.readLine();
-            }
-            if (line == null || !line.startsWith("READY")) {
-                System.out.println("TestHttp2Oracle TLS SKIP (fixture did not start)");
-                return;
-            }
-            String[] fields = line.split("\\s+");
+        try (var proc = OracleProcess.tls(fixture)) {
+            String[] fields = proc.announcement().split(" ", 3);
             int port = Integer.parseInt(fields[1]);
             Path certPath = Path.of(fields[2]);
             CertificateFactory cf = CertificateFactory.getInstance("X.509");
@@ -149,9 +142,6 @@ public final class TestHttp2Oracle {
             } finally {
                 transport.close();
             }
-        } finally {
-            proc.destroyForcibly();
-            proc.waitFor(5, TimeUnit.SECONDS);
         }
     }
 }

@@ -17,11 +17,38 @@ fn parseHex(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
     return out;
 }
 
+fn checkProtobuf(comptime Message: type, alloc: std.mem.Allocator, path: []const u8) !void {
+    const text = try std.fs.cwd().readFileAlloc(alloc, path, 1024 * 1024);
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    var index: usize = 0;
+    while (lines.next()) |line| {
+        index += 1;
+        const space = std.mem.indexOfScalar(u8, line, ' ') orelse return error.BadVector;
+        const input = try parseHex(alloc, line[0..space]);
+        const want = line[space + 1 ..];
+        var message: Message = .{};
+        message.unmarshalDcChecked(alloc, input) catch |err| {
+            if (!std.mem.eql(u8, want, "-") or err != error.InvalidProtobuf) return err;
+            message.unmarshalDc(alloc, input);
+            continue;
+        };
+        if (std.mem.eql(u8, want, "-") or
+            !std.mem.eql(u8, message.marshalDc(alloc), try parseHex(alloc, want))) {
+            std.debug.print("{s} vector {d}\n", .{path, index});
+            return error.ProtobufMismatch;
+        }
+    }
+    if (index == 0) return error.BadVector;
+}
+
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
     const alloc = arena.allocator();
 
     const args = try std.process.argsAlloc(alloc);
+    try checkProtobuf(Inner, alloc, args[3]);
+    try checkProtobuf(messages.WireSample, alloc, args[4]);
     const golden = try parseHex(alloc, args[1]);
 
     const inner0 = try alloc.create(Inner);

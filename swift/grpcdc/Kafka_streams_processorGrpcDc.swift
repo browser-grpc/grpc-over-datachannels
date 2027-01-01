@@ -26,7 +26,7 @@ public enum Kafka_streams_processorGrpcDc {
         #if canImport(Foundation)
 
         public func ProcessAsync(_ req: ProcessRecord, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> ProcessResult {
-            try await Task.detached { try self.Process(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.Process(req, metadata, timeout) }
         }
 
         #endif
@@ -103,11 +103,11 @@ public enum Kafka_streams_processorGrpcDc {
         #if canImport(Foundation)
 
         public func GetStateAsync(_ req: GetStateRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> GetStateResponse {
-            try await Task.detached { try self.GetState(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.GetState(req, metadata, timeout) }
         }
 
         public func PutStateAsync(_ req: PutStateRequest, _ metadata: [String: String]? = nil, _ timeout: Double? = nil) async throws -> PutStateResponse {
-            try await Task.detached { try self.PutState(req, metadata, timeout) }.value
+            try await GrpcBlocking { try self.PutState(req, metadata, timeout) }
         }
 
         #endif

@@ -1,7 +1,7 @@
 {
   "name": "@browser-grpc/grpc-dc",
-  "version": "0.59.0",
-  "description": "gRPC in the browser over WebRTC DataChannels: dependency-free generated gRPC clients & servers for JavaScript — no grpc-web proxy, no external runtime",
+  "version": "0.60.0",
+  "description": "gRPC in the browser over WebRTC DataChannels: dependency-free generated gRPC clients & servers for JavaScript \u2014 no grpc-web proxy, no external runtime",
   "keywords": [
     "grpc",
     "grpc-web",
@@ -27,22 +27,61 @@
       "types": "./index.d.ts",
       "default": "./index.js"
     },
-    "./wire_gen.js": "./wire_gen.js",
-    "./webrtc_direct": "./node-dist/webrtc_direct.js",
-    "./signaling": "./src/signaling.js",
-    "./signaling_server": "./node-dist/signaling_server.js",
-    "./rendezvous": "./src/rendezvous.js",
-    "./rendezvous_server": "./node-dist/rendezvous_server.js",
-    "./http2": "./src/http2.js",
-    "./eventbus_gitlog": "./src/eventbus_gitlog.js",
-    "./stdio": "./src/stdio.js",
-    "./tracing": "./src/tracing.js",
-    "./connect": "./src/connectdc.js",
-    "./connectmux": "./src/connectmux.js"
+    "./wire_gen.js": {
+      "types": "./wire_gen.d.ts",
+      "default": "./wire_gen.js"
+    },
+    "./webrtc_direct": {
+      "types": "./src/webrtc_direct.d.ts",
+      "default": "./node-dist/webrtc_direct.js"
+    },
+    "./signaling": {
+      "types": "./src/signaling.d.ts",
+      "default": "./src/signaling.js"
+    },
+    "./signaling_server": {
+      "types": "./src/signaling_server.d.ts",
+      "default": "./node-dist/signaling_server.js"
+    },
+    "./rendezvous": {
+      "types": "./src/rendezvous.d.ts",
+      "default": "./src/rendezvous.js"
+    },
+    "./rendezvous_server": {
+      "types": "./src/rendezvous_server.d.ts",
+      "default": "./node-dist/rendezvous_server.js"
+    },
+    "./http2": {
+      "types": "./src/http2.d.ts",
+      "default": "./src/http2.js"
+    },
+    "./eventbus_gitlog": {
+      "types": "./src/eventbus_gitlog.d.ts",
+      "default": "./src/eventbus_gitlog.js"
+    },
+    "./stdio": {
+      "types": "./src/stdio.d.ts",
+      "default": "./src/stdio.js"
+    },
+    "./tracing": {
+      "types": "./src/tracing.d.ts",
+      "default": "./src/tracing.js"
+    },
+    "./connect": {
+      "types": "./src/connectdc.d.ts",
+      "default": "./src/connectdc.js"
+    },
+    "./connectmux": {
+      "types": "./src/connectmux.d.ts",
+      "default": "./src/connectmux.js"
+    },
+    "./rust": {
+      "types": "./src/rust_backend.d.ts",
+      "default": "./src/rust_backend.js"
+    }
   },
   "bin": {
     "protoc-gen-grpc-dc-js": "plugin/protoc-gen-grpc-dc-js.mjs",
-    "protoc-gen-grpc-dc-c": "plugin/protoc-gen-grpc-dc-c.mjs",
     "protoc-gen-grpc-dc-go": "plugin/protoc-gen-grpc-dc-go.mjs",
     "protoc-gen-grpc-dc-python": "plugin/protoc-gen-grpc-dc-python.mjs",
     "protoc-gen-grpc-dc-rust": "plugin/protoc-gen-grpc-dc-rust.mjs",
@@ -53,6 +92,7 @@
     "protoc-gen-grpc-dc-kotlin": "plugin/protoc-gen-grpc-dc-kotlin.mjs",
     "protoc-gen-grpc-dc-dart": "plugin/protoc-gen-grpc-dc-dart.mjs",
     "protoc-gen-grpc-dc-zig": "plugin/protoc-gen-grpc-dc-zig.mjs",
+    "protoc-gen-grpc-dc-c": "plugin/protoc-gen-grpc-dc-c.mjs",
     "protoc-gen-grpc-dc-lua": "plugin/protoc-gen-grpc-dc-lua.mjs",
     "protoc-gen-grpc-dc-ruby": "plugin/protoc-gen-grpc-dc-ruby.mjs",
     "protoc-gen-grpc-dc-php": "plugin/protoc-gen-grpc-dc-php.mjs",
@@ -69,6 +109,7 @@
     "index.js",
     "index.d.ts",
     "wire_gen.js",
+    "wire_gen.d.ts",
     "node-dist",
     "src",
     "plugin"
@@ -80,10 +121,21 @@
   "devDependencies": {
     "@bufbuild/protobuf": "^2.17.0",
     "@connectrpc/connect": "^2.3.0",
-    "@connectrpc/connect-node": "^2.3.0"
+    "@connectrpc/connect-node": "^2.3.0",
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
   },
   "license": "Apache-2.0",
-  "dependencies": {
-    "@connectrpc/connect-node": "^2.3.0"
+  "peerDependencies": {
+    "@bufbuild/protobuf": "^2.17.0",
+    "@connectrpc/connect": "^2.3.0"
+  },
+  "peerDependenciesMeta": {
+    "@bufbuild/protobuf": {
+      "optional": true
+    },
+    "@connectrpc/connect": {
+      "optional": true
+    }
   }
 }

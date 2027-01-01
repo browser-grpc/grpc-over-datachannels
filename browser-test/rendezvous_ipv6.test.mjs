@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import dgram from "node:dgram";
 import { networkInterfaces } from "node:os";
 import { isIPv6 } from "node:net";
-import { chromium, firefox, webkit } from "playwright";
+import { launchBrowser, runEngines } from "./harness.mjs";
 
 import { Server } from "../js/index.js";
 import { EchoResponse } from "../js/examples/echo_pb.js";
@@ -85,14 +85,7 @@ const server = createServer(async (req, res) => {
 await new Promise((resolve) => server.listen(0, "::1", resolve));
 const pageUrl = `http://[::1]:${server.address().port}/browser-test/rendezvous_page.html`;
 
-async function runBrowser(name, engine) {
-  const launchOptions = { args: ["--no-sandbox", "--disable-dev-shm-usage"] };
-  if (name === "firefox") {
-    launchOptions.firefoxUserPrefs = {
-      "media.peerconnection.ice.obfuscate_host_addresses": false,
-    };
-  }
-  if (name === "webkit") delete launchOptions.args;
+async function runBrowser(name) {
   // Firefox excludes loopback host candidates. Use a local unicast
   // address when available, keeping an explicit test target mandatory.
   let target = host;
@@ -105,7 +98,7 @@ async function runBrowser(name, engine) {
     }
   }
   descriptor = listener.descriptor(target);
-  const browser = await engine.launch(launchOptions);
+  const browser = await launchBrowser(name);
   try {
     const page = await browser.newPage();
     page.on("console", (msg) => console.log(`[${name} console] ${msg.text()}`));
@@ -122,9 +115,7 @@ async function runBrowser(name, engine) {
 }
 
 const which = process.argv[2] ?? "chromium";
-if (which === "chromium" || which === "all") await runBrowser("chromium", chromium);
-if (which === "firefox" || which === "all") await runBrowser("firefox", firefox);
-if (which === "webkit" || which === "all") await runBrowser("webkit", webkit);
+await runEngines(which, runBrowser);
 
 listener.close();
 server.close();

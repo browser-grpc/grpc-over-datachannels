@@ -8,6 +8,7 @@ const exports = (await instantiate({
 })).exports;
 
 export const {
+bindRustControl,
 runEchoClientNative,
 runEchoClientTracingNative,
 runEchoServerNative,

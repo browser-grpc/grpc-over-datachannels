@@ -5,50 +5,7 @@ package grpcdc.events.v1
 import grpcdc.Marshaler
 import grpcdc.Unmarshaler
 
-object EventsPb {
-    class Writer {
-        private val out = java.io.ByteArrayOutputStream()
-        fun varint(value: Long) { var v = value; while ((v and -0x80L) != 0L) { out.write(((v and 0x7f) or 0x80).toInt()); v = v ushr 7 }; out.write(v.toInt()) }
-        fun varint(value: ULong) { varint(value.toLong()) }
-        fun tag(field: Int, wire: Int) { varint(((field shl 3) or wire).toLong()) }
-        fun bytesField(field: Int, payload: ByteArray) { tag(field, 2); varint(payload.size.toLong()); out.write(payload) }
-        fun stringField(field: Int, value: String) { if (value.isEmpty()) return; bytesField(field, value.toByteArray(Charsets.UTF_8)) }
-        fun fixedInt(value: Int) { for (i in 0 until 4) out.write((value shr (8 * i)) and 0xff) }
-        fun fixedUInt(value: UInt) { fixedInt(value.toInt()) }
-        fun fixedLong(value: Long) { for (i in 0 until 8) out.write(((value shr (8 * i)) and 0xff).toInt()) }
-        fun fixedULong(value: ULong) { fixedLong(value.toLong()) }
-        fun fixedFloat(value: Float) { fixedInt(value.toBits()) }
-        fun fixedDouble(value: Double) { fixedLong(value.toBits()) }
-        fun raw(payload: ByteArray) { out.write(payload) }
-        fun toBytes(): ByteArray = out.toByteArray()
-    }
-
-    fun bitsToFloat(u: UInt): Float = Float.fromBits(u.toInt())
-    fun bitsToDouble(u: ULong): Double = Double.fromBits(u.toLong())
-
-    class Field(val number: Int, val wire: Int, val varintValue: Long, val bytesValue: ByteArray, val fixedValue: Long, val rawValue: ByteArray)
-
-    class Reader(private val buf: ByteArray) {
-        private var pos = 0
-        fun done(): Boolean = pos >= buf.size
-        fun varint(): Long { var result = 0L; var shift = 0; while (true) { if (pos >= buf.size) throw IllegalArgumentException("truncated varint"); val b = buf[pos++].toInt() and 0xff; result = result or ((b and 0x7f).toLong() shl shift); if ((b and 0x80) == 0) return result; shift += 7; if (shift >= 64) throw IllegalArgumentException("varint too long") } }
-        fun take(n: Int): ByteArray { if (pos + n > buf.size) throw IllegalArgumentException("truncated field"); val v = buf.copyOfRange(pos, pos + n); pos += n; return v }
-        fun fixed32(): UInt { val b = take(4); return (b[0].toInt() and 0xff).toUInt() or ((b[1].toInt() and 0xff).toUInt() shl 8) or ((b[2].toInt() and 0xff).toUInt() shl 16) or ((b[3].toInt() and 0xff).toUInt() shl 24) }
-        fun fixed64(): ULong { val b = take(8); var v = 0UL; for (i in 0 until 8) v = v or ((b[i].toInt() and 0xff).toULong() shl (8 * i)); return v }
-        fun next(): Field? {
-            if (pos >= buf.size) return null
-            val start = pos
-            val tag = varint(); val number = (tag shr 3).toInt(); val wire = (tag and 7).toInt()
-            return when (wire) {
-                0 -> { val v = varint(); Field(number, wire, v, ByteArray(0), 0, buf.copyOfRange(start, pos)) }
-                2 -> { val n = varint().toInt(); val b = take(n); Field(number, wire, 0, b, 0, buf.copyOfRange(start, pos)) }
-                1 -> { val b = take(8); var v = 0L; for (i in 0 until 8) v = v or ((b[i].toInt() and 0xff).toLong() shl (8 * i)); Field(number, wire, 0, b, v, buf.copyOfRange(start, pos)) }
-                5 -> { val b = take(4); val v = (b[0].toInt() and 0xff) or ((b[1].toInt() and 0xff) shl 8) or ((b[2].toInt() and 0xff) shl 16) or ((b[3].toInt() and 0xff) shl 24); Field(number, wire, 0, b, v.toLong(), buf.copyOfRange(start, pos)) }
-                else -> throw IllegalArgumentException("bad wire type " + wire)
-            }
-        }
-    }
-
+object EventsPb : grpcdc.GrpcDcProtobuf() {
 }
 
 enum class Tag(val number: Int) {
@@ -97,7 +54,7 @@ enum class Tag(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = EventsPb.Writer()
         tag = Tag.TAG_UNSPECIFIED
         stringValue = ""
         intValue = 0L
@@ -107,48 +64,49 @@ enum class Tag(val number: Int) {
         val pbR = EventsPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     tag = Tag.fromNumber(pbField.varintValue.toInt())
                 }
-                2 -> {
+                18L -> {
                     intValue = 0L
                     doubleValue = 0.0
                     boolValue = false
                     enumValue = 0
-                    stringValue = String(pbField.bytesValue, Charsets.UTF_8)
+                    stringValue = pbField.bytesValue.decodeToString()
                 }
-                3 -> {
+                24L -> {
                     stringValue = ""
                     doubleValue = 0.0
                     boolValue = false
                     enumValue = 0
                     intValue = pbField.varintValue
                 }
-                4 -> {
+                33L -> {
                     stringValue = ""
                     intValue = 0L
                     boolValue = false
                     enumValue = 0
                     doubleValue = EventsPb.bitsToDouble(pbField.fixedValue.toULong())
                 }
-                5 -> {
+                40L -> {
                     stringValue = ""
                     intValue = 0L
                     doubleValue = 0.0
                     enumValue = 0
                     boolValue = pbField.varintValue != 0L
                 }
-                6 -> {
+                48L -> {
                     stringValue = ""
                     intValue = 0L
                     doubleValue = 0.0
                     boolValue = false
                     enumValue = pbField.varintValue.toInt()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class PublishRequest(
@@ -166,28 +124,29 @@ enum class Tag(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = EventsPb.Writer()
         tags = mutableListOf()
         payload = ByteArray(0)
         publisherId = ""
         val pbR = EventsPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = TagValue()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     tags.add(pbItem)
                 }
-                2 -> {
+                18L -> {
                     payload = pbField.bytesValue
                 }
-                3 -> {
-                    publisherId = String(pbField.bytesValue, Charsets.UTF_8)
+                26L -> {
+                    publisherId = pbField.bytesValue.decodeToString()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class PublishReply(
@@ -201,18 +160,19 @@ enum class Tag(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = EventsPb.Writer()
         seq = 0uL
         val pbR = EventsPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                8L -> {
                     seq = pbField.varintValue.toULong()
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class SubscribeRequest(
@@ -226,20 +186,21 @@ enum class Tag(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = EventsPb.Writer()
         filter = mutableListOf()
         val pbR = EventsPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = TagValue()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     filter.add(pbItem)
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }
  class Event(
@@ -261,7 +222,7 @@ enum class Tag(val number: Int) {
         return pbW.toBytes()
     }
     override fun unmarshalDc(data: ByteArray) {
-        unknownFields = ByteArray(0)
+        val pbUnknown = EventsPb.Writer()
         tags = mutableListOf()
         payload = ByteArray(0)
         seq = 0uL
@@ -270,26 +231,27 @@ enum class Tag(val number: Int) {
         val pbR = EventsPb.Reader(data)
         while (true) {
             val pbField = pbR.next() ?: break
-            when (pbField.number) {
-                1 -> {
+            when ((pbField.number.toLong() shl 3) or pbField.wire.toLong()) {
+                10L -> {
                     val pbItem = TagValue()
                     pbItem.unmarshalDc(pbField.bytesValue)
                     tags.add(pbItem)
                 }
-                2 -> {
+                18L -> {
                     payload = pbField.bytesValue
                 }
-                3 -> {
+                24L -> {
                     seq = pbField.varintValue.toULong()
                 }
-                4 -> {
-                    publisherId = String(pbField.bytesValue, Charsets.UTF_8)
+                34L -> {
+                    publisherId = pbField.bytesValue.decodeToString()
                 }
-                5 -> {
+                40L -> {
                     timestampUnixMs = pbField.varintValue
                 }
-                else -> { unknownFields = unknownFields + pbField.rawValue }
+                else -> pbUnknown.raw(pbField.rawValue)
             }
         }
+        unknownFields = pbUnknown.toBytes()
     }
 }

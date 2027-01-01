@@ -89,10 +89,10 @@ impl MuxClient {
         self.open_kind(path, "streaming")
     }
     fn open_kind(&mut self, path: &str, kind: &str) -> u32 {
-        let headers = HeadersPayload {
-            path: Some(path.into()),
-            metadata: vec![("connect-kind".into(), kind.into())],
-        };
+        self.open_metadata(path, vec![("connect-kind".into(), kind.into())])
+    }
+    fn open_metadata(&mut self, path: &str, metadata: Vec<(String, String)>) -> u32 {
+        let headers = HeadersPayload { path: Some(path.into()), metadata };
         let (id, frame) = self.mux.open_stream(&headers).unwrap();
         self.send_raw(&frame);
         id
@@ -126,6 +126,10 @@ impl MuxClient {
 }
 
 fn setup() -> Option<(KillOnDrop, KillOnDrop, u16)> {
+    setup_with(&[])
+}
+
+fn setup_with(args: &[&str]) -> Option<(KillOnDrop, KillOnDrop, u16)> {
     let bin = oracle_bin()?;
     let oracle_port = free_port();
     let oracle = KillOnDrop(
@@ -140,6 +144,7 @@ fn setup() -> Option<(KillOnDrop, KillOnDrop, u16)> {
     let gw_port = free_port();
     let gateway = KillOnDrop(
         Command::new(env!("CARGO_BIN_EXE_connect_gateway"))
+            .args(args)
             .args([
                 "--tcp",
                 &format!("127.0.0.1:{gw_port}"),
@@ -235,4 +240,81 @@ fn gateway_burst_preserves_every_message() {
     for (i, value) in values.iter().enumerate() {
         assert_eq!(value, &format!("Eliza: you said \"{i}\""));
     }
+}
+
+#[test]
+fn marked_calls_fail_closed_when_disabled() {
+    let Some((_o, _g, gw)) = setup() else { return };
+    let mut client = MuxClient::connect(gw);
+    let id = client.open_metadata("/eliza.v1.ElizaService/Say", vec![
+        ("connect-kind".into(), "unary".into()), ("dc-codec".into(), "struct-v1/bad".into()),
+    ]);
+    let (data, end) = client.collect(id);
+    assert!(data.is_empty());
+    assert_eq!(end.error.unwrap().code, dc_connect::status::code::UNIMPLEMENTED);
+}
+
+#[cfg(feature = "dcs1")]
+#[test]
+fn dcs1_gateway_converts_both_directions_and_reuses_the_connection() {
+    if oracle_bin().is_none() { return }
+    let file = std::env::var("ELIZA_DESCRIPTOR").expect("set ELIZA_DESCRIPTOR to the Eliza FileDescriptorSet");
+    let schema = grpc_dc::dcs1::Dcs1Schema::from_binding(&std::fs::read(&file).unwrap()).unwrap();
+    let (_o, _g, gw) = setup_with(&["--dcs1-descriptor", &file]).unwrap();
+    let mut client = MuxClient::connect(gw);
+    let open = |client: &mut MuxClient, path: &str, kind: &str, marker| {
+        client.open_metadata(path, vec![("connect-kind".into(), kind.into()), ("dc-codec".into(), marker)])
+    };
+    let say = "/eliza.v1.ElizaService/Say";
+    for (kind, marker, expected) in [
+        ("unary", "struct-v1/bad".into(), dc_connect::status::code::FAILED_PRECONDITION),
+        ("streaming", schema.marker(say).unwrap(), dc_connect::status::code::INVALID_ARGUMENT),
+    ] {
+        let id = open(&mut client, say, kind, marker);
+        let (data, end) = client.collect(id);
+        assert!(data.is_empty());
+        assert_eq!(end.error.unwrap().code, expected);
+    }
+    let malformed = open(&mut client, say, "unary", schema.marker(say).unwrap());
+    client.say(malformed, "unencoded");
+    let (data, end) = client.collect(malformed);
+    assert!(data.is_empty());
+    assert_eq!(end.error.unwrap().code, dc_connect::status::code::INVALID_ARGUMENT);
+    for (path, kind, text, want) in [
+        (say,"unary","hello",vec!["You said: hello"]),
+        ("/eliza.v1.ElizaService/SayMany","streaming","one two",vec!["one","two"]),
+        ("/eliza.v1.ElizaService/Chat","streaming","again",vec!["Eliza: you said \"again\""]),
+        (say,"unary","",vec![]),
+    ] {
+        let id = open(&mut client, path, kind, schema.marker(path).unwrap());
+        let body = schema.to_struct(path, true, &say_request(text)).unwrap();
+        assert!(body.starts_with(b"DCS1"));
+        client.send_raw(&client.mux.data_frame(id, body, false));
+        client.half_close(id);
+        let mut values = Vec::new();
+        loop {
+            let (stream, event) = client.recv_event();
+            assert_eq!(stream, id);
+            match event {
+                MuxEvent::Headers { .. } => continue,
+                MuxEvent::Data { payload, .. } => {
+                    assert!(payload.starts_with(b"DCS1"));
+                    let raw = schema.to_protobuf(path, false, &payload).unwrap();
+                    values.push(parse_say_response(&raw));
+                }
+                MuxEvent::End { end, .. } => {
+                    assert_eq!(end.error.map(|e| e.code), text.is_empty().then_some(dc_connect::status::code::INVALID_ARGUMENT));
+                    break;
+                }
+                event => panic!("unexpected event {event:?}"),
+            }
+        }
+        assert_eq!(values, want);
+    }
+    let id = client.open_kind(say, "unary");
+    client.say(id, "plain");
+    client.half_close(id);
+    let (data, end) = client.collect(id);
+    assert!(end.error.is_none());
+    assert_eq!(data, ["You said: plain"]);
 }

@@ -117,11 +117,16 @@ class Channel:
                         trace_ctx["sampled"]
                     )
             metadata = merged
-        stream_id, stream_input = self.endpoint.open_stream()
+        stream_id = None
         try:
+            stream_id, stream_input = self.endpoint.open_stream()
             self.endpoint.send_frame(headers_frame(stream_id, path, metadata))
-        except Exception:
-            self.endpoint.close_stream(stream_id)
+        except Exception as error:
+            if stream_id is not None:
+                self.endpoint.close_stream(stream_id)
+            if isinstance(error, StatusError):
+                trace_end("client", path, trace_ctx, status_name(error.code))
+                raise
             trace_end("client", path, trace_ctx, "UNAVAILABLE")
             raise
         stream = ClientStream(self.endpoint, stream_id, stream_input)
@@ -256,7 +261,10 @@ class ClientStream:
                 if wait <= 0:
                     self._fail_deadline()
             event = self._input.get(timeout=wait)
-            if event is TIMEOUT:
+            # The receiver can enqueue a status while this thread is waiting
+            # to reacquire the inbox lock. The absolute call deadline still
+            # applies when control returns, including after a worker pump.
+            if event is TIMEOUT or (self.deadline is not None and _monotonic() >= self.deadline):
                 self._fail_deadline()
             if event is None:
                 self._end_trace("UNAVAILABLE")

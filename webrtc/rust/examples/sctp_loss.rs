@@ -75,6 +75,11 @@ fn main() {
         assert_eq!(delivered, (flight + 1) * BURST);
         assert!(a.tick(now).0.is_empty());
     }
+    assert_eq!(a.stats().packets_sent, b.stats().packets_received + dropped as u64);
+    assert_eq!(a.stats().chunks_sent, b.stats().chunks_received + dropped as u64);
+    assert_eq!(a.stats().retransmits, dropped as u64);
+    assert_eq!(a.stats().fast_retransmits, a.stats().retransmits);
+    assert_eq!(b.stats().packets_sent, a.stats().packets_received);
     println!("delivered={delivered} dropped={dropped} fast_retries={} retry_sctp_bytes={retry_bytes} duplicate_chunks={}",
         a.stats().fast_retransmits, b.stats().dup_chunks);
 }

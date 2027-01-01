@@ -17,8 +17,7 @@ public final class LoadBalancerStatsRequest implements grpcdc.Marshaler, grpcdc.
         MessagesPb.Writer pbW = new MessagesPb.Writer();
         if (numRpcs != 0) { pbW.tag(1, 0); pbW.varint(numRpcs); }
         if (timeoutSec != 0) { pbW.tag(2, 0); pbW.varint(timeoutSec); }
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
@@ -26,18 +25,17 @@ public final class LoadBalancerStatsRequest implements grpcdc.Marshaler, grpcdc.
         unknownFields = new byte[0];
         numRpcs = 0;
         timeoutSec = 0;
-        MessagesPb.Reader pbR = new MessagesPb.Reader(data);
-        MessagesPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = MessagesPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 0 -> {
                     numRpcs = (int) pbField.varintValue;
                 }
-                case 2 -> {
+                case (2 << 3) | 0 -> {
                     timeoutSec = (int) pbField.varintValue;
                 }
-                default -> { unknownFields = MessagesPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }

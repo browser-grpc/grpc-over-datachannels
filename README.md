@@ -10,7 +10,7 @@ To try a browser client with Node.js 22 or newer, run this from the repository r
 
 Open http://localhost:8080/ and press **Run Echo calls**. The starter uses WebSocket signaling and WebRTC for RPCs. Connectivity across networks may require TURN.
 
-[Examples](EXAMPLES.md) · [Coverage](COVERAGE.md) · [Migration](MIGRATION.md) · [Benchmarks](BENCHMARKS.md) · [Deployment](examples/deploy/)
+[Examples](EXAMPLES.md) · [Coverage](COVERAGE.md) · [Migration](MIGRATION.md) · [Protobuf and DCS1](DCS1.md) · [Benchmarks](BENCHMARKS.md) · [Deployment](examples/deploy/)
 
 [Optional passkeys and JWTs](examples/passwordless/README.md) · [Peer attestations and anonymous ballots](examples/trust/README.md) · [Walkthrough](https://youtu.be/LwrXpnlMlgA)
 
@@ -150,11 +150,13 @@ Stuck? See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 
 ## Verify the browser story
 
-The `browser-test/` directory carries the real-browser
-harness (Playwright). From a clone:
+The Playwright tests use Node.js 24.22.0 and its bundled npm. Run these commands from the repository root.
 
     cd browser-test && npm ci && npx playwright install chromium
-    node bdd.test.mjs all   # BDD scenarios in a real browser
+    node bdd.test.mjs chromium
+
+For all three engines, also run `npx playwright install firefox webkit`
+and `node bdd.test.mjs all` from `browser-test/`.
 
 Suites needing Rust harness binaries or TURN servers say
 so in their headers; the BDD suite is self-contained.
@@ -174,9 +176,9 @@ table runs natively in every language above and in real browsers.
 
 ## Provenance
 
-This public export is v0.59.0. See [generated code rights](GENERATED-CODE-LICENSE.md) and [license](LICENSE).
+This public export is v0.60.0. See [generated code rights](GENERATED-CODE-LICENSE.md) and [license](LICENSE).
 
-Exported from source commit `34b8c5d7bb4c06d3da4d13b8bd77b5650908c267` by the project's
+Exported from source commit `e2c5a9ec81337db5471f604ffd550c81afd59922` by the project's
 code generator. This tree contains no build system: each language
 directory carries its runtime, generated stubs, examples, and
 tests in that language's usual layout.

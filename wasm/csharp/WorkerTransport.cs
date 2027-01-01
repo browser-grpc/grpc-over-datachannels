@@ -3,6 +3,8 @@ using Grpcdc;
 
 internal partial class WorkerTransport : IWorkerTransport
 {
+    public WorkerTransport() => WorkerControl.Install();
+
     [JSImport("isServer", "rpc")] internal static partial bool IsServer();
     [JSImport("ready", "rpc")] internal static partial void Ready();
     [JSImport("sleep", "rpc")] internal static partial void Sleep(int millis);

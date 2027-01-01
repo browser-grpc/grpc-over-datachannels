@@ -456,8 +456,12 @@ fn fingerprint(full_name: []const u8) u64 {
 fn isFixed32(f: *FieldM) bool {
     return f.ftype == t_float or f.ftype == t_fixed32 or f.ftype == t_sfixed32;
 }
-fn slotSize(f: *FieldM) usize {
+fn scalarSize(f: *FieldM) usize {
     return if (isFixed32(f)) 4 else 8;
+}
+
+fn slotSize(f: *FieldM) usize {
+    return if (f.repeated) 8 else scalarSize(f);
 }
 
 fn bytesOf(v: Value) Error![]const u8 {
@@ -687,7 +691,7 @@ fn encodeStruct(alloc: std.mem.Allocator, model: *MsgM, msg: *Generic, fm: *File
                 } else {
                     for (values) |v| {
                         writeScalar(buf, vp, f, v);
-                        vp += slotSize(f);
+                        vp += scalarSize(f);
                     }
                 }
             }
@@ -798,9 +802,9 @@ fn decodeStruct(alloc: std.mem.Allocator, model: *MsgM, data: []const u8, fm: *F
                 }
             } else {
                 for (0..n) |j| {
-                    try msg.add(alloc, f.number, try readScalar(data, base + j * slotSize(f), f));
+                    try msg.add(alloc, f.number, try readScalar(data, base + j * scalarSize(f), f));
                 }
-                vend = @max(vend, base + n * slotSize(f));
+                vend = @max(vend, base + n * scalarSize(f));
             }
         } else if (f.ftype == t_string or f.ftype == t_bytes or f.ftype == t_message) {
             const base: usize = @intCast(try u32At(data, off));

@@ -57,6 +57,10 @@ func ffiEvents(events []sctpffi.Event) []SctpEvent {
 	return out
 }
 
+func (f *ffiAssoc) SetChunkMessages(enabled bool) {
+	_ = f.a.SetChunkMessages(enabled)
+}
+
 func (f *ffiAssoc) Connect(nowMs int64) []byte {
 	packet, err := f.a.Connect(uint64(nowMs))
 	if err != nil {
@@ -94,15 +98,7 @@ func (f *ffiAssoc) Stats() AssociationStats {
 	if err != nil {
 		return AssociationStats{}
 	}
-	return AssociationStats{
-		PacketsSent:     int64(vals[0]),
-		PacketsReceived: int64(vals[1]),
-		ChunksSent:      int64(vals[2]),
-		ChunksReceived:  int64(vals[3]),
-		Retransmits:     int64(vals[4]),
-		FastRetransmits: int64(vals[5]),
-		DupChunks:       int64(vals[6]),
-	}
+	return associationStats(vals)
 }
 
 func (f *ffiAssoc) CloseStream(id uint16) [][]byte {

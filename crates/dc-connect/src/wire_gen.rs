@@ -14,3 +14,15 @@ pub mod frame_type {
     /// abort stream, JSON {code, message}
     pub const RST: u8 = 5;
 }
+
+pub const MAX_PAYLOAD: usize = 16 * 1024 * 1024;
+pub const FRAME_HEADER_BYTES: usize = 9;
+
+/// Canonical header for contiguous and scattered messages.
+pub fn frame_header(kind: u8, id: u32, len: u32) -> [u8; FRAME_HEADER_BYTES] {
+    let mut header = [0; FRAME_HEADER_BYTES];
+    header[0] = kind;
+    header[1..5].copy_from_slice(&id.to_be_bytes());
+    header[5..].copy_from_slice(&len.to_be_bytes());
+    header
+}

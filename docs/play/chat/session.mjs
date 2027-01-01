@@ -49,7 +49,7 @@ function attach(dc, role, pc, expected) {
   };
   dc.onclose = () => { if (peers.has(pc)) close("Peer left · Start a new session to reconnect."); };
   if (dc.readyState === "open") start();
-  else dc.onopen = start;
+  else dc.addEventListener("open", start, { once: true });
 }
 async function description(pc) {
   await pc.setLocalDescription();

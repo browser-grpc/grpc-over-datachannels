@@ -40,52 +40,45 @@ from grpcdc.kafka_pb import (
 PROXY_ADDR = os.environ.get("KAFKA_E2E_PROXY_ADDR", "")
 
 
-def _client():
+def _client(case, *, asynchronous=False):
     host, _, port = PROXY_ADDR.rpartition(":")
-    channel = grpcdc.Channel(grpcdc.SidecarTransport.connect(host, int(port)))
-    return KafkaClient(channel)
+    transport = grpcdc.SidecarTransport.connect(host, int(port))
+    channel = (grpcdc.AsyncChannel if asynchronous else grpcdc.Channel)(transport)
+    case.addCleanup(channel.endpoint.close)
+    return (KafkaClientAsync if asynchronous else KafkaClient)(channel)
 
 
-def _async_client():
-    host, _, port = PROXY_ADDR.rpartition(":")
-    channel = grpcdc.AsyncChannel(grpcdc.SidecarTransport.connect(host, int(port)))
-    return KafkaClientAsync(channel)
+def _topic(name):
+    return CreateTopicsRequest(
+        topics=[NewTopic(name=name, num_partitions=1, replication_factor=1)],
+        timeout_ms=15000,
+    )
+
+
+def _create_ready_topic(case, client, topic):
+    created = client.CreateTopics(_topic(topic))
+    case.assertEqual([r.error_code for r in created.results], [0])
+    case.addCleanup(client.DeleteTopics, DeleteTopicsRequest(topics=[topic]), timeout=10)
+    # CreateTopics can precede leader visibility. Poll the empty partition,
+    # never the operation under test (especially OpenShareGroup or Produce).
+    request = ListOffsetsRequest(topic=topic, partition=0, timestamp=-1)
+    deadline = time.monotonic() + 15
+    while True:
+        latest = client.ListOffsets(request, timeout=5)
+        if latest.error_code == 0:
+            case.assertEqual(latest.offset, 0)
+            return
+        if time.monotonic() >= deadline:
+            case.fail(f"topic {topic} never became visible in metadata: {latest}")
+        time.sleep(0.25)
 
 
 @unittest.skipUnless(PROXY_ADDR, "KAFKA_E2E_PROXY_ADDR not set")
 class TestKafkaE2E(unittest.TestCase):
     def setUp(self):
-        self.client = _client()
+        self.client = _client(self)
         self.topic = "py-kafka-e2e-" + uuid.uuid4().hex[:16]
-        resp = self.client.CreateTopics(
-            CreateTopicsRequest(
-                topics=[NewTopic(name=self.topic, num_partitions=1, replication_factor=1)],
-                timeout_ms=15000,
-            )
-        )
-        self.assertEqual([r.error_code for r in resp.results], [0])
-        # Wait until the partition is visible in metadata.
-        deadline = time.time() + 15
-        latest = None
-        while time.time() < deadline:
-            latest = self.client.ListOffsets(
-                ListOffsetsRequest(topic=self.topic, partition=0, timestamp=-1)
-            )
-            if latest.error_code == 0:
-                break
-            time.sleep(0.25)
-        self.assertIsNotNone(latest)
-        self.assertEqual(
-            latest.error_code,
-            0,
-            f"topic {self.topic} never became visible in metadata: {latest}",
-        )
-
-    def tearDown(self):
-        try:
-            self.client.DeleteTopics(DeleteTopicsRequest(topics=[self.topic]))
-        except Exception:
-            pass
+        _create_ready_topic(self, self.client, self.topic)
 
     def _produce(self, values):
         offsets = []
@@ -143,29 +136,22 @@ class TestKafkaE2E(unittest.TestCase):
 @unittest.skipUnless(PROXY_ADDR, "KAFKA_E2E_PROXY_ADDR not set")
 class TestKafkaAsyncE2E(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.client = _async_client()
+        self.client = _client(self, asynchronous=True)
         self.topic = "py-kafka-async-" + uuid.uuid4().hex[:16]
-        resp = await self.client.CreateTopics(
-            CreateTopicsRequest(
-                topics=[NewTopic(name=self.topic, num_partitions=1, replication_factor=1)],
-                timeout_ms=15000,
-            )
-        )
+        resp = await self.client.CreateTopics(_topic(self.topic))
         self.assertEqual([r.error_code for r in resp.results], [0])
-        deadline = time.time() + 15
-        while time.time() < deadline:
+        self.addAsyncCleanup(self.client.DeleteTopics, DeleteTopicsRequest(topics=[self.topic]), timeout=10)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
             latest = await self.client.ListOffsets(
                 ListOffsetsRequest(topic=self.topic, partition=0, timestamp=-1)
             )
             if latest.error_code == 0:
+                self.assertEqual(latest.offset, 0)
                 break
             await asyncio.sleep(0.25)
-
-    async def asyncTearDown(self):
-        try:
-            await self.client.DeleteTopics(DeleteTopicsRequest(topics=[self.topic]))
-        except Exception:
-            pass
+        else:
+            self.fail(f"topic {self.topic} never became visible in metadata")
 
     async def _produce(self, values):
         offsets = []
@@ -260,9 +246,8 @@ class TestKafkaAsyncE2E(unittest.IsolatedAsyncioTestCase):
 @unittest.skipUnless(PROXY_ADDR, "KAFKA_E2E_PROXY_ADDR not set")
 class TestKafkaShareE2E(unittest.TestCase):
     """KIP-932 share groups via the session RPCs: ACCEPT retires,
-    RELEASE redelivers with delivery_count incremented. Brokers
-    without share-group support (e.g. Redpanda) refuse the open
-    and the test skips, mirroring the Rust share e2e."""
+    RELEASE redelivers. Only the independent API probe can select
+    the unsupported-broker assertion."""
 
     def _poll(self, client, session, want, timeout_s=30):
         deadline = time.time() + timeout_s
@@ -284,108 +269,88 @@ class TestKafkaShareE2E(unittest.TestCase):
         self.assertEqual(resp.error_code, 0)
 
     def test_share_accept_release_redelivery(self):
-        client = _client()
+        client = _client(self)
         topic = "py-share-e2e-" + uuid.uuid4().hex[:16]
         group = "py-share-group-" + uuid.uuid4().hex[:16]
-        resp = client.CreateTopics(
-            CreateTopicsRequest(
-                topics=[NewTopic(name=topic, num_partitions=1, replication_factor=1)],
-                timeout_ms=15000,
+        _create_ready_topic(self, client, topic)
+        request = OpenShareGroupRequest(group_id=group, topics=[topic])
+        missing = os.environ.get("KAFKA_E2E_SHARE_ERROR")
+        if missing:
+            with self.assertRaises(grpcdc.StatusError) as error:
+                client.OpenShareGroup(request)
+            self.assertEqual(error.exception.code, 12)  # UNIMPLEMENTED
+            self.assertEqual(error.exception.message, missing)
+            print("Verified unsupported KIP-932:", missing)
+            return
+        opened = client.OpenShareGroup(request)
+        self.assertEqual(opened.error_code, 0, "broker refused share group")
+        session = opened.session_id
+        self.assertTrue(session)
+        # Assignment settles asynchronously (bounded in the
+        # service); it may still be empty here under load.
+        # Delivery below is what proves it arrived.
+        self.assertIsNotNone(opened.assignment)
+
+        # A share partition's start offset is taken at its
+        # first fetch; initialize it before producing.
+        init = client.SharePoll(
+            SharePollRequest(session_id=session, max_records=10, max_wait_ms=500)
+        )
+        self.assertEqual(init.error_code, 0)
+        self.assertEqual(init.records, [])
+
+        self._produce(client, topic, b"s1")
+        self._produce(client, topic, b"s2")
+        first = self._poll(client, session, 2)
+        self.assertEqual(len(first), 2, f"share delivery timed out: {first}")
+        self.assertEqual([r.value for r in first], [b"s1", b"s2"])
+        self.assertTrue(all(r.delivery_count == 1 for r in first))
+
+        acked = client.ShareAck(
+            ShareAckRequest(
+                session_id=session,
+                entries=[
+                    ShareAckEntry(
+                        topic=topic, partition=0, offset=r.offset, ack_type=1
+                    )
+                    for r in first
+                ],
             )
         )
-        self.assertEqual([r.error_code for r in resp.results], [0])
-        try:
-            try:
-                opened = client.OpenShareGroup(
-                    OpenShareGroupRequest(group_id=group, topics=[topic])
-                )
-            except Exception as exc:  # broker without KIP-932
-                self.skipTest(f"share group open raised: {exc}")
-            if opened.error_code != 0:
-                self.skipTest(
-                    f"broker refused share group (error {opened.error_code})"
-                )
-            session = opened.session_id
-            self.assertTrue(session)
-            # Assignment settles asynchronously (bounded in the
-            # service); it may still be empty here under load.
-            # Delivery below is what proves it arrived.
-            self.assertIsNotNone(opened.assignment)
+        self.assertEqual(acked.error_code, 0)
+        empty = client.SharePoll(
+            SharePollRequest(session_id=session, max_records=10, max_wait_ms=500)
+        )
+        self.assertEqual(empty.error_code, 0)
+        self.assertEqual(empty.records, [])
 
-            # A share partition's start offset is taken at its
-            # first fetch; initialize it before producing.
-            init = client.SharePoll(
-                SharePollRequest(session_id=session, max_records=10, max_wait_ms=500)
+        self._produce(client, topic, b"s3")
+        third = self._poll(client, session, 1)
+        self.assertEqual(len(third), 1, "share delivery of s3 timed out")
+        self.assertEqual(third[0].delivery_count, 1)
+        released = client.ShareAck(
+            ShareAckRequest(
+                session_id=session,
+                entries=[
+                    ShareAckEntry(
+                        topic=topic,
+                        partition=0,
+                        offset=third[0].offset,
+                        ack_type=2,
+                    )
+                ],
             )
-            self.assertEqual(init.error_code, 0)
-            self.assertEqual(init.records, [])
+        )
+        self.assertEqual(released.error_code, 0)
+        redelivered = self._poll(client, session, 1)
+        self.assertEqual(len(redelivered), 1, "release redelivery timed out")
+        self.assertEqual(redelivered[0].offset, third[0].offset)
+        self.assertEqual(redelivered[0].delivery_count, 2)
 
-            self._produce(client, topic, b"s1")
-            self._produce(client, topic, b"s2")
-            first = self._poll(client, session, 2)
-            if not first and not opened.assignment.partitions:
-                # The coordinator never assigned and nothing
-                # delivers: this broker cannot initialize share
-                # state (e.g. the gate's combined-mode SASL
-                # fixture, whose share persister cannot
-                # authenticate internally — the reference share
-                # consumer stalls identically there). Delivery
-                # failures WITH an assignment still fail below.
-                self.skipTest("share assignment never delivered on this broker")
-            self.assertEqual(len(first), 2, f"share delivery timed out: {first}")
-            self.assertEqual([r.value for r in first], [b"s1", b"s2"])
-            self.assertTrue(all(r.delivery_count == 1 for r in first))
-
-            acked = client.ShareAck(
-                ShareAckRequest(
-                    session_id=session,
-                    entries=[
-                        ShareAckEntry(
-                            topic=topic, partition=0, offset=r.offset, ack_type=1
-                        )
-                        for r in first
-                    ],
-                )
-            )
-            self.assertEqual(acked.error_code, 0)
-            empty = client.SharePoll(
-                SharePollRequest(session_id=session, max_records=10, max_wait_ms=500)
-            )
-            self.assertEqual(empty.error_code, 0)
-            self.assertEqual(empty.records, [])
-
-            self._produce(client, topic, b"s3")
-            third = self._poll(client, session, 1)
-            self.assertEqual(len(third), 1, "share delivery of s3 timed out")
-            self.assertEqual(third[0].delivery_count, 1)
-            released = client.ShareAck(
-                ShareAckRequest(
-                    session_id=session,
-                    entries=[
-                        ShareAckEntry(
-                            topic=topic,
-                            partition=0,
-                            offset=third[0].offset,
-                            ack_type=2,
-                        )
-                    ],
-                )
-            )
-            self.assertEqual(released.error_code, 0)
-            redelivered = self._poll(client, session, 1)
-            self.assertEqual(len(redelivered), 1, "release redelivery timed out")
-            self.assertEqual(redelivered[0].offset, third[0].offset)
-            self.assertEqual(redelivered[0].delivery_count, 2)
-
-            closed = client.CloseShareGroup(
-                CloseShareGroupRequest(session_id=session)
-            )
-            self.assertEqual(closed.error_code, 0)
-        finally:
-            try:
-                client.DeleteTopics(DeleteTopicsRequest(topics=[topic]))
-            except Exception:
-                pass
+        closed = client.CloseShareGroup(
+            CloseShareGroupRequest(session_id=session)
+        )
+        self.assertEqual(closed.error_code, 0)
 
 
 if __name__ == "__main__":

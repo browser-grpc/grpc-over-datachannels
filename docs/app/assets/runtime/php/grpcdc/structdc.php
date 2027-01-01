@@ -39,9 +39,14 @@ final class Structdc
             || $f->type === Dyn::TYPE_SFIXED32;
     }
 
-    private static function slotSize(FieldModel $f): int
+    private static function scalarSize(FieldModel $f): int
     {
         return self::isFixed32($f) ? 4 : 8;
+    }
+
+    private static function slotSize(FieldModel $f): int
+    {
+        return $f->repeated ? 8 : self::scalarSize($f);
     }
 
     private static function s64(int $v): int
@@ -356,7 +361,7 @@ final class Structdc
                 } else {
                     foreach ($values as $v) {
                         self::writeScalar($buf, $vp, $f, $v);
-                        $vp += self::slotSize($f);
+                        $vp += self::scalarSize($f);
                     }
                 }
             } elseif ($f->type === Dyn::TYPE_STRING || $f->type === Dyn::TYPE_BYTES
@@ -496,9 +501,9 @@ final class Structdc
                     }
                 } else {
                     for ($j = 0; $j < $n; $j++) {
-                        $msg->add($f->number, self::readScalar($data, $base + $j * self::slotSize($f), $f));
+                        $msg->add($f->number, self::readScalar($data, $base + $j * self::scalarSize($f), $f));
                     }
-                    $vend = max($vend, $base + $n * self::slotSize($f));
+                    $vend = max($vend, $base + $n * self::scalarSize($f));
                 }
             } elseif ($f->type === Dyn::TYPE_STRING || $f->type === Dyn::TYPE_BYTES
                 || $f->type === Dyn::TYPE_MESSAGE) {
@@ -645,6 +650,29 @@ final class Structdc
      *  the FileDescriptorSet bytes $descriptor. */
     public static function transcodeStruct(string $descriptor, string $typeName, string $data, bool $encode): string
     {
+        if (RustControl::browser()) {
+            $request = implode("\n", [$typeName, base64_encode($descriptor), base64_encode($data)]);
+            $result = RustControl::invoke("struct", $request, (int)$encode);
+            if (str_starts_with($result, "!")) throw self::fail(substr($result, 1));
+            return base64_decode($result, true);
+        }
+        if ($lib = RustControl::structLibrary()) {
+            $out = $lib->new("uint8_t *");
+            $len = $lib->new("size_t");
+            $error = $lib->new("char *");
+            $op = $encode ? "grpcdc_struct_encode" : "grpcdc_struct_decode";
+            try {
+                $rc = $lib->$op($descriptor, strlen($descriptor), $typeName, strlen($typeName),
+                                $data, strlen($data), \FFI::addr($out), \FFI::addr($len), \FFI::addr($error));
+                if ($rc !== 0) {
+                    throw self::fail(\FFI::isNull($error) ? "struct codec failed" : \FFI::string($error));
+                }
+                return $len->cdata === 0 ? "" : \FFI::string($out, $len->cdata);
+            } finally {
+                if (!\FFI::isNull($out)) $lib->grpcdc_struct_free($out, $len->cdata);
+                if (!\FFI::isNull($error)) $lib->grpcdc_struct_error_free($error);
+            }
+        }
         $key = hash("sha256", $descriptor);
         $fm = self::$cache[$key] ?? null;
         if ($fm === null) {

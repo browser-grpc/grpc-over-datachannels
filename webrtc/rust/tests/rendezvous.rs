@@ -176,6 +176,10 @@ fn rendezvous_dial_and_echo() {
 }
 
 fn dial_and_echo(listener: &RendezvousListener, tag: &str) {
+    assert_echo(dial(listener), tag);
+}
+
+fn dial(listener: &RendezvousListener) -> DcEndpoint {
     let desc = listener.descriptor("127.0.0.1");
     let mut dialer = Peer::new(PeerConfig {
         local_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
@@ -195,7 +199,10 @@ fn dial_and_echo(listener: &RendezvousListener, tag: &str) {
         sctp_port: 5000,
     };
     dialer.handle_answer(&generate(&remote, false)).unwrap();
-    let endpoint = dialer.connect().expect("dialer connect");
+    dialer.connect().expect("dialer connect")
+}
+
+fn assert_echo(endpoint: DcEndpoint, tag: &str) {
     let channel = endpoint
         .open_channel(ChannelParams { label: "grpc".into(), ..Default::default() })
         .unwrap();
@@ -492,23 +499,20 @@ fn rendezvous_many_peers_demux() {
             echo_endpoint(endpoint);
         }
     });
-    let mut handles = Vec::new();
-    for i in 0..8 {
-        let listener = listener.clone();
-        handles.push(std::thread::spawn(move || {
-            dial_and_echo(&listener, &format!("peer-{i}"));
-        }));
-        // Stagger starts: simultaneous DTLS handshakes
-        // retransmitting on the same 1s boundaries collapse
-        // into each other on small CI runners (all dialers
-        // time out together, seen on GitHub's 2-core runners
-        // with 12 peers at 150ms); 8 peers at 350ms keeps the
-        // demux pressure without the thundering herd.
-        std::thread::sleep(Duration::from_millis(350));
-    }
-    for h in handles {
-        h.join().unwrap();
-    }
+    // Hold every session open until all eight handshakes finish. Dialers
+    // share the socket concurrently, then exchange uniquely tagged messages.
+    let dialers: Vec<_> = (0..8)
+        .map(|_| {
+            let listener = listener.clone();
+            std::thread::spawn(move || dial(&listener))
+        })
+        .collect();
+    let peers: Vec<_> = dialers.into_iter().map(|h| h.join().unwrap()).collect();
+    std::thread::scope(|scope| {
+        for (i, endpoint) in peers.into_iter().enumerate() {
+            scope.spawn(move || assert_echo(endpoint, &format!("peer-{i}")));
+        }
+    });
 }
 
 

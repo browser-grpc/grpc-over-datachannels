@@ -319,6 +319,40 @@ fn handshake_types(packets: &[Vec<u8>]) -> Vec<u8> {
     types
 }
 
+// A successful handshake doesn't mean s_server is polling stdin yet. It
+// can still be waiting for its first application read.
+// Observe delivery of a distinct request on each session before supplying
+// the response, and require one write in each direction within one budget.
+fn exchange_with_openssl(
+    conn: &mut dc_webrtc::dtls::Dtls<WireIo>,
+    server: &mut Child,
+    log: &std::sync::Mutex<String>,
+    request: &str,
+    response: &[u8],
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    conn.send_app(request.as_bytes())
+        .expect("send application data");
+    while !log.lock().unwrap().contains(request) {
+        assert!(
+            Instant::now() < deadline,
+            "OpenSSL did not receive {request:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    server
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(response)
+        .expect("write OpenSSL response");
+    let data = conn
+        .recv_app_timeout(deadline.saturating_duration_since(Instant::now()))
+        .expect("read application data")
+        .expect("OpenSSL application response");
+    assert_eq!(data, response);
+}
+
 #[test]
 fn openssl_server_ticket_resumption() {
     use dc_webrtc::dtls::{Dtls, DtlsConfig};
@@ -375,14 +409,7 @@ fn openssl_server_ticket_resumption() {
         .take_session()
         .expect("OpenSSL issued a session ticket our client captured");
     let fp = conn1.peer_fingerprint().expect("peer fingerprint");
-    // Exchange data so the server is fully in its data phase,
-    // then close politely so it accepts connection 2.
-    server.stdin.as_mut().unwrap().write_all(b"from-server\n").unwrap();
-    let data = conn1
-        .recv_app_timeout(Duration::from_secs(10))
-        .expect("io ok")
-        .expect("app data on first session");
-    assert_eq!(data, b"from-server\n");
+    exchange_with_openssl(&mut conn1, &mut server, &server_log, "first-client\n", b"from-server\n");
     conn1.close();
     // Read the server's close_notify answer (arrives as an alert)
     // so its accept loop releases the peer binding cleanly.
@@ -404,30 +431,10 @@ fn openssl_server_ticket_resumption() {
         "no Certificate flight in resumed handshake: {types:?}"
     );
 
-    // 3) Application data flows on the resumed session, both
-    // ways: ours lands on the server's stdout; a stdin line
-    // comes back to us.
-    conn2.send_app(b"from-client\n").unwrap();
-    let mut data = None;
-    for _ in 0..10 {
-        if server_log.lock().unwrap().contains("from-client") {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    assert!(
-        server_log.lock().unwrap().contains("from-client"),
-        "server received app data on resumed session"
-    );
-    for _ in 0..5 {
-        server.stdin.as_mut().unwrap().write_all(b"resumed-ok\n").unwrap();
-        if let Ok(Some(d)) = conn2.recv_app_timeout(Duration::from_secs(3)) {
-            data = Some(d);
-            break;
-        }
-    }
-    assert_eq!(data.as_deref(), Some(b"resumed-ok\n".as_slice()), "app data on resumed session");
+    // 3) Verify application data in both directions on the resumed session.
+    exchange_with_openssl(&mut conn2, &mut server, &server_log, "from-client\n", b"resumed-ok\n");
     server.kill().ok();
+    let _ = server.wait();
 }
 
 #[test]

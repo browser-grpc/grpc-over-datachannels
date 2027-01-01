@@ -263,6 +263,11 @@ impl DtlsIo for DirectIo {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    fn send_records(&mut self, records: &[crate::dtls::SealedRecord]) -> io::Result<()> {
+        crate::mux::batch::send_records(&self.demux.socket, records, self.peer)
+    }
+
     fn recv_packet(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
         match self.rx.lock().unwrap().recv_timeout(timeout) {
             Ok(packet) => Ok(Some(packet)),

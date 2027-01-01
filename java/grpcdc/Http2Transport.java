@@ -47,6 +47,7 @@ public final class Http2Transport implements Transport {
     static final int H2_GOAWAY = 0x7;
     static final int H2_WINDOW_UPDATE = 0x8;
     static final int H2_CONTINUATION = 0x9;
+    private static final int[] RESET_CODES = {13, 13, 13, 8, 13, 13, 13, 14, 1, 13, 13, 8, 7, 13};
     static final int FLAG_END_STREAM = 0x1;
     static final int FLAG_END_HEADERS = 0x4;
     static final int FLAG_ACK = 0x1;
@@ -345,6 +346,7 @@ public final class Http2Transport implements Transport {
         } else {
             sock = new Socket(host, port);
         }
+        sock.setTcpNoDelay(true);
         this.socket = sock;
         this.in = new DataInputStream(sock.getInputStream());
         this.out = sock.getOutputStream();
@@ -492,8 +494,11 @@ public final class Http2Transport implements Transport {
                     writeFrame(H2_PING, FLAG_ACK, 0, payload);
                 }
             }
-            case H2_RST_STREAM -> emit(Wire.FRAME_RST, streamId,
-                    "{\"code\":8,\"message\":\"rst stream\"}".getBytes(StandardCharsets.UTF_8));
+            case H2_RST_STREAM -> {
+                int reset = payload.length == 4 ? java.nio.ByteBuffer.wrap(payload).getInt() : -1;
+                int code = reset >= 0 && reset < RESET_CODES.length ? RESET_CODES[reset] : Wire.CODE_UNKNOWN;
+                queue.offer(Codec.statusFrame(Wire.FRAME_RST, streamId, new StatusException(code, "rst stream")));
+            }
             case H2_HEADERS, H2_CONTINUATION -> {
                 ByteArrayOutputStream block = headerBlocks.computeIfAbsent(streamId, k -> new ByteArrayOutputStream());
                 block.write(payload, 0, payload.length);

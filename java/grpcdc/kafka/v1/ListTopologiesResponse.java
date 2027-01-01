@@ -14,25 +14,23 @@ public final class ListTopologiesResponse implements grpcdc.Marshaler, grpcdc.Un
     public byte[] marshalDc() {
         Kafka_streamsPb.Writer pbW = new Kafka_streamsPb.Writer();
         if (topologies != null) for (TopologyInfo pbX : topologies) pbW.bytesField(1, pbX.marshalDc());
-        pbW.raw(unknownFields);
-        return pbW.toBytes();
+        return pbW.finish(unknownFields);
     }
 
     @Override
     public void unmarshalDc(byte[] data) {
         unknownFields = new byte[0];
         topologies = new java.util.ArrayList<>();
-        Kafka_streamsPb.Reader pbR = new Kafka_streamsPb.Reader(data);
-        Kafka_streamsPb.Field pbField;
-        while ((pbField = pbR.next()) != null) {
-            switch (pbField.number) {
-                case 1 -> {
+        unknownFields = Kafka_streamsPb.readFields(data, pbField -> {
+            switch (pbField.tag()) {
+                case (1 << 3) | 2 -> {
                     TopologyInfo pbItem = new TopologyInfo();
                     pbItem.unmarshalDc(pbField.bytesValue);
                     topologies.add(pbItem);
                 }
-                default -> { unknownFields = Kafka_streamsPb.concatBytes(unknownFields, pbField.rawValue); }
+                default -> { return false; }
             }
-        }
+            return true;
+        });
     }
 }
