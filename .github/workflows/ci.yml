@@ -80,7 +80,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install browser test deps
         working-directory: browser-test
-        run: npm ci --engine-strict
+        run: |
+          sudo apt-get update && sudo apt-get install -y coturn protobuf-compiler libprotobuf-dev unzip ruby php-cli
+          command -v turnserver
+          npm ci --engine-strict
       - name: Install browsers
         working-directory: browser-test
         run: npx playwright install --with-deps chromium firefox webkit
@@ -105,7 +108,6 @@ jobs:
         run: node browser-test/backends.test.mjs all
       - name: Check the quickstart, lessons and package install
         run: |
-          sudo apt-get update && sudo apt-get install -y protobuf-compiler unzip ruby php-cli
           node browser-test/newbie.test.mjs
           node browser-test/native_step2.mjs chromium
           docker compose -f examples/deploy/compose.yaml up --build -d
@@ -114,7 +116,6 @@ jobs:
           GRPC_DC_TEST_SITE=http://127.0.0.1:8080/ node browser-test/tutorial.test.mjs
       - name: Verify optional passwordless example and regenerate protected stubs
         run: |
-          sudo apt-get install -y libprotobuf-dev
           protoc -I proto -I examples/passwordless --plugin=protoc-gen-grpc-dc-js=bin/protoc-gen-grpc-dc-js --grpc-dc-js_out=shared_pb=runtime,pb_runtime_import=../../js/src/grpc-dc-protobuf.js:examples/passwordless examples/passwordless/vault.proto examples/passwordless/machine.proto
           git diff --exit-code -- examples/passwordless/vault_pb.js examples/passwordless/vault_grpc_dc.js examples/passwordless/machine_pb.js examples/passwordless/machine_grpc_dc.js
           (cd examples/passwordless && npm ci --ignore-scripts && npm test)

@@ -178,7 +178,7 @@ table runs natively in every language above and in real browsers.
 
 This public export is v0.60.0. See [generated code rights](GENERATED-CODE-LICENSE.md) and [license](LICENSE).
 
-Exported from source commit `a2a3633361c6079aa9ca80af8eeb86a256aa5618` by the project's
+Exported from source commit `05371d572f37f7dde89041e228b9b23394cede14` by the project's
 code generator. This tree contains no build system: each language
 directory carries its runtime, generated stubs, examples, and
 tests in that language's usual layout.
