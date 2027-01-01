@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {mkdirSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {launchBrowser,runEngines,startStaticServer,withTimeout} from "./harness.mjs";
+import {fakeStunServer} from "./rendezvous_fixture.mjs";
 import {finishTrial,pages,trialFixtures,trialPage,verify} from "./connect-pages.mjs";
 
 const engineSelection = process.env.CONNECT_BROWSER ?? "all";
@@ -19,7 +20,7 @@ const {server,pageUrl} = await startStaticServer("browser-test", {
   ]),
 });
 
-async function endpoint(open, host, lang, role, transport) {
+async function endpoint({open,host,iceServers}, lang, role, transport) {
   const page = await open(role === "client" ? "client" : transport);
   const path = pages[lang][role === "client" ? 0 : 1];
   await page.goto(pageUrl+"/"+path+"?"+new URLSearchParams({lang,role,transport}));
@@ -28,16 +29,16 @@ async function endpoint(open, host, lang, role, transport) {
     if (!window.__offer) throw Error(String(window.__wasmError));
     return window.__offer;
   });
-  const answer = await host.evaluate(async sdp => {
+  const answer = await host.evaluate(async ({sdp,iceServers}) => {
     const {gather,waitOpen} = await import("./rtc-fixtures.generated.mjs");
-    const pc = new RTCPeerConnection();
+    const pc = new RTCPeerConnection({iceServers});
     window.links ??= [];
     const receiving = new Promise(resolve => pc.ondatachannel = e => resolve(e.channel));
     window.links.push({pc, receiving, waitOpen});
     await pc.setRemoteDescription({type:"offer",sdp});
     await pc.setLocalDescription();
     return gather(pc);
-  },offer);
+  },{sdp:offer,iceServers});
   await page.evaluate(sdp => window.__acceptAnswer(sdp),answer);
   await host.evaluate(async () => {
     const link = window.links.at(-1);
@@ -48,12 +49,13 @@ async function endpoint(open, host, lang, role, transport) {
   return page;
 }
 
-async function exercise(open, row) {
+async function exercise(open, row, iceServers) {
   const host = await open("coordinator");
   await host.goto(pageUrl+"/scatter.html");
-  await endpoint(open,host,row.grpc,"server","grpc");
-  await endpoint(open,host,row.connect,"server","connect");
-  const client = await endpoint(open,host,row.client,"client","connect");
+  const coordinator = {open,host,iceServers};
+  await endpoint(coordinator,row.grpc,"server","grpc");
+  await endpoint(coordinator,row.connect,"server","connect");
+  const client = await endpoint(coordinator,row.client,"client","connect");
   await host.evaluate(async () => {
     const {echoClient,serveEcho,agree} = await import("../examples/scatter/echo.mjs");
     const {loadScatter} = await import("../js/src/rust_backend.js");
@@ -95,7 +97,12 @@ async function run(engine) {
   // contexts. WebKit reuses these tabs after the matrix's document reset.
   const tabs = engine === "webkit" ? {} : null;
   const rows = [];
+  let stun;
   try {
+    // Separate WebKit contexts may not resolve each other's mDNS names.
+    // Gather a direct loopback candidate on the coordinator as well.
+    if (engine === "webkit") stun = await fakeStunServer("127.0.0.1");
+    const iceServers = stun ? [{urls:"stun:"+stun.server}] : [];
     for (const client of selection) {
       const at = n => languages[(languages.indexOf(client)+n)%languages.length];
       const row = {client,grpc:at(1),connect:at(2),ok:false};
@@ -108,7 +115,7 @@ async function run(engine) {
         return trialPage(attempt,role,cleanup,pageUrl,{pageerror});
       }
       try {
-        await withTimeout(Promise.race([exercise(open,row),pageError]),90000,"scatter timed out");
+        await withTimeout(Promise.race([exercise(open,row,iceServers),pageError]),90000,"scatter timed out");
         row.ok = true;
       } catch (error) {
         row.error = error.stack || String(error);
@@ -117,7 +124,9 @@ async function run(engine) {
       }
       console.log(engine,client,"=>",row.grpc,row.connect,row.ok ? "OK" : row.error);
     }
+    if (stun) assert.ok(stun.requests > 0, "no STUN binding request from the coordinator");
   } finally {
+    stun?.close();
     await browser.close();
     const dir = process.env.CONNECT_REPORT_DIR;
     if (dir) {
