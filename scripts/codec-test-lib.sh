@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 # Sourced from the repository root. Keep native and browser fixtures equal.
+test_dcs1_oracle() {
+  local oracle="$1/grpc-go-dcs1"
+  # The exported SDK workspace must not supply the independent oracle's dependencies.
+  GOWORK=off go -C oracle/go-interop build -mod=readonly -o "$oracle" ./dcs1-oracle
+  GRPC_GO_DCS1="$oracle" node --test browser-test/dcs1-{web,node}.test.mjs
+}
+
 codec_test_binding() {
   export CONNECT_BINDING="$1/echo.connect.json" DCS1_BINDING="$1/echo.dcs1.json"
   # A client probes a known procedure that the actual Echo server omits.

@@ -764,8 +764,9 @@ test("DCS1 and protobuf interoperate with grpc-go in both directions", {timeout:
   const dir = mkdtempSync(join(tmpdir(),"grpc-dc-codec-"));
   t.after(() => rmSync(dir,{recursive:true,force:true}));
   const oracle = join(dir, "grpc-oracle");
-  const build = (cmd,args,cwd) => assert.equal(spawnSync(cmd,args,{cwd,stdio:"inherit",timeout:180000}).status,0);
-  build("go",["build","-o",oracle,"./dcs1-oracle"],join(ROOT,"oracle/go-interop"));
+  const build = (cmd,args,cwd,env) => assert.equal(spawnSync(cmd,args,{cwd,env,stdio:"inherit",timeout:180000}).status,0);
+  build("go",["build","-mod=readonly","-o",oracle,"./dcs1-oracle"],join(ROOT,"oracle/go-interop"),
+    {...process.env,GOWORK:"off"});
   build("cargo",["build","--locked","--features","codec-stdio","--bin","grpc-dc-codec"],join(ROOT,"rust"));
   const fds = "fixtures/echo_descriptor_set.bin";
   const gateway = "rust/target/debug/examples/grpc_dc_proxy";

@@ -14,8 +14,7 @@ case "${CONNECT_CODEC:-protobuf}" in
     ;;
   dcs1)
     source scripts/codec-test-lib.sh
-    (cd oracle/go-interop && go build -o "$tmp/grpc-go-dcs1" ./dcs1-oracle)
-    GRPC_GO_DCS1="$tmp/grpc-go-dcs1" node --test browser-test/dcs1-{web,node}.test.mjs
+    test_dcs1_oracle "$tmp"
     build_dcs1_edge gateway
     codec_test_binding "$tmp"
     ;;
