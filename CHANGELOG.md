@@ -3,7 +3,7 @@
 All notable changes to grpc-over-datachannels. Versions are
 curated release tags on `master`; dates are the tag dates.
 
-## v0.60.0 — release candidate
+## v0.60.0 — 2027-01-01
 
 **Upgrading.** If you use the optional DCS1 struct encoding with repeated
 `fixed32`, `sfixed32` or `float` fields, regenerate and upgrade both

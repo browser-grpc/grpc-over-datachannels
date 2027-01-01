@@ -26,7 +26,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../examples/echo_grpc_dc.h"
 #include "../examples/echo_service_impl.h"
 #include "grpcdc/connect_server.h"
 #include "grpcdc/memory_transport.h"
@@ -165,9 +164,14 @@ static int next_event(dc_connect_mux_t *client, grpcdc_transport *t, uint32_t st
 
 typedef struct {
     EchoResponse out[16];
-    int out_count;
+    size_t out_count;
     char end[1024];
 } collected;
+
+static void clear_collected(collected *c) {
+    for (size_t i = 0; i < c->out_count; i++) EchoResponse_clear_decoded(&c->out[i]);
+    c->out_count = 0;
+}
 
 static collected collect(dc_connect_mux_t *client, grpcdc_transport *t, uint32_t stream) {
     collected result;
@@ -177,6 +181,10 @@ static collected collect(dc_connect_mux_t *client, grpcdc_transport *t, uint32_t
         size_t n = 0;
         int kind = next_event(client, t, stream, outbuf, sizeof(outbuf), &n);
         if (kind == 2) {
+            if (result.out_count == sizeof(result.out) / sizeof(result.out[0])) {
+                fprintf(stderr, "FAIL too many responses\n");
+                exit(1);
+            }
             EchoResponse resp;
             EchoResponse_init(&resp);
             EchoResponse_unmarshal(&resp, outbuf, n);
@@ -211,6 +219,15 @@ static EchoRequest mkreq(const char *message, int32_t count) {
     return req;
 }
 
+/* Each serve loop borrows its job and transport from main's stack. */
+static void stop_server(grpcdc_memory_pair *pair, pthread_t thread) {
+    grpcdc_memory_pair_close(pair);
+    if (pthread_join(thread, NULL) != 0) {
+        fprintf(stderr, "FAIL joining server thread\n");
+        exit(1);
+    }
+}
+
 int main(void) {
     grpcdc_server *server = grpcdc_server_new();
     EchoServer_register(server, &echo_server_impl);
@@ -220,16 +237,20 @@ int main(void) {
     grpcdc_memory_pair_transports(gpair, &ga, &gb);
     grpc_job gjob = {&gb, server};
     pthread_t gthread;
-    if (pthread_create(&gthread, NULL, grpc_main, &gjob) != 0) return 1;
-    pthread_detach(gthread);
+    if (pthread_create(&gthread, NULL, grpc_main, &gjob) != 0) {
+        grpcdc_memory_pair_free(gpair);
+        grpcdc_server_free(server);
+        return 1;
+    }
     grpcdc_channel channel;
     grpcdc_channel_init(&channel, &ga);
     EchoClient grpc_client = {&channel};
     EchoRequest hello = mkreq("hello", 0);
-    EchoResponse gresp;
+    EchoResponse gresp = {0};
     grpcdc_status gst = EchoClient_unary(&grpc_client, &hello, &gresp, NULL, 0, 0);
     CHECK(grpcdc_status_is_ok(gst));
-    CHECK(strcmp(gresp.message, "echo: hello") == 0);
+    CHECK(gresp.message && strcmp(gresp.message, "echo: hello") == 0);
+    EchoResponse_clear_decoded(&gresp);
 
     grpcdc_memory_pair *pair = grpcdc_memory_pair_new();
     grpcdc_transport a, b;
@@ -237,8 +258,10 @@ int main(void) {
     grpcdc_connect_server *cs = grpcdc_connect_server_new(server, &b);
     connect_job cjob = {cs};
     pthread_t cthread;
-    if (pthread_create(&cthread, NULL, connect_main, &cjob) != 0) return 1;
-    pthread_detach(cthread);
+    if (pthread_create(&cthread, NULL, connect_main, &cjob) != 0) {
+        failures++;
+        goto cleanup;
+    }
 
     dc_connect_mux_t *client = dc_connect_mux_new(1);
 
@@ -246,20 +269,24 @@ int main(void) {
     collected c = call(client, &a, "/echo.Echo/Unary", one, 1);
     CHECK(c.out_count == 1 && strcmp(c.out[0].message, "echo: hello") == 0);
     CHECK(strcmp(c.end, "{}") == 0);
+    clear_collected(&c);
 
     EchoRequest fail[1] = {mkreq("fail", 0)};
     c = call(client, &a, "/echo.Echo/Unary", fail, 1);
     CHECK(c.out_count == 0);
     CHECK(strstr(c.end, "\"code\":\"invalid_argument\"") != NULL);
     CHECK(strstr(c.end, "asked to fail") != NULL);
+    clear_collected(&c);
 
     EchoRequest tick[1] = {mkreq("tick", 3)};
     c = call(client, &a, "/echo.Echo/ServerStream", tick, 1);
     CHECK(c.out_count == 3 && c.out[0].index == 0 && c.out[2].index == 2);
+    clear_collected(&c);
 
     EchoRequest abc[3] = {mkreq("a", 0), mkreq("b", 0), mkreq("c", 0)};
     c = call(client, &a, "/echo.Echo/ClientStream", abc, 3);
     CHECK(c.out_count == 1 && strcmp(c.out[0].message, "a+b+c") == 0 && c.out[0].index == 3);
+    clear_collected(&c);
 
     /* Bidi: true interleave (send one, await its echo). */
     {
@@ -276,6 +303,7 @@ int main(void) {
             EchoResponse_init(&resp);
             EchoResponse_unmarshal(&resp, outbuf, n);
             CHECK(strcmp(resp.message, words[i]) == 0 && resp.index == i);
+            EchoResponse_clear_decoded(&resp);
         }
         half_close(client, &a, stream);
         size_t n = 0;
@@ -285,8 +313,16 @@ int main(void) {
 
     c = call(client, &a, "/echo.Echo/Nope", NULL, 0);
     CHECK(strstr(c.end, "\"code\":\"unimplemented\"") != NULL);
+    clear_collected(&c);
 
     dc_connect_mux_free(client);
+    stop_server(pair, cthread);
+cleanup:
+    stop_server(gpair, gthread);
+    grpcdc_connect_server_free(cs);
+    grpcdc_memory_pair_free(pair);
+    grpcdc_memory_pair_free(gpair);
+    grpcdc_server_free(server);
     if (failures) {
         fprintf(stderr, "test_connectserver_generated: %d failures\n", failures);
         return 1;

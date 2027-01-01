@@ -13,8 +13,9 @@ void TestCodec() {
   auto longest = grpcdc::Codec::ParseTimeout("99999999H");
   Check(longest && grpcdc::Codec::Deadline(*longest) > now, "legal hour timeout");
   Check(grpcdc::Codec::Deadline(std::chrono::milliseconds::max()) > now, "saturating deadline");
-  Check(grpcdc::Codec::Deadline(std::chrono::milliseconds::min()) <= std::chrono::steady_clock::now(),
-        "expired deadline");
+  // Read the clock after Deadline returns. Either operand of <= can run first.
+  const auto expired = grpcdc::Codec::Deadline(std::chrono::milliseconds::min());
+  Check(expired <= std::chrono::steady_clock::now(), "expired deadline");
   for (auto& v : FrameVectors()) {
     grpcdc::Bytes raw = FromHex(v.frame_hex);
     grpcdc::Codec::Frame frame = grpcdc::Codec::DecodeFrame(raw);
